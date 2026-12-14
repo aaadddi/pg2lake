@@ -6,7 +6,7 @@ import re
 import statistics
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
 from . import lakehouse, pg
 from .config import Settings
@@ -146,9 +146,28 @@ def _sort_key(row):
     return tuple(k(x) for x in row)
 
 
+# A computed decimal (AVG, division) may carry fewer digits in one engine: Spark's AVG on
+# DECIMAL(p, s) returns scale s + 4, Postgres up to 16+. Such values are compared at the coarser
+# scale, only when that scale is at least this, so stored decimals (scale 2 in TPC-H) and every
+# integer still compare exactly: a +1 change is never rounded away.
+COMPUTED_DECIMAL_MIN_SCALE = 4
+
+
+def _scale(d: Decimal) -> int:
+    return max(0, -d.as_tuple().exponent) if d.is_finite() else 0
+
+
 def _same(a, b) -> bool:
     if isinstance(a, Decimal) and isinstance(b, Decimal):
-        return a == b  # integers and decimals must match exactly
+        if a == b:
+            return True  # integers and decimals must match exactly...
+        sa, sb = _scale(a), _scale(b)
+        coarse = min(sa, sb)
+        if sa != sb and coarse >= COMPUTED_DECIMAL_MIN_SCALE:  # ...unless one engine kept fewer digits
+            fine, other = (a, b) if sa > sb else (b, a)
+            q = Decimal(1).scaleb(-coarse)
+            return any(fine.quantize(q, rounding=r) == other for r in (ROUND_HALF_UP, ROUND_HALF_EVEN))
+        return False
     if isinstance(a, (float, Decimal)) and isinstance(b, (float, Decimal)):
         # at least one side is floating point (e.g. AVG): allow rounding noise
         return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)

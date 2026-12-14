@@ -1,0 +1,42 @@
+# Spark for pg2lake: a Spark Connect server in local mode, so the host needs no Java.
+# pg2lake talks to it with the pure-Python Spark Connect client (sc://localhost:15002).
+#
+#   docker compose up -d spark      # run from the repository root (uses $PWD)
+#
+# out/ and warehouse/ are mounted read-only at the SAME absolute paths as on the host:
+# Iceberg metadata stores absolute file:// paths, so Spark must see the files where they are.
+# The first start downloads the Iceberg, Delta and Avro jars from Maven Central (kept in a volume).
+services:
+  spark:
+    image: apache/spark:4.1.4-java21-python3
+    container_name: pg2lake-spark
+    user: root   # the ivy volume is created root-owned
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    command:
+      - /opt/spark/sbin/start-connect-server.sh
+      - --master
+      - local[*]
+      - --driver-memory
+      - 4g
+      - --packages
+      - org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0,io.delta:delta-spark_4.1_2.13:4.5.0,org.apache.spark:spark-avro_2.13:4.1.4
+      - --conf
+      - spark.jars.ivy=/ivy
+      - --conf
+      - spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions,io.delta.sql.DeltaSparkSessionExtension
+      - --conf
+      - spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+      - --conf
+      - spark.sql.session.timeZone=UTC
+      - --conf
+      - spark.ui.enabled=false
+    ports:
+      - "15002:15002"
+    volumes:
+      - ${PWD}/out:${PWD}/out:ro
+      - ${PWD}/warehouse:${PWD}/warehouse:ro
+      - pg2lake-spark-ivy:/ivy
+
+volumes:
+  pg2lake-spark-ivy:

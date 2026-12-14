@@ -66,12 +66,13 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
    Catalog tab with register buttons.
 4. **ClickHouse adapter** (chDB, embedded, no server). ✓ Done: Parquet, ORC, Avro, Arrow IPC, Iceberg;
    Lance/Vortex/Delta reported as not supported.
-5. **Spark adapter** (PySpark local mode; Java required, so optional and detected at runtime).
+5. **Spark adapter** ✓ Done: Spark 4.1 in Docker (docker-compose.yml) over Spark Connect, so the host needs no Java.
+   Parquet, ORC, Avro, Iceberg, Delta; Arrow IPC, Lance (lance-spark not installed), Vortex not supported.
 6. **Compare tab** and benchmark export; TPC-H SF 1 numbers in the README.
 7. Back to the doctor: scoring fix, `--apply` compaction (Iceberg, Delta `optimize`) with before/after numbers.
 
 ## Open questions
 - **Table formats:** Iceberg + Delta + Lance's own? Add DuckLake (DuckDB's catalog-in-SQL format)? Hudi is left out
   unless needed: it has no Python writer and requires Spark.
-- **Spark:** is installing Java acceptable, or should Spark run in Docker?
+- **Spark:** decided 2026-12-15: Docker + Spark Connect.
 - **Partitioning/sorting:** apply to every format, or only to those whose readers use it (Parquet/Iceberg/Delta/Lance)?

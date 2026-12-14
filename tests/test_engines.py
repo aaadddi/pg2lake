@@ -10,47 +10,19 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from pg2lake import catalog, formats, tableformats
-from pg2lake.config import Settings
+from pg2lake import formats
 from pg2lake.engines import ClickHouseEngine, DuckDBEngine
-from pg2lake.export import PART_COL, source_query
 from pg2lake.runner import all_keys, make_key, split_key, target_label, unsupported_keys
 
 pytest.importorskip("chdb")
 
-ROWS = 30_000
-SOURCE = f"""
-CREATE TABLE t AS
-SELECT range::BIGINT AS id,
-       (range * 1.25)::DECIMAL(15, 2) AS price,
-       DATE '1992-01-01' + (range % 2500)::INTEGER AS day,
-       CASE WHEN range % 11 = 0 THEN NULL ELSE 'name ' || (range % 97) END AS name
-FROM range({ROWS})
-"""
-CHECK = "SELECT count(*) AS n, sum(id) AS ids, sum(price) AS prices, min(day) AS d0, max(day) AS d1, count(name) AS names FROM t"
+from lake_fixture import CHECK, ROWS, build_lake
 
 
 @pytest.fixture(scope="module")
 def lake(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("lake")
-    s = Settings(pg_dsn="", pg_schema="public", home=tmp, out_dir=tmp / "out",
-                 warehouse=tmp / "warehouse", namespace="public")
-    con = duckdb.connect()
-    con.execute(SOURCE)
-    for fmt in formats.FORMATS:
-        part = "day" if fmt == "parquet" else None   # partitioned Parquet: the trickiest layout
-        dest = formats.location(s.out_dir, fmt, "t")
-        q = source_query("t", part, "year", ["id"])
-        rows = formats.write(con, q, fmt, dest, 1024**3, partition_col=PART_COL if part else None)
-        m = formats.measure(fmt, dest)
-        catalog.record(s.warehouse, catalog.Conversion(
-            source_table="t", format=fmt, location=str(dest),
-            options={"partition_by": part, "transform": "year" if part else None},
-            rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
-            metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"], write_seconds=0.0))
-    tableformats.register(s, "t", "iceberg")
-    tableformats.register(s, "t", "delta")
-    expected = con.execute(CHECK).fetchall()[0]
+    s, expected = build_lake(tmp / "out", tmp / "warehouse")
     engines = {"duckdb": DuckDBEngine(s), "clickhouse": ClickHouseEngine(s)}
     yield s, engines, expected
 

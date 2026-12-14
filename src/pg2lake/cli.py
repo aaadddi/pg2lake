@@ -104,7 +104,7 @@ def _engines(text: str | None):
         raise ValueError(f"Unknown engine(s) {', '.join(bad)}; choose from {', '.join(ENGINES)}")
     missing = [n for n in names if n not in available()]
     if missing:
-        raise ValueError(f"Engine(s) not installed: {', '.join(missing)} (clickhouse needs the chdb package)")
+        raise ValueError(f"Engine(s) not installed: {', '.join(missing)} (clickhouse needs the chdb package; spark needs `docker compose up -d spark`)")
     return open_engines(get_settings(), names)
 
 
@@ -374,7 +374,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("verify", help="check every converted copy matches Postgres (counts, sums, min/max)")
     p.add_argument("tables", nargs="*", help="default: all converted tables")
     p.add_argument("--formats", help="only these targets, e.g. orc,iceberg,delta (default: all)")
-    p.add_argument("--engines", default="all", help="duckdb, clickhouse, or all (default: all installed)")
+    p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("catalog", help="converted datasets with files, bytes, metadata and write time")
@@ -399,7 +399,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--file", metavar="PATH", help="read the SQL from a file (- for stdin)")
     p.add_argument("--targets", default="all",
                    help="comma-separated: iceberg,delta,parquet,orc,avro,vortex,lance,arrow (default all)")
-    p.add_argument("--engines", default="all", help="duckdb, clickhouse, or all (default: all installed)")
+    p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
     p.add_argument("--runs", type=int, default=3, help="timed runs per target (default 3)")
     p.add_argument("--no-warmup", action="store_true", help="don't do a separate first run")
     p.add_argument("--format", default="table", choices=["table", "markdown", "json", "csv"])

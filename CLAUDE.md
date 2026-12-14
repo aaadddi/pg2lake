@@ -39,6 +39,10 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   per target with views over `file(...)` / `icebergLocal(...)`. Runner keys are `parquet` (DuckDB) or
   `clickhouse:parquet`; `unsupported_keys` lists pairs an engine can't read (ClickHouse: Lance, Vortex, Delta).
   `pg2lake query/verify --engines`, UI Engines picker, chart coloured by engine. Tests in `tests/test_engines.py`.
+- Phase 5 done: `SparkEngine` = Spark 4.1 in Docker (`docker compose up -d spark`, container `pg2lake-spark`),
+  reached over Spark Connect (`pyspark-client`, no Java on host). Offered only when port 15002 answers. Reads
+  Parquet/ORC/Avro/Iceberg (metadata.json path)/Delta; temp views with the plain table names are re-pointed per target.
+  Tests in `tests/test_spark.py` skip when the container is down.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned
@@ -61,6 +65,10 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   metadata folder (otherwise two `00001-*.metadata.json` clash), and views pin `iceberg_snapshot_id`.
 - ClickHouse `file()` turns hive folders into a column: views use `use_hive_partitioning = 0` and a
   `__pg2lake_part=*/*.parquet` glob (which also skips `_delta_log/`).
+- Spark container sees only this repo's `out/` + `warehouse/`, mounted at the same absolute paths (Iceberg stores
+  absolute `file://` paths). Spark tests therefore write to `out/pg2lake-test-<pid>/`, not tmp, and delete it.
+- Spark needs `spark.sql.ansi.doubleQuotedIdentifiers=true` for Postgres-style `"quoted"` identifiers, `AS alias`
+  on subqueries, and its AVG(decimal) keeps only scale+4 (`compare.COMPUTED_DECIMAL_MIN_SCALE`).
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup

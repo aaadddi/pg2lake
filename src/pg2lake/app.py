@@ -67,6 +67,8 @@ with st.sidebar:
                 f"{e.label} ({len(e.targets)} targets)" for e in engines.values()))
         else:
             st.warning("Nothing converted yet. Use the Formats tab, or `uv run pg2lake convert lineitem --formats all`.")
+        if "spark" not in engines:
+            st.caption("Spark is off: start it with `docker compose up -d spark`, then Reload datasets.")
         problems = {f"{name} [{e.label}]": why for e in engines.values() for name, why in e.problems.items()}
         for name, why in problems.items():
             st.warning(f"**{name}** left out: {why}")
@@ -232,6 +234,11 @@ with query_tab:
                 "to see the format; compare engines on one format to see the engine.\n"
                 "- ClickHouse reads Parquet, ORC, Avro, Arrow IPC and Iceberg natively; it has no Lance or "
                 "Vortex reader, and the chDB build has no Delta reader.\n"
+                "- **Spark** runs in Docker (`docker compose up -d spark`) and is reached over Spark Connect, so "
+                "its times include a network round trip and Spark's per-query planning and job start-up "
+                "(about 100 ms even for tiny queries). It's built for large data on many machines, not for "
+                "millisecond queries on one laptop. Spark's AVG of a decimal keeps 4 more digits than the "
+                "input, so computed decimals are compared at the shorter precision.\n"
                 "- **ORC and Arrow IPC** have no DuckDB reader: DuckDB scans them through pyarrow, which is "
                 "included in their times (ClickHouse reads them natively).\n"
                 "- **Avro** is row-based: every query decodes whole rows, like Postgres without an index.\n"

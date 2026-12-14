@@ -35,6 +35,8 @@ def read_via(key: str) -> str:
     engine, target = split_key(key)
     if target == "postgres":
         return "Postgres"
+    if engine == "spark":
+        return "Spark " + ("iceberg" if target == "iceberg" else "delta" if target == "delta" else target)
     if engine == "clickhouse":
         return "ClickHouse " + ("icebergLocal" if target == "iceberg" else "file()")
     if target == "iceberg":
