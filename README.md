@@ -36,11 +36,35 @@ uv run pg2lake ui
 |---|---|
 | `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/<table>/`, with layout decisions: file size, partitioning, sort order. |
 | `pg2lake register TABLE... [--partition-by COL --transform ...]` | Parquet → Iceberg table. Metadata only: the Parquet files are not copied or rewritten. |
+| `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB]` | Postgres → each file format in `out/<format>/<table>/`, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
+| `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [options]` | `export` + `register` + `verify`. |
-| `pg2lake verify [TABLE...]` | Checks the lakehouse copy matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
+| `pg2lake verify [TABLE...] [--formats ...]` | Checks every copy (each file format and Iceberg) matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
 | `pg2lake doctor [TABLE...] [--sort-key COL] [--json]` | Health score 0–100 for each lakehouse table, from Iceberg metadata only, with recommended fixes (see below). |
 | `pg2lake ui` | The comparison interface (Streamlit). |
+
+## File formats
+
+| Format | DuckDB reads it via | Type changes on the way back (values identical) |
+|---|---|---|
+| Parquet | `read_parquet` | none |
+| ORC | `pyarrow.dataset` (DuckDB has no ORC reader) | timestamps become nanosecond (`TIMESTAMP_NS`) |
+| Avro | `read_avro` | `SMALLINT` → `INTEGER`; `TIMESTAMPTZ` → naive UTC `TIMESTAMP` (DuckDB can't read `local-timestamp-micros`) |
+| Vortex | `read_vortex` | none |
+| Lance | `lance` extension | none |
+| Arrow IPC / Feather | `pyarrow.dataset` (no DuckDB reader) | none |
+
+Timings for ORC and Arrow IPC include pyarrow's scan. Avro write times measure fastavro, which encodes one row
+at a time in Python. Files can only roll over between batches (~130k rows), so very small targets give larger files.
+
+TPC-H SF 1, sorted by `l_shipdate`, 256 MB target, all copies verified against Postgres:
+
+| lineitem (6M rows) | Parquet | ORC | Vortex | Avro | Arrow IPC | Lance |
+|---|---|---|---|---|---|---|
+| size | 140.8 MB | 151.4 MB | 160.7 MB | 226.2 MB | 228.9 MB | 268.4 MB |
+| vs Postgres | 6.7× smaller | 6.2× | 5.8× | 4.1× | 4.1× | 3.5× |
+| write time | 1.9 s | 5.0 s | 7.3 s | 90.2 s | 4.4 s | 4.7 s |
 
 ## The doctor
 
@@ -102,9 +126,11 @@ The point lookup is the honest counterpoint: Postgres is built for it. Partition
 ```
 src/pg2lake/
   cli.py        command-line interface
-  export.py     Postgres → Parquet (DuckDB postgres extension)
+  export.py     Postgres → any format (DuckDB postgres extension), recorded in the catalog
   lakehouse.py  Iceberg catalog, register (PyIceberg add_files), DuckDB views over Iceberg
   compare.py    run SQL on both engines, compare results, verify
+  formats.py    writers per file format, how DuckDB reads each one, data vs metadata sizes
+  catalog.py    the pg2lake catalog (SQLite): every conversion and what it cost
   doctor.py     table health checks and score (Iceberg metadata only)
   pg.py         Postgres helpers (psycopg)
   presets.py    example queries

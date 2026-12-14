@@ -11,6 +11,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.transforms import DayTransform, IdentityTransform, MonthTransform, YearTransform
 
+from . import formats
 from .config import Settings
 from .duck import load_extension
 
@@ -59,7 +60,7 @@ def register_table(
 
     Re-registering replaces the table definition (the Parquet files are untouched).
     """
-    source_dir = (source_dir or settings.out_dir / table).resolve()
+    source_dir = (source_dir or formats.location(settings.out_dir, "parquet", table)).resolve()
     files = sorted(source_dir.rglob("*.parquet"))
     if not files:
         raise FileNotFoundError(f"No Parquet files under {source_dir}. Run `pg2lake export {table}` first.")
@@ -154,3 +155,32 @@ def connect(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, str]:
             src = f"read_parquet({paths!r}, hive_partitioning = false)"
         con.execute(f'CREATE OR REPLACE VIEW "{name}" AS SELECT * FROM {src}')
     return con, how
+
+
+def connect_all(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
+    """One DuckDB connection that can read every converted dataset.
+
+    Each target gets a schema with views named like the Postgres tables:
+      iceberg.<table>            Iceberg tables in the catalog
+      <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
+    Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
+    Query this connection directly, not through cursors: ORC and Arrow IPC are pyarrow
+    datasets registered on this connection only.
+    Returns (connection, {target: [tables]}).
+    """
+    from . import catalog
+
+    con, how = connect(settings)
+    targets: dict[str, list[str]] = {}
+    iceberg_tables = list_tables(settings)
+    if iceberg_tables and how == "iceberg_scan":
+        con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
+        for name in iceberg_tables:
+            con.execute(f'CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM main."{name}"')
+        targets["iceberg"] = iceberg_tables
+    for c in catalog.current(settings.warehouse):
+        con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
+        src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")
+        con.execute(f'CREATE OR REPLACE VIEW "{c.format}"."{c.source_table}" AS SELECT * FROM {src}')
+        targets.setdefault(c.format, []).append(c.source_table)
+    return con, targets

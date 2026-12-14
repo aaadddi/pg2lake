@@ -26,22 +26,30 @@ def _layout_args(p: argparse.ArgumentParser) -> None:
 
 def cmd_export(args) -> None:
     from .export import export_table
+    from .formats import get_format, parse_formats
 
     s = get_settings()
+    fmts = parse_formats(getattr(args, "formats", None) or "parquet")
     for table in args.tables:
-        r = export_table(
-            s, table,
-            target_file_size=args.target_file_size,
-            partition_by=args.partition_by,
-            transform=args.transform,
-            sort_by=args.sort_by.split(",") if args.sort_by else None,
-        )
-        avg = r.bytes / r.files if r.files else 0
-        ratio = r.pg_total_bytes / r.bytes if r.bytes else 0
-        print(f"✓ exported {table} in {r.seconds:.1f}s → {r.dest}")
-        print(f"   rows          {r.rows:,}")
-        print(f"   Postgres size {human(r.pg_total_bytes)} (table {human(r.pg_table_bytes)})")
-        print(f"   Parquet size  {human(r.bytes)} in {r.files} files (avg {human(avg)})  → {ratio:.1f}× smaller")
+        for fmt in fmts:
+            # Partitioning is Parquet-only for now; other formats get the same rows, sorted, unpartitioned.
+            part = args.partition_by if get_format(fmt).supports_partitioning else None
+            r = export_table(
+                s, table, fmt=fmt,
+                target_file_size=args.target_file_size,
+                partition_by=part,
+                transform=args.transform,
+                sort_by=args.sort_by.split(",") if args.sort_by else None,
+            )
+            avg = r.bytes / r.files if r.files else 0
+            ratio = r.pg_total_bytes / r.bytes if r.bytes else 0
+            note = " (partitioning skipped: parquet only)" if args.partition_by and not part else ""
+            print(f"✓ {table} → {fmt} in {r.seconds:.1f}s → {r.dest}{note}")
+            print(f"   rows          {r.rows:,}")
+            print(f"   Postgres size {human(r.pg_total_bytes)} (table {human(r.pg_table_bytes)})")
+            print(f"   data          {human(r.bytes)} in {r.files} files (avg {human(avg)})  → {ratio:.1f}× smaller")
+            if r.metadata_files:
+                print(f"   metadata      {human(r.metadata_bytes)} in {r.metadata_files} files")
 
 
 def cmd_register(args) -> None:
@@ -59,23 +67,53 @@ def cmd_sync(args) -> None:
     cmd_export(args)
     cmd_register(args)
     if not args.no_verify:
-        cmd_verify(argparse.Namespace(tables=args.tables))
+        cmd_verify(argparse.Namespace(tables=args.tables, formats="parquet,iceberg"))
 
 
 def cmd_verify(args) -> None:
     from . import lakehouse
-    from .compare import verify_table
+    from .compare import run_postgres, verify_sql, verify_table
+    from .formats import parse_formats
 
     s = get_settings()
-    con, _ = lakehouse.connect(s)
-    tables = args.tables or lakehouse.list_tables(s)
+    con, targets = lakehouse.connect_all(s)
+    wanted = None
+    if args.formats:
+        names = [n.strip() for n in args.formats.split(",") if n.strip()]
+        wanted = {"iceberg"} & set(names) | set(parse_formats(",".join(n for n in names if n != "iceberg") or "all"))
+        if names == ["iceberg"]:
+            wanted = {"iceberg"}
+    tables = args.tables or sorted({t for ts in targets.values() for t in ts})
     failed = False
     for table in tables:
-        ok, msg = verify_table(s, table, con)
-        print(f"{'✓' if ok else '✗'} {table}: {msg}")
-        failed |= not ok
+        pg_result = run_postgres(s, verify_sql(s, table), runs=1)  # once per table, reused for every target
+        for target, names in targets.items():
+            if table not in names or (wanted is not None and target not in wanted):
+                continue
+            ok, msg = verify_table(s, table, con, target=target, pg_result=pg_result)
+            print(f"{'✓' if ok else '✗'} {table} [{target}]: {msg}")
+            failed |= not ok
     if failed:
         sys.exit(1)
+
+
+def cmd_catalog(args) -> None:
+    from . import catalog
+    from .formats import FORMATS
+
+    s = get_settings()
+    rows = catalog.history(s.warehouse, args.table) if args.history else catalog.current(s.warehouse, args.table)
+    if not rows:
+        print("Catalog is empty. Run `pg2lake convert TABLE --formats all` first.")
+        return
+    print(f"{'table':<12}{'format':<9}{'rows':>12}{'files':>7}{'data':>11}{'avg file':>11}"
+          f"{'meta files':>11}{'meta':>10}{'write s':>9}{'vs pg':>8}  read by DuckDB via")
+    for c in rows:
+        avg = c.data_bytes / c.data_files if c.data_files else 0
+        ratio = f"{c.pg_total_bytes / c.data_bytes:.1f}×" if c.pg_total_bytes and c.data_bytes else ""
+        print(f"{c.source_table:<12}{c.format:<9}{c.rows:>12,}{c.data_files:>7}{human(c.data_bytes):>11}"
+              f"{human(avg):>11}{c.metadata_files:>11}{human(c.metadata_bytes):>10}{c.write_seconds:>9.1f}"
+              f"{ratio:>8}  {FORMATS[c.format].read_via}")
 
 
 def cmd_tables(args) -> None:
@@ -139,8 +177,10 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="pg2lake", description="Move Postgres tables into a healthy Iceberg lakehouse.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("export", help="Postgres table(s) → Parquet files in out/<table>/")
+    p = sub.add_parser("convert", aliases=["export"], help="Postgres table(s) → files in out/<format>/<table>/")
     p.add_argument("tables", nargs="+")
+    p.add_argument("--formats", default="parquet",
+                   help="comma-separated: parquet,orc,avro,vortex,lance,arrow, or 'all' (default parquet)")
     p.add_argument("--target-file-size", default="256MB", help="roll over to a new file at this size (default 256MB)")
     p.add_argument("--sort-by", metavar="COL1,COL2", help="sort rows before writing (tighter min/max stats)")
     _layout_args(p)
@@ -159,9 +199,15 @@ def main(argv: list[str] | None = None) -> None:
     _layout_args(p)
     p.set_defaults(func=cmd_sync)
 
-    p = sub.add_parser("verify", help="check lakehouse tables match Postgres (counts, sums, min/max)")
-    p.add_argument("tables", nargs="*", help="default: all lakehouse tables")
+    p = sub.add_parser("verify", help="check every converted copy matches Postgres (counts, sums, min/max)")
+    p.add_argument("tables", nargs="*", help="default: all converted tables")
+    p.add_argument("--formats", help="only these targets, e.g. orc,iceberg (default: all)")
     p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("catalog", help="converted datasets with files, bytes, metadata and write time")
+    p.add_argument("table", nargs="?")
+    p.add_argument("--history", action="store_true", help="every conversion, not just the latest per format")
+    p.set_defaults(func=cmd_catalog)
 
     p = sub.add_parser("tables", help="sizes in Postgres vs the lakehouse")
     p.set_defaults(func=cmd_tables)

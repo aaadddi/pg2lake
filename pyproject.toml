@@ -9,10 +9,12 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.4",
+    "fastavro>=1.14.0",
     "pandas>=2.2",
     "psycopg[binary]>=3.2",
     "pyarrow>=26.0.1",
     "pyiceberg[sql-sqlite,pyarrow]>=0.12.0",
+    "pylance>=15.0.0",
     "sqlalchemy>=2.1.10",
     "streamlit>=1.50",
 ]

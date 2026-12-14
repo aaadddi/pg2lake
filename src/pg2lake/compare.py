@@ -71,16 +71,25 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
     return res
 
 
-def run_lakehouse(con, sql: str, runs: int = 3) -> RunResult:
-    res = RunResult(engine="Lakehouse (DuckDB + Iceberg)")
+def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engine: str | None = None) -> RunResult:
+    """Run on DuckDB. With `target` (a schema from lakehouse.connect_all, e.g. 'orc'), unqualified
+    table names resolve to that target's views, and the query runs on `con` itself."""
+    res = RunResult(engine=engine or ("Lakehouse (DuckDB + Iceberg)" if target is None else f"DuckDB · {target}"))
     try:
         sql = check_sql(sql)
-        cur = con.cursor()
+        if target is None:
+            cur = con.cursor()
+        else:
+            cur = con
+            cur.execute(f"SET search_path = '{target}'")
         for _ in range(runs):
             start = time.perf_counter()
-            cur.execute(sql)
-            rows = cur.fetchmany(MAX_ROWS + 1)
+            result = cur.execute(sql)
+            rows = result.fetchmany(MAX_ROWS + 1)
             res.times.append(time.perf_counter() - start)
+            # DuckDB 2: an unfinished result blocks the next statement on this connection.
+            if len(rows) > MAX_ROWS:
+                result.abort()
         res.columns = [d[0] for d in cur.description]
         res.truncated = len(rows) > MAX_ROWS
         res.rows = rows[:MAX_ROWS]
@@ -168,11 +177,13 @@ def verify_sql(settings: Settings, table: str) -> str:
     return f'SELECT {", ".join(parts)} FROM "{table}"'
 
 
-def verify_table(settings: Settings, table: str, con=None) -> tuple[bool, str]:
+def verify_table(settings: Settings, table: str, con=None, target: str | None = None,
+                 pg_result: RunResult | None = None) -> tuple[bool, str]:
+    """Fingerprint `table` in Postgres and in the lakehouse copy; pass `pg_result` to reuse a Postgres run."""
     con = con or lakehouse.connect(settings)[0]
     sql = verify_sql(settings, table)
-    a = run_postgres(settings, sql, runs=1)
-    b = run_lakehouse(con, sql, runs=1)
+    a = pg_result or run_postgres(settings, sql, runs=1)
+    b = run_lakehouse(con, sql, runs=1, target=target)
     for r in (a, b):
         if r.error:
             return False, f"{r.engine}: {r.error}"

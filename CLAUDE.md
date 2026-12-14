@@ -24,12 +24,19 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - doctor (`src/pg2lake/doctor.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
   (small files 30, deletes 20, sort 20, partitions 15, snapshots 10, manifests 5) → 0–100 + recommendations.
   Tests in `tests/test_doctor.py` (`uv run pytest`); bounds cross-checked against Parquet footers via DuckDB.
+- Phase 1 done: `pg2lake convert --formats all` writes Parquet/ORC/Avro/Vortex/Lance/Arrow IPC to `out/<format>/<table>`
+  (Parquet moved from `out/<table>`), recorded in `warehouse/pg2lake.db` (`catalog.py`); `lakehouse.connect_all()` gives one
+  DuckDB connection with a schema per target (`orc.lineitem`, `iceberg.lineitem`, ...), switch with `SET search_path`.
+  Known type changes live in `formats.TYPE_CHANGES`; `tests/test_formats.py` round-trips every format exactly.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned
 - Iceberg file paths: use `f"file://{path}"`, not `Path.as_uri()` (`=` gets encoded to `%3D` and PyIceberg can't open it).
 - Postgres `DATE_TRUNC` on a date returns timestamptz; presets cast to `DATE` so results match DuckDB.
 - Monthly partitioning on small data → many sub-MB files. Prefer `--transform year` at SF ≤ 1.
+- DuckDB 2.0: an unfinished result (`fetchone`/`fetchmany`) blocks the next statement on that connection: use
+  `fetchall()` or `result.abort()`. Relations have no `fetchone()`. Use `con.sql(q).to_arrow_reader(n)` for batches.
+- ORC and Arrow IPC are pyarrow datasets registered on the connection: invisible from `con.cursor()`.
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup
