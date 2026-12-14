@@ -5,7 +5,7 @@ Take a Postgres table, **convert** it into several storage formats, **register**
 then **run the same query everywhere**: check that every format returns the same answer as Postgres, and measure
 what each one costs. Costs include files written, metadata produced, write time, and query time as a median of N runs.
 
-Parked for now: the doctor (scoring fix, `--apply` compaction), incremental sync, object storage.
+Parked for now: incremental sync, object storage.
 
 ## Two layers: file format and table format
 The formats in the request are **file formats**: how the bytes of one file are laid out. Iceberg and Delta are
@@ -71,6 +71,9 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
 6. **Compare tab** and benchmark export; TPC-H SF 1 numbers in the README. ✓ Done: `pg2lake bench` and the Compare tab;
    runs saved in the catalog, exported as report.md / queries.csv / storage.csv / benchmark.json.
 7. Back to the doctor: scoring fix, `--apply` compaction (Iceberg, Delta `optimize`) with before/after numbers.
+   ✓ Done for Iceberg: `pg2lake doctor --dry-run/--apply` and the Doctor tab; data fingerprinted before/after, rolled
+   back on any difference. Delta `optimize` left out on purpose: it would rewrite the Parquet folder shared with the
+   Parquet and Iceberg targets.
 
 ## Open questions
 - **Table formats:** Iceberg + Delta + Lance's own? Add DuckLake (DuckDB's catalog-in-SQL format)? Hudi is left out

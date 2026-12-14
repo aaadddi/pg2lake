@@ -215,6 +215,8 @@ def cmd_doctor(args) -> None:
             retention_s=doctor.parse_duration(args.retention),
         ))
     if args.json:
+        if args.apply:
+            raise ValueError("--apply prints a human report; run it without --json")
         print(json.dumps([r.to_dict() for r in reports], indent=2, default=str))
         return
 
@@ -230,7 +232,55 @@ def cmd_doctor(args) -> None:
             print("  recommendations:")
             for i, rec in enumerate(r.recommendations, 1):
                 print(f"    {i}. {rec}")
+        if args.apply or args.dry_run:
+            _doctor_apply(s, r, args)
         print()
+
+
+def _doctor_apply(s, report, args) -> None:
+    """--dry-run: print the plan. --apply: run it, then print before → after and the proof."""
+    from . import doctor, lakehouse, maintenance
+
+    tbl = lakehouse.get_catalog(s).load_table((s.namespace, report.table))
+    facts = doctor.gather(tbl, name=report.table)
+    retention = doctor.parse_duration(args.retention)
+    small = doctor.parse_size(args.small_file_size)
+    actions = maintenance.plan(facts, report, retention_s=retention, small_file_size=small,
+                               target_file_size=doctor.parse_size(args.target_file_size)
+                               if args.target_file_size else None)
+    if not actions:
+        print("  nothing to do")
+        return
+    print("  plan:" if args.dry_run else "  applying:")
+    for a in actions:
+        print(f"    - {a.title}  (because: {a.reason})")
+    if args.dry_run:
+        return
+    res = maintenance.apply(s, report.table, actions, small_file_size=small, retention_s=retention,
+                            sort_key=args.sort_key)
+    b, a = res.before, res.after
+
+    def row(label, x, y):
+        print(f"    {label:<14}{x!s:>22}  →  {y}")
+
+    print(f"  result ({res.seconds:.1f}s):")
+    row("score", f"{b['score']}/100", f"{a['score']}/100")
+    row("data files", b["files"], a["files"])
+    row("data size", human(b["bytes"]), human(a["bytes"]))
+    row("delete files", b["delete_files"], a["delete_files"])
+    row("snapshots", b["snapshots"], a["snapshots"])
+    row("manifests", b["manifests"], a["manifests"])
+    row("partitioning", b["partitioning"], a["partitioning"])
+    row("sort order", b["sort_order"], a["sort_order"])
+    if b["scan_seconds"] is not None and a["scan_seconds"] is not None:
+        row("full scan", f"{b['scan_seconds'] * 1000:,.1f} ms", f"{a['scan_seconds'] * 1000:,.1f} ms")
+    for d in res.actions:
+        print(f"    {'✓' if not res.rolled_back else '✗'} {d['kind']}: {d['result']}")
+    if res.rolled_back:
+        print(f"  ✗ rolled back: the rewritten table did not match ({res.verify_message})")
+        sys.exit(1)
+    print("  The Parquet copy in out/ is unchanged; Iceberg now has its own files. "
+          "Restart `pg2lake ui` or press Reload datasets.")
 
 
 def _query_sql(args) -> str:
@@ -474,6 +524,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--small-file-size", default="16MB", help="files under this are small (default 16MB)")
     p.add_argument("--retention", default="5d", help="snapshots older than this can be expired (default 5d)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--dry-run", action="store_true", help="show what --apply would do, change nothing")
+    p.add_argument("--apply", action="store_true",
+                   help="fix it: rewrite (compact, repartition, sort), expire snapshots, remove orphans; "
+                        "data verified identical, else rolled back")
+    p.add_argument("--target-file-size", help="file size for the rewrite (default: the table's, 256MB)")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("query", help="run one query on Postgres and every converted copy; timings + result match")

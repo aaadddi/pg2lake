@@ -10,7 +10,7 @@ kept in st.session_state so they survive reruns.
 Layout: sidebar (Postgres status, engines, runs settings), then three tabs:
   Query           run SQL on every engine x target, compare timings and results
   Formats         convert, see per-format files and sizes, register Iceberg/Delta, verify
-  Iceberg layout  how each Iceberg table is split into files
+  Doctor          Iceberg table health score, the fix plan, Apply with before/after, file sizes
 """
 
 import json
@@ -22,7 +22,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import benchmark, catalog, lakehouse, pg
+from pg2lake import benchmark, catalog, doctor, lakehouse, maintenance, pg
 from pg2lake.cli import human
 from pg2lake.config import get_settings
 from pg2lake.formats import FORMATS, TYPE_CHANGES
@@ -107,7 +107,7 @@ st.caption(
     "Read-only: only SELECT queries are allowed."
 )
 
-query_tab, compare_tab, formats_tab, storage_tab = st.tabs(["Query", "Compare", "Formats", "Iceberg layout"])
+query_tab, compare_tab, formats_tab, storage_tab = st.tabs(["Query", "Compare", "Formats", "Doctor"])
 
 # ---- query tab ---------------------------------------------------------------
 with query_tab:
@@ -558,31 +558,98 @@ with formats_tab:
             for fmt, changes in TYPE_CHANGES.items():
                 st.markdown(f"- **{FORMATS[fmt].label}:** " + "; ".join(f"`{a}` → `{b}`" for a, b in changes.items()))
 
-# ---- iceberg layout tab ------------------------------------------------------
+# ---- doctor tab --------------------------------------------------------------
 with storage_tab:
-    lake_tables = targets.get("iceberg", [])
+    lake_tables = lakehouse.list_tables(settings)
     if not lake_tables:
         st.info("No Iceberg tables yet. Run `uv run pg2lake sync lineitem`.")
     else:
-        st.caption("How each Iceberg table is split into files. Many small files slow queries down; "
-                   "`pg2lake doctor` scores this.")
+        st.caption("Health of each Iceberg table, from its metadata only, and a one-click fix. "
+                   "CLI: `uv run pg2lake doctor TABLE [--dry-run | --apply]`.")
         t = st.selectbox("Iceberg table", lake_tables)
-        l = lakehouse.table_stats(settings, t)
-        sizes_mb = pd.Series(l["file_sizes"]) / (1024 * 1024)
-        small = int((sizes_mb < 16).sum())
-        k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Files", f"{l['files']:,}")
-        k2.metric("Smallest / largest", f"{sizes_mb.min():.1f} / {sizes_mb.max():.1f} MB")
-        k3.metric("Files under 16 MB", f"{small:,}")
-        k4.metric("Snapshots", l["snapshots"])
-        k5.metric("Partitioning", l["partitioning"])
-        bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
-        labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
-        hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
-        hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
-        st.altair_chart(
-            alt.Chart(hist_df).mark_bar()
-            .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
-            .properties(height=220),
-            width="stretch",
-        )
+        d1, d2, d3 = st.columns(3)
+        retention = d1.text_input("Snapshot retention", "5d", help="snapshots older than this can be expired "
+                                                                    "(e.g. 5d, 12h, 0)")
+        small_txt = d2.text_input("Small file under", "16MB")
+        sort_key = d3.text_input("Sort key (optional)", "", help="column to judge clustering on")
+        retention_s, small = doctor.parse_duration(retention), doctor.parse_size(small_txt)
+        tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, t))
+        facts = doctor.gather(tbl, name=t)
+        rep = doctor.diagnose(facts, sort_key=sort_key or None, small_file_size=small, retention_s=retention_s)
+
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("Health score", f"{rep.score}/100")
+        s2.metric("Data files", f"{len(facts.data_files):,}")
+        s3.metric("Partitioning", rep.overview["partitioning"])
+        s4.metric("Snapshots", len(facts.snapshots))
+        icons = {"ok": "✓", "warn": "!", "bad": "✗"}
+        st.dataframe(pd.DataFrame([{
+            "": icons[c.status], "check": c.title,
+            "points lost": f"{c.penalty:.1f} / {c.weight}" if c.weight else "n/a",
+            "finding": c.summary} for c in rep.checks]), hide_index=True, width="stretch")
+        for i, rec in enumerate(rep.recommendations, 1):
+            st.markdown(f"{i}. {rec}")
+
+        actions = maintenance.plan(facts, rep, retention_s=retention_s, small_file_size=small)
+        st.markdown("#### Fix it")
+        if not actions:
+            st.success("Nothing to do.")
+        else:
+            for a_ in actions:
+                st.markdown(f"- **{a_.title}**  \n  because: {a_.reason}")
+            st.caption("The rewrite writes new files into the table's own folder in the warehouse, in one Iceberg "
+                       "transaction. The Parquet copy in out/ (also read by the Parquet and Delta targets) is "
+                       "never changed. The data is fingerprinted before and after; any difference rolls it back.")
+            ok = st.checkbox(f"I understand this rewrites the Iceberg table {t}")
+            if st.button("Apply", type="primary", disabled=not ok):
+                with st.spinner("Rewriting and verifying…"):
+                    st.session_state.applied = maintenance.apply(
+                        settings, t, actions, small_file_size=small, retention_s=retention_s,
+                        sort_key=sort_key or None)
+                reload_lake()   # engines must see the new table version
+                st.rerun()
+
+        done = st.session_state.get("applied")
+        if done and done.table == t:
+            if done.rolled_back:
+                st.error(f"Rolled back: the rewritten data didn't match ({done.verify_message}).")
+            else:
+                st.success(f"Applied in {done.seconds:.1f} s. Data identical before and after (fingerprint).")
+            b, a_ = done.before, done.after
+            st.dataframe(pd.DataFrame([
+                {"": "score", "before": f"{b['score']}/100", "after": f"{a_['score']}/100"},
+                {"": "data files", "before": f"{b['files']:,}", "after": f"{a_['files']:,}"},
+                {"": "data size", "before": human(b["bytes"]), "after": human(a_["bytes"])},
+                {"": "delete files", "before": b["delete_files"], "after": a_["delete_files"]},
+                {"": "snapshots", "before": b["snapshots"], "after": a_["snapshots"]},
+                {"": "partitioning", "before": b["partitioning"], "after": a_["partitioning"]},
+                {"": "sort order", "before": b["sort_order"], "after": a_["sort_order"]},
+                {"": "full scan (DuckDB)", "before": ms(b["scan_seconds"]), "after": ms(a_["scan_seconds"])},
+            ]).astype(str), hide_index=True, width="stretch")
+            for d in done.actions:
+                st.caption(f"{d['kind']}: {d['result']}")
+
+        past = maintenance.history(settings.warehouse, t)
+        if past:
+            with st.expander(f"Earlier fixes of {t} ({len(past)})"):
+                st.dataframe(pd.DataFrame([{
+                    "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(r.created_at)),
+                    "score": f"{r.before['score']} → {r.after['score']}",
+                    "files": f"{r.before['files']} → {r.after['files']}",
+                    "partitioning": f"{r.before['partitioning']} → {r.after['partitioning']}",
+                    "verified": "rolled back" if r.rolled_back else "✓",
+                    "seconds": r.seconds} for r in past]), hide_index=True, width="stretch")
+
+        st.markdown("#### File sizes")
+        sizes_mb = pd.Series([f.size for f in facts.data_files]) / (1024 * 1024)
+        if not sizes_mb.empty:
+            bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
+            labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
+            hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
+            hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
+            st.altair_chart(
+                alt.Chart(hist_df).mark_bar()
+                .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
+                .properties(height=220),
+                width="stretch",
+            )

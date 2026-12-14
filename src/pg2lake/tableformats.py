@@ -40,19 +40,25 @@ def _files_under(path: Path) -> tuple[int, int]:
     return len(files), sum(p.stat().st_size for p in files)
 
 
-def iceberg_metadata(tbl) -> tuple[int, int, int]:
-    """(files, bytes, orphans) of an Iceberg table's metadata.
-
-    Counts only what the table references: metadata.json files in its log, manifest lists
-    and manifests. Any other file in the metadata folder is reported as an orphan (re-registering
-    removes the dropped table's metadata, so orphans mean something else wrote there).
-    """
+def iceberg_metadata_refs(tbl) -> set[Path]:
+    """Metadata files an Iceberg table still uses: the current metadata.json and those in its
+    log, the manifest list of each snapshot, and every manifest they list."""
     md = tbl.metadata
     refs = {tbl.metadata_location, *(e.metadata_file for e in md.metadata_log)}
     refs |= {snap.manifest_list for snap in md.snapshots}
     if md.snapshots:
         refs |= set(tbl.inspect.all_manifests().column("path").to_pylist())
-    paths = {Path(r.removeprefix("file://")) for r in refs}
+    return {Path(r.removeprefix("file://")) for r in refs}
+
+
+def iceberg_metadata(tbl) -> tuple[int, int, int]:
+    """(files, bytes, orphans) of an Iceberg table's metadata.
+
+    Counts only what the table references (iceberg_metadata_refs). Any other file in the
+    metadata folder is an orphan: for example the manifests of expired snapshots, until
+    `pg2lake doctor --apply` removes them.
+    """
+    paths = iceberg_metadata_refs(tbl)
     present = [p for p in paths if p.exists()]
     meta_dir = Path(tbl.metadata_location.removeprefix("file://")).parent
     orphans = sum(1 for p in meta_dir.iterdir() if p.is_file() and p not in paths)
@@ -216,5 +222,5 @@ def status(settings: Settings, table: str, table_format: str) -> Status:
         s.register_seconds = reg.register_seconds if reg else None
         s.detail = f"{len(files)} data files, {s.versions} snapshot(s)/version(s)"
         if orphans:
-            s.detail += f"; {orphans} orphan metadata files from earlier registrations"
+            s.detail += f"; {orphans} unreferenced metadata files (doctor --apply removes them)"
     return s

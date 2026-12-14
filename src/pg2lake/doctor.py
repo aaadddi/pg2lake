@@ -233,12 +233,21 @@ def overlap(ranges: list[tuple[Any, Any]]) -> dict:
 
 
 def _check_small_files(facts: TableFacts, small: int) -> Check:
-    """Small files (30 points): files compaction could merge away, per partition.
+    """Small files (30 points): small files the table doesn't need, wherever the cause is.
 
-    For each partition, the ideal file count is its bytes / target file size (at least 1).
-    Files above that count are excess, but only small ones (under `small`) count: three
-    100 MB files are fine even if one 300 MB file is possible. Half the files being excess
-    loses every point.
+    Two counts of excess files; only small files (under `small`) count as excess, because
+    three 100 MB files are fine even if one 300 MB file is possible:
+
+      mergeable   per partition: files above bytes / target file size (at least 1).
+                  Compaction alone removes these.
+      excess      table-wide: files above the table's bytes / target file size.
+                  This also counts one-small-file-per-partition tables (84 monthly files
+                  of 0.5 MB, when 1 file would hold everything). Compaction can't fix those;
+                  a coarser partition transform can.
+
+    The penalty follows `excess`, so tiny partitions cost points here too: before, they
+    lost points only in the partition check, and such a table still scored 90. Half the files
+    being excess loses every point.
     """
     w = WEIGHTS["small_files"]
     files = facts.data_files
@@ -247,30 +256,43 @@ def _check_small_files(facts: TableFacts, small: int) -> Check:
     by_part: dict[tuple, list[DataFile]] = defaultdict(list)
     for f in files:
         by_part[f.partition].append(f)
-    excess = 0
+    mergeable = 0
     for part_files in by_part.values():
         ideal = max(1, math.ceil(sum(f.size for f in part_files) / facts.target_file_size))
         n_small = sum(f.size < small for f in part_files)
-        # Only small files count as waste: three 100 MB files are fine even if one 300 MB file is possible.
-        excess += min(max(0, len(part_files) - ideal), n_small)
+        mergeable += min(max(0, len(part_files) - ideal), n_small)
     sizes = [f.size for f in files]
-    share_small = sum(s < small for s in sizes) / len(sizes)
-    excess_share = excess / len(files)
-    penalty = w * min(1.0, excess_share / 0.5)  # half the files redundant = worst
+    n_small = sum(s < small for s in sizes)
+    table_ideal = max(1, math.ceil(sum(sizes) / facts.target_file_size))
+    excess = max(mergeable, min(max(0, len(files) - table_ideal), n_small))
+    from_partitioning = excess - mergeable           # removable only by coarser partitioning
+    share_small = n_small / len(sizes)
+    penalty = w * min(1.0, excess / len(files) / 0.5)  # half the files redundant = worst
     details = {
         "files": len(files),
-        "small_files": sum(s < small for s in sizes),
+        "small_files": n_small,
         "share_small": share_small,
-        "mergeable_files": excess,
+        "mergeable_files": mergeable,
+        "excess_files": excess,
+        "excess_from_partitioning": from_partitioning,
+        "ideal_files": table_ideal,
         "min_size": min(sizes), "median_size": _quantile(sizes, 0.5), "max_size": max(sizes),
         "small_threshold": small, "target_size": facts.target_file_size,
     }
     summary = (f"{len(files)} files, median {_mb(details['median_size'])}, "
-               f"{share_small:.0%} under {_mb(small)}; {excess} could be merged away")
+               f"{share_small:.0%} under {_mb(small)}; {excess} more than the data needs")
+    if from_partitioning:
+        summary += f" ({from_partitioning} only because partitions are too small)"
     rec = None
-    if excess:
+    if mergeable and from_partitioning:
+        rec = (f"Compact toward {_mb(facts.target_file_size)} files (removes ~{mergeable}), and use a coarser "
+               f"partitioning to remove ~{from_partitioning} more (see Partitioning).")
+    elif mergeable:
         rec = (f"Compact: rewrite small files toward {_mb(facts.target_file_size)} per partition "
-               f"(removes ~{excess} of {len(files)} files).")
+               f"(removes ~{mergeable} of {len(files)} files).")
+    elif from_partitioning:
+        rec = (f"Repartition more coarsely: {len(files)} small files hold {_mb(sum(sizes))}, "
+               f"which fits in ~{table_ideal}. Compaction alone can't merge across partitions.")
     return Check("small_files", "Small files", w, penalty, summary, rec, details)
 
 

@@ -103,10 +103,29 @@ def test_lone_small_file_per_partition_is_a_partitioning_problem():
     # 24 monthly partitions of 1 MB: compaction can't help, the transform is too fine.
     files = [df(1 * MB, part=(("m", m),)) for m in range(24)]
     r = diagnose(facts(files, partition_fields=[("d", "month")]), now_ms=NOW)
-    assert check(r, "small_files").details["mergeable_files"] == 0
+    sf = check(r, "small_files")
+    assert sf.details["mergeable_files"] == 0                      # compaction alone removes nothing...
+    assert sf.details["excess_files"] == 23 and sf.details["excess_from_partitioning"] == 23
+    assert sf.status == "bad" and "Repartition" in sf.recommendation   # ...but the files are still waste
+    assert r.score <= 65                                             # used to score 90
     p = check(r, "partitions")
     assert p.details["tiny_share"] == 1.0 and p.status == "bad"
     assert "month(d) → year" in p.recommendation
+
+
+def test_tiny_partitions_and_mergeable_files_together():
+    # 12 monthly partitions, each split into 4 small files: compaction removes 36, repartitioning 11 more.
+    files = [df(1 * MB, part=(("m", m),)) for m in range(12) for _ in range(4)]
+    sf = check(diagnose(facts(files, partition_fields=[("d", "month")]), now_ms=NOW), "small_files")
+    assert sf.details["mergeable_files"] == 36 and sf.details["excess_files"] == 47
+    assert "removes ~36" in sf.recommendation and "~11 more" in sf.recommendation
+
+
+def test_healthy_partitioned_table_is_not_penalised():
+    # Yearly partitions of ~21 MB (like lineitem at SF 1): no file is small, nothing is excess.
+    files = [df(21 * MB, part=(("y", y),), k=(y * 10, y * 10 + 9)) for y in range(7)]
+    r = diagnose(facts(files, partition_fields=[("k", "year")]), now_ms=NOW)
+    assert check(r, "small_files").details["excess_files"] == 0 and r.score == 100
 
 
 def test_deletes():

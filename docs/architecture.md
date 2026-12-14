@@ -34,6 +34,7 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `compare.py` | Running on Postgres and DuckDB, timing, result comparison, table fingerprints. See [verification.md](verification.md). |
 | `runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
 | `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
+| `maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
 | `app.py` | The Streamlit interface. |

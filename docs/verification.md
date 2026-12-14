@@ -92,6 +92,7 @@ For each engine × target (and for Postgres):
 | `test_query_cli.py` | `pg2lake query` options, output formats and exit codes |
 | `test_benchmark.py` | a benchmark runs every pair, saves and reloads unchanged, and exports correct markdown / CSV / JSON; mismatches are reported |
 | `test_doctor.py` | doctor checks and score on hand-made table facts |
+| `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
 
 The engine tests write one small table to every format with `tests/lake_fixture.py`. The
 expected answer is DuckDB's result on the source table, so no Postgres is needed.
@@ -117,3 +118,20 @@ Records are stored as JSON in `warehouse/pg2lake.db` (table `benchmarks`), so th
 | `queries.csv` | one line per query × engine × target; `runs_ms` holds every timed run |
 | `storage.csv` | one line per table × format |
 | `benchmark.json` | the whole record |
+
+## Doctor `--apply`
+
+Rewriting a table is the riskiest thing pg2lake does, so `maintenance.apply` proves the result before it keeps it:
+
+1. Fingerprint the current table version with DuckDB `iceberg_scan`: row count, then per column the sum (numbers),
+   min/max (dates and times), total length (text) and non-null count.
+2. Rewrite in one Iceberg transaction (new partition spec, sort order, properties and data commit together or not at all).
+3. Fingerprint the new version and compare with the same rules as `verify` (`compare.compare`: integers and decimals exact).
+4. On any difference: drop the catalog entry and register the previous metadata.json again (data, spec, sort order and
+   properties all come back), then delete the files the rewrite wrote. Snapshots are expired only after a verified rewrite.
+
+What is never touched: anything outside the table's own folder in the warehouse. The original data files are the
+shared Parquet copy in `out/`; PyIceberg's `expire_snapshots` removes metadata only, and orphan removal only looks in
+`warehouse/<schema>/<table>/data/` and `metadata/`. `test_maintenance.py` checks the Parquet copy's files (size and
+mtime) are identical after `--apply`, and that Delta on the same files still reads correctly.
+

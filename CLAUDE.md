@@ -9,7 +9,7 @@ Databricks. Plan: build something close to their work, then send repo + numbers 
 Postgres → Parquet → Iceberg, with layout done right, a proof the copy is identical, and a comparison UI.
 Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary, Supermetal), so the differentiators are:
 1. **Healthy layout at write time**: target file size, partitioning, sorting.
-2. **The doctor** (next): table health score + recommended fixes. This is the part with possible real users
+2. **The doctor**: table health score + recommended fixes. This is the part with possible real users
    (teams self-managing Iceberg); the pipeline + UI are the demo harness that creates realistic tables and shows impact.
 3. **Numbers**: naive export vs pg2lake export, Postgres vs lakehouse.
 
@@ -46,6 +46,12 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - Phase 6 done: `benchmark.py` runs every preset × engine × target (`runner.run_all` per query) and collects storage
   (catalog conversions + Iceberg/Delta metadata) and environment; saved as JSON in `pg2lake.db` table `benchmarks`.
   `pg2lake bench` exports to `benchmarks/<timestamp>/`; the UI Compare tab shows storage charts, a heatmap, and downloads.
+- Phase 7 done: small-files check also counts files that exist only because partitions are tiny (84 one-per-month
+  files: 90 → 60). `maintenance.py` = `plan()` (pure, `--dry-run`) + `apply()`: rewrite (scan with deletes applied,
+  sort, one transaction: coarser spec + sort order + properties + overwrite), expire, remove orphans in the table's own
+  `data/` and `metadata/` only. Fingerprint before/after; on difference, drop + `register_table(old metadata.json)`.
+  Results in `pg2lake.db` table `maintenance`. Re-register deletes `data/`. UI Doctor tab (replaced Iceberg layout).
+  SF1 result: 60 → 100, 84 → 7 files, but local queries not faster (honest; small files hurt on object storage).
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
@@ -74,6 +80,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   absolute `file://` paths). Spark tests therefore write to `out/pg2lake-test-<pid>/`, not tmp, and delete it.
 - Spark needs `spark.sql.ansi.doubleQuotedIdentifiers=true` for Postgres-style `"quoted"` identifiers, `AS alias`
   on subqueries, and its AVG(decimal) keeps only scale+4 (`compare.COMPUTED_DECIMAL_MIN_SCALE`).
+- PyIceberg writes to partitioned tables with year/month/day transforms need the `pyiceberg-core` extra.
+  `tbl.overwrite` makes two snapshots (delete + append). PyIceberg has no compaction API; expire_snapshots removes
+  metadata only, never files, so orphan removal is ours.
+- Spark only sees `out/`/`warehouse/` of this repo: `SparkEngine` checks `docker inspect` mounts and lists copies
+  elsewhere (e.g. a `PG2LAKE_OUT` scratch home) as problems instead of failing at query time.
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup
@@ -85,8 +96,8 @@ Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transf
 Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables into six file formats (Parquet, ORC, Avro, Vortex,
 Lance, Arrow IPC), register them (one pg2lake catalog + Iceberg/Delta/Lance table formats), run the same query on every
 format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
-record files/metadata/time metrics. Work through SCOPE.md's phases in order. The doctor (scoring fix where partition-tiny
-files count too little, `--apply`) is parked until phase 7.
+record files/metadata/time metrics. Phases 1–7 are done. Candidates next: naive-vs-smart export
+benchmark, MinIO/S3 storage (where layout fixes should show up in query time), incremental sync.
 
 ## Working style
 - Validate claims with numbers; keep the honest counterexamples (Postgres wins point lookups).

@@ -223,6 +223,23 @@ SPARK_UNSUPPORTED = {
 }
 
 
+def spark_mounts(container: str = "pg2lake-spark") -> list[str] | None:
+    """Host folders the Spark container sees at the same path (bind mounts), or None if unknown
+    (no docker CLI, or a Spark server that isn't this compose container)."""
+    import json
+    import subprocess
+
+    try:
+        out = subprocess.run(["docker", "inspect", container, "--format", "{{json .Mounts}}"],
+                             capture_output=True, text=True, timeout=5)
+        if out.returncode != 0:
+            return None
+        return [m["Source"] for m in json.loads(out.stdout)
+                if m.get("Type") == "bind" and m.get("Source") == m.get("Destination")]
+    except Exception:
+        return None
+
+
 def spark_reachable(url: str = SPARK_URL, timeout: float = 0.5) -> bool:
     """Whether something answers on the Spark Connect port (a TCP connect, no Spark session)."""
     import socket
@@ -257,6 +274,7 @@ class SparkEngine(Engine):
         # Postgres semantics for "quoted" identifiers (verify_sql and user SQL quote that way).
         self.spark.conf.set("spark.sql.ansi.doubleQuotedIdentifiers", "true")
         self.unsupported = dict(SPARK_UNSUPPORTED)
+        self._mounts = spark_mounts() if SPARK_URL == "sc://localhost:15002" else None
         self._sources: dict[str, dict[str, callable]] = {}
         self._active: str | None = None
         read = self.spark.read
@@ -265,7 +283,7 @@ class SparkEngine(Engine):
             loader = {"parquet": read.parquet, "orc": read.orc,
                       "avro": lambda p: read.format("avro").load(p)}.get(c.format)
             if loader:
-                self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p))
+                self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p), c.location)
 
         from . import lakehouse, tableformats
 
@@ -275,7 +293,7 @@ class SparkEngine(Engine):
                 self.problems[f"iceberg.{name}"] = st.detail
                 continue
             meta = lakehouse.get_catalog(settings).load_table((settings.namespace, name)).metadata_location
-            self._add("iceberg", name, lambda m=meta: read.format("iceberg").load(m))
+            self._add("iceberg", name, lambda m=meta: read.format("iceberg").load(m), meta)
         for c in catalog.current(settings.warehouse):
             if c.format != "parquet":
                 continue
@@ -285,10 +303,20 @@ class SparkEngine(Engine):
             if not st.ok:
                 self.problems[f"delta.{c.source_table}"] = st.detail
                 continue
-            self._add("delta", c.source_table, lambda p=c.location: read.format("delta").load(p))
+            self._add("delta", c.source_table, lambda p=c.location: read.format("delta").load(p), c.location)
 
-    def _add(self, target, table, load):
-        """Remember how to load `table` for `target` (a callable returning a DataFrame)."""
+    def _add(self, target, table, load, path: str = ""):
+        """Remember how to load `table` for `target` (a callable returning a DataFrame).
+
+        A copy outside the container's mounts would fail at query time, so it is left out
+        with the reason instead (only checked when the mounts are known).
+        """
+        path = path.removeprefix("file://")
+        if path and self._mounts is not None and not any(
+                path == m or path.startswith(m.rstrip("/") + "/") for m in self._mounts):
+            self.problems[f"{target}.{table}"] = (f"{path} is not visible to the Spark container "
+                                                 f"(it mounts {', '.join(self._mounts) or 'nothing'})")
+            return
         self._sources.setdefault(target, {})[table] = load
         self.targets.setdefault(target, []).append(table)
 

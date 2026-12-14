@@ -92,6 +92,11 @@ def register_table(
         old = catalog.load_table(ident)
         old_meta = Path(old.metadata_location.removeprefix("file://")).parent
         catalog.drop_table(ident)
+        # `pg2lake doctor --apply` may have rewritten the table into its own data/ folder; those
+        # files belong to the dropped table only. (The Parquet copy in out/ is never in there.)
+        from .maintenance import clear_table_data
+
+        clear_table_data(old.location())
         # drop_table keeps the old metadata files. Left there, they sit next to the new table's
         # with the same version numbers (00001-<uuid>.metadata.json), and readers that pick the
         # "latest" file by number (ClickHouse) could read the dropped table. They're metadata
