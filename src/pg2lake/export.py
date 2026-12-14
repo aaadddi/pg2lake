@@ -30,6 +30,9 @@ PART_COL = "__pg2lake_part"
 
 @dataclass
 class ExportResult:
+    """What export_table wrote: rows, data files and bytes, metadata, seconds, and the Postgres
+    sizes to compare against. The same numbers are recorded in the catalog.
+    """
     table: str
     format: str
     dest: Path
@@ -45,10 +48,17 @@ class ExportResult:
 
 
 def _quote(name: str) -> str:
+    """Quote an identifier for SQL (double quotes, embedded quotes doubled)."""
     return '"' + name.replace('"', '""') + '"'
 
 
 def source_query(src: str, partition_by: str | None, transform: str, sort_by: list[str] | None) -> str:
+    """The SELECT that feeds a writer: the table, plus the partition helper column and ORDER BY.
+
+    `src` is an already-quoted table reference (pg."schema"."table" for Postgres). With
+    partition_by, an extra __pg2lake_part column holds the folder value (e.g. the year); the
+    Parquet writer turns it into hive folders (__pg2lake_part=1995/) instead of a stored column.
+    """
     select = "SELECT *"
     if partition_by:
         # The helper column decides the folder; it is not written into the files.
@@ -68,6 +78,12 @@ def export_table(
     transform: str = "month",
     sort_by: list[str] | None = None,
 ) -> ExportResult:
+    """Convert one Postgres table to `fmt` and record it in the catalog.
+
+    Checks the column names first, so a typo fails before any data is read. The write is
+    atomic (formats.write): if it fails, the previous copy stays in place. Returns what was
+    written; the same numbers go into the pg2lake catalog.
+    """
     formats.get_format(fmt)
     cols = [c for c, _ in pg.columns(settings, table)]
     for c in [partition_by, *(sort_by or [])]:

@@ -31,6 +31,15 @@ ENGINE_LABELS = {"duckdb": "DuckDB", "clickhouse": "ClickHouse", "spark": "Spark
 
 
 class Engine:
+    """Base class of a query engine over the converted copies.
+
+    A subclass sets up, in __init__, something that makes plain table names (`lineitem`) resolve
+    to one target's copy, and fills:
+      targets      {target: [tables]} it can query, e.g. {"parquet": ["lineitem", "orders"]}
+      unsupported  {target: reason} for formats it can't read at all
+      problems     {"<target>.<table>": reason} for copies left out (broken or stale tables)
+    run() then executes SQL against one target. Engines are not thread-safe: run() holds `lock`.
+    """
     name = ""
 
     def __init__(self, settings: Settings):
@@ -42,13 +51,21 @@ class Engine:
 
     @property
     def label(self) -> str:
+        """Display name of the engine ("DuckDB", "ClickHouse", "Spark")."""
         return ENGINE_LABELS[self.name]
 
     def run(self, sql: str, target: str, runs: int = 3, warmup: bool = False, engine_label: str = "") -> RunResult:
+        """Run `sql` against `target`: an optional warm-up, then `runs` timed runs, in a RunResult.
+
+        Never raises for a bad query: the error goes in RunResult.error.
+        """
         raise NotImplementedError
 
 
 class DuckDBEngine(Engine):
+    """Embedded DuckDB, reading every target: one schema per target (lakehouse.connect_all),
+    selected per query with SET search_path.
+    """
     name = "duckdb"
 
     def __init__(self, settings: Settings):
@@ -58,6 +75,7 @@ class DuckDBEngine(Engine):
         self.con, self.targets = connect_all(settings, self.problems)
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
+        """Run through compare.run_lakehouse with the search_path set to `target`."""
         with self.lock:
             return run_lakehouse(self.con, sql, runs=runs, target=target, engine=engine_label, warmup=warmup)
 
@@ -86,6 +104,7 @@ def _fs_root():
 
 
 def _ch_str(s: str) -> str:
+    """A ClickHouse string literal (backslashes and single quotes escaped)."""
     return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
@@ -96,6 +115,7 @@ _CH_LOCK = threading.Lock()
 
 
 def _ch_session():
+    """The process-wide chDB session, created on first use in a throwaway temp folder."""
     global _CH_SESSION
     if _CH_SESSION is None:
         from chdb import session
@@ -105,6 +125,11 @@ def _ch_session():
 
 
 class ClickHouseEngine(Engine):
+    """Embedded ClickHouse (chDB): one database per target, with a view per table.
+
+    Views read the files directly: file(glob, Format) for Parquet/ORC/Avro/Arrow IPC and
+    icebergLocal(table folder) for Iceberg. A query runs after `USE <target>`.
+    """
     name = "clickhouse"
 
     def __init__(self, settings: Settings):
@@ -148,12 +173,18 @@ class ClickHouseEngine(Engine):
                                         f"SETTINGS iceberg_snapshot_id = {snap}")
 
     def _view(self, target: str, table: str, select: str) -> None:
+        """Create (or replace) the view `<target>.<table>` and record the table as queryable."""
         with self.lock, _fs_root():
             self.session.query(f"CREATE DATABASE IF NOT EXISTS `{target}`")
             self.session.query(f"CREATE OR REPLACE VIEW `{target}`.`{table}` AS {select}")
         self.targets.setdefault(target, []).append(table)
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
+        """Run `sql` on `target`'s database and read the result as an Arrow stream.
+
+        The query is wrapped in `SELECT * FROM (...) LIMIT MAX_ROWS + 1`, so a huge result is cut
+        short inside ClickHouse, as the other engines do with fetchmany.
+        """
         import pyarrow as pa
 
         res = RunResult(engine=engine_label or f"ClickHouse · {target}")
@@ -193,6 +224,7 @@ SPARK_UNSUPPORTED = {
 
 
 def spark_reachable(url: str = SPARK_URL, timeout: float = 0.5) -> bool:
+    """Whether something answers on the Spark Connect port (a TCP connect, no Spark session)."""
     import socket
     from urllib.parse import urlparse
 
@@ -256,6 +288,7 @@ class SparkEngine(Engine):
             self._add("delta", c.source_table, lambda p=c.location: read.format("delta").load(p))
 
     def _add(self, target, table, load):
+        """Remember how to load `table` for `target` (a callable returning a DataFrame)."""
         self._sources.setdefault(target, {})[table] = load
         self.targets.setdefault(target, []).append(table)
 
@@ -273,6 +306,11 @@ class SparkEngine(Engine):
         self._active = target
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
+        """Run `sql` on `target` through Spark Connect, fetching the result as Arrow.
+
+        Times include the round trip to the container and Spark's planning, as a client would see.
+        After an error, the views are rebuilt on the next call.
+        """
         res = RunResult(engine=engine_label or f"Spark · {target}")
         try:
             sql = check_sql(sql)
@@ -320,4 +358,5 @@ def available() -> list[str]:
 
 
 def open_engines(settings: Settings, names: list[str] | None = None) -> dict[str, Engine]:
+    """Open the named engines (default: every available one), keyed by name."""
     return {n: ENGINES[n](settings) for n in (names or available())}

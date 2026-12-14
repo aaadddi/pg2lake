@@ -1,4 +1,11 @@
-"""The Iceberg side: catalog, registering Parquet files, and querying with DuckDB."""
+"""The Iceberg side, and the DuckDB connection over every copy.
+
+  get_catalog     PyIceberg SQL catalog (SQLite) in the warehouse folder
+  register_table  Parquet files -> Iceberg table with add_files: metadata only, no data copied
+  connect         DuckDB with one view per Iceberg table (the original two-target setup)
+  connect_all     DuckDB with a schema per target (iceberg, delta, parquet, orc, ...), used by
+                  the DuckDB engine
+"""
 
 import shutil
 import time
@@ -16,6 +23,7 @@ from . import formats
 from .config import Settings
 from .duck import load_extension
 
+# pg2lake's --transform names -> PyIceberg partition transforms (same meaning as export.TRANSFORMS).
 ICEBERG_TRANSFORMS = {
     "year": YearTransform,
     "month": MonthTransform,
@@ -25,6 +33,7 @@ ICEBERG_TRANSFORMS = {
 
 
 def get_catalog(settings: Settings) -> Catalog:
+    """The PyIceberg SQL catalog (SQLite in the warehouse folder), with the namespace created."""
     settings.warehouse.mkdir(parents=True, exist_ok=True)
     catalog = SqlCatalog(
         "pg2lake",
@@ -37,6 +46,9 @@ def get_catalog(settings: Settings) -> Catalog:
 
 @dataclass
 class RegisterResult:
+    """What register_table did: files and rows registered, bytes, seconds, where the metadata
+    is, and the partition spec (e.g. "year(l_shipdate)").
+    """
     table: str
     files: int
     rows: int
@@ -47,6 +59,7 @@ class RegisterResult:
 
 
 def _schema_key(schema) -> list[tuple[str, str]]:
+    """A schema as [(name, type)], to check that every Parquet file has the same schema."""
     return [(f.name, str(f.type)) for f in schema]
 
 
@@ -113,11 +126,13 @@ def register_table(
 
 
 def list_tables(settings: Settings) -> list[str]:
+    """Names of the Iceberg tables in the namespace, sorted."""
     catalog = get_catalog(settings)
     return sorted(name for _, name in catalog.list_tables(settings.namespace))
 
 
 def table_stats(settings: Settings, table: str) -> dict:
+    """Rows, data files and sizes, snapshots and partitioning of an Iceberg table, from its metadata."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     files = tbl.inspect.files().select(["file_path", "record_count", "file_size_in_bytes"]).to_pydict()
     sizes = files["file_size_in_bytes"]
@@ -135,6 +150,7 @@ def table_stats(settings: Settings, table: str) -> dict:
 
 
 def _local_path(uri: str) -> str:
+    """file:///a/b -> /a/b (DuckDB's readers take plain paths)."""
     return uri.removeprefix("file://")
 
 

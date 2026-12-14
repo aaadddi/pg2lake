@@ -1,0 +1,89 @@
+# File formats and table formats
+
+## File formats
+
+`pg2lake convert TABLE --formats parquet,orc,avro,vortex,lance,arrow` (or `all`) writes each table
+into `out/<format>/<table>/`. Every writer works the same way:
+
+1. DuckDB reads Postgres through its `postgres` extension (`duck.connect_with_postgres`).
+2. `export.source_query` builds the SELECT: the table, an optional `ORDER BY` (`--sort-by`) and,
+   for partitioned Parquet, a helper column `__pg2lake_part` holding the folder value (for
+   example the year of `l_shipdate`).
+3. The result is streamed as Arrow record batches of 131,072 rows (`formats.BATCH_ROWS`), so a table
+   never has to fit in memory.
+4. The writer starts a new file once the current one reaches `--target-file-size` (256 MB by default).
+   Files can only roll between batches, so no file is smaller than one batch.
+5. Everything is written to a hidden `.<table>.writing-<pid>` folder, then swapped in
+   (`formats.write`). A failed or interrupted write leaves the previous copy untouched.
+6. `formats.measure` counts data files and metadata files separately, and the conversion is
+   recorded in the catalog.
+
+| Format | Writer | Layout | Rolling | DuckDB reads it with |
+|---|---|---|---|---|
+| Parquet | DuckDB `COPY` (zstd) | columnar | `FILE_SIZE_BYTES`; `PARTITION_BY` for hive folders | `read_parquet` (explicit file list) |
+| ORC | `pyarrow.orc.ORCWriter` (zstd) | columnar | stripe size capped at the target, size checked per batch | pyarrow dataset |
+| Avro | fastavro (deflate) | row-based | size checked per batch | `read_avro` (avro extension) |
+| Vortex | DuckDB `COPY (FORMAT vortex)` | columnar | rows per file estimated from a probe file | `read_vortex` (vortex extension) |
+| Lance | `lance.write_dataset` | columnar + versions | `max_bytes_per_file` | lance extension |
+| Arrow IPC | `pyarrow.ipc` file (Feather v2, zstd) | columnar | size checked per batch | pyarrow dataset |
+
+Only Parquet can be partitioned. The other formats get the same rows, in the same sort order, without partitioning.
+
+### Type changes
+
+Some types come back different from how they went in. The values are identical (the tests in
+`tests/test_formats.py` check every format), but the type is limited by the format or by DuckDB's
+reader for it. These changes are listed in `formats.TYPE_CHANGES`:
+
+| Format | Postgres type | Read back as | Why |
+|---|---|---|---|
+| ORC | `timestamp` / `timestamptz` | nanosecond timestamps | ORC stores nanoseconds |
+| Avro | `smallint` | `integer` | Avro has no 16-bit int |
+| Avro | `timestamptz` | `timestamp` (UTC) | DuckDB's Avro reader drops the zone |
+
+### Adding a file format
+
+1. Add a `Format(...)` to `formats.FORMATS` (name, label, layout, extension, how DuckDB reads it).
+2. Write `_write_<name>(con, query, dest, target_bytes, partition_col) -> rows`. Stream from
+   `_batches(con, query)` and use `_Roller` for numbered files. `dest` does not exist yet.
+3. Register the writer in `WRITERS`, and teach `duckdb_source` to read the format.
+4. If other engines can read it, add it to `CLICKHOUSE_FORMATS` or to the Spark loaders in
+   `engines.py`. Otherwise, add a reason to their `*_UNSUPPORTED` dicts.
+5. `tests/test_formats.py` round-trips every entry of `FORMATS` automatically. If a type changes,
+   add it to `TYPE_CHANGES`.
+
+## Table formats
+
+A table format adds metadata (snapshots, file lists, per-file statistics) on top of data files.
+pg2lake registers the **existing Parquet copy**, so no data is copied and both table formats
+share the same files:
+
+| | Iceberg | Delta Lake | Lance |
+|---|---|---|---|
+| How | PyIceberg `add_files` | delta-rs `convert_to_deltalake` | a Lance dataset already is one |
+| Metadata goes to | `warehouse/<ns>/<table>/metadata/` | `out/parquet/<table>/_delta_log/` | inside `<table>.lance/` |
+| Partitioning | reused from the Parquet conversion (`year(l_shipdate)`) | the `__pg2lake_part` hive folders | none |
+| Min/max for text columns | yes | no (delta-rs records none) | n/a |
+
+`pg2lake register TABLE --as iceberg,delta` (or the Formats tab) registers the latest Parquet
+conversion and records the registration in the catalog.
+
+### Status: when is a registered table safe to query?
+
+`tableformats.status(table, format)` returns one of these states:
+
+| State | Meaning | What happens |
+|---|---|---|
+| `ok` | every referenced file exists with the recorded size, and points at the current Parquet conversion | queried by every engine |
+| `not registered` | no table of that format | not offered |
+| `stale` | the Parquet copy was re-converted after registering | left out, with a warning: register again |
+| `broken` | data files are missing or have a different size | left out, with a warning: register again |
+
+The `stale` state exists because DuckDB's COPY reuses file names (`data_0.parquet`). After a
+re-convert, the old metadata would point at files with the right names but different contents.
+Its row counts and min/max would then be wrong, and file skipping could return wrong answers.
+
+Re-registering an Iceberg table drops the old table and deletes its metadata folder. That
+folder holds metadata only: the data files in `out/` are never touched. Otherwise, the
+dropped table's `00001-*.metadata.json` would sit next to the new one, and engines that pick the
+highest version number (ClickHouse) could read the old table.

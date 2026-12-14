@@ -40,6 +40,7 @@ WEIGHTS = {
     "manifests": 5,
 }
 
+# Suggested next-coarser partition transform when partitions come out too small.
 COARSER = {"day": "month", "month": "year", "hour": "day", "year": "no partitioning (or a coarser column)"}
 
 
@@ -47,6 +48,7 @@ COARSER = {"day": "month", "month": "year", "hour": "day", "year": "no partition
 
 @dataclass
 class DataFile:
+    """One data file from the manifests: size, rows, partition key and per-column (min, max)."""
     path: str
     partition: tuple            # hashable partition key, e.g. (("l_shipdate_year", 22),)
     size: int
@@ -56,6 +58,7 @@ class DataFile:
 
 @dataclass
 class DeleteFile:
+    """One delete file (position or equality deletes) that readers must apply to the data."""
     path: str
     content: int                # 1 = position deletes, 2 = equality deletes
     size: int
@@ -64,6 +67,10 @@ class DeleteFile:
 
 @dataclass
 class TableFacts:
+    """Everything the checks need about a table, as plain Python (no PyIceberg objects).
+
+    Built by gather() from real metadata, or by hand in tests to try exact scenarios.
+    """
     table: str
     data_files: list[DataFile]
     delete_files: list[DeleteFile]
@@ -76,10 +83,12 @@ class TableFacts:
 
     @property
     def total_bytes(self) -> int:
+        """Bytes of all data files."""
         return sum(f.size for f in self.data_files)
 
     @property
     def total_records(self) -> int:
+        """Rows in all data files (before deletes are applied)."""
         return sum(f.records for f in self.data_files)
 
 
@@ -132,6 +141,11 @@ def gather(tbl, name: str | None = None) -> TableFacts:
 
 @dataclass
 class Check:
+    """Result of one check: points lost out of its weight, a one-line summary, an optional fix.
+
+    A check with weight 0 is informational (e.g. sort quality when no sort key is known) and
+    doesn't count towards the score.
+    """
     key: str
     title: str
     weight: int
@@ -142,6 +156,7 @@ class Check:
 
     @property
     def status(self) -> str:
+        """ok (lost < 10% of its weight), warn (< 50%), or bad."""
         if self.weight == 0 or self.penalty < 0.1 * self.weight:
             return "ok"
         return "warn" if self.penalty < 0.5 * self.weight else "bad"
@@ -149,6 +164,7 @@ class Check:
 
 @dataclass
 class Report:
+    """The doctor's verdict on one table: score 0-100, every check, and overview numbers."""
     table: str
     score: int
     checks: list[Check]
@@ -156,11 +172,13 @@ class Report:
 
     @property
     def recommendations(self) -> list[str]:
+        """The fixes of checks that aren't ok, most points lost first."""
         ranked = sorted((c for c in self.checks if c.recommendation and c.status != "ok"),
                         key=lambda c: -c.penalty)
         return [c.recommendation for c in ranked]
 
     def to_dict(self) -> dict:
+        """JSON-ready dict (for `pg2lake doctor --json`), with each check's status and the recommendations."""
         d = asdict(self)
         for c, cd in zip(self.checks, d["checks"]):
             cd["status"] = c.status
@@ -169,6 +187,7 @@ class Report:
 
 
 def _quantile(values: list[float], q: float) -> float:
+    """Linear-interpolated quantile of `values` (q in 0..1); 0 for an empty list."""
     s = sorted(values)
     if not s:
         return 0
@@ -178,6 +197,7 @@ def _quantile(values: list[float], q: float) -> float:
 
 
 def _mb(n: float) -> str:
+    """Bytes as "12.3 MB"."""
     return f"{n / MB:,.1f} MB"
 
 
@@ -213,6 +233,13 @@ def overlap(ranges: list[tuple[Any, Any]]) -> dict:
 
 
 def _check_small_files(facts: TableFacts, small: int) -> Check:
+    """Small files (30 points): files compaction could merge away, per partition.
+
+    For each partition, the ideal file count is its bytes / target file size (at least 1).
+    Files above that count are excess, but only small ones (under `small`) count: three
+    100 MB files are fine even if one 300 MB file is possible. Half the files being excess
+    loses every point.
+    """
     w = WEIGHTS["small_files"]
     files = facts.data_files
     if not files:
@@ -248,6 +275,10 @@ def _check_small_files(facts: TableFacts, small: int) -> Check:
 
 
 def _check_deletes(facts: TableFacts) -> Check:
+    """Delete files (20 points): row deletes that every reader must merge in until compaction.
+
+    Worst case: 10% of rows deleted but not yet removed, or one delete file per data file.
+    """
     w = WEIGHTS["deletes"]
     n_del = len(facts.delete_files)
     if n_del == 0:
@@ -270,6 +301,7 @@ def _check_deletes(facts: TableFacts) -> Check:
 
 
 def _sortable_columns(facts: TableFacts) -> list[str]:
+    """Columns that have min/max bounds in at least one data file."""
     cols = set()
     for f in facts.data_files:
         cols.update(f.bounds)
@@ -277,6 +309,12 @@ def _sortable_columns(facts: TableFacts) -> list[str]:
 
 
 def _check_sort(facts: TableFacts, sort_key: str | None) -> Check:
+    """Sort quality (20 points): how many files a point lookup on the sort key must read.
+
+    The key is, in order: --sort-key, the table's Iceberg sort order, the first partition
+    column. Without one, the check is informational and lists the best-clustered columns.
+    Points lost = weight x overlap fraction (see overlap()).
+    """
     w = WEIGHTS["sort"]
     title = "Sort quality"
     if len(facts.data_files) < 2:
@@ -318,6 +356,12 @@ def _check_sort(facts: TableFacts, sort_key: str | None) -> Check:
 
 
 def _check_partitions(facts: TableFacts, small: int) -> Check:
+    """Partitioning (15 points): partitions too small to ever hold a healthy file, or skewed.
+
+    70% of the penalty is the share of partitions under `small` bytes (compaction can't
+    fix those: each is at least one small file); 30% is skew, the largest partition vs the
+    median, from 10x (no penalty) to 100x (full).
+    """
     w = WEIGHTS["partitions"]
     title = "Partitioning"
     if not facts.partition_fields:
@@ -348,6 +392,7 @@ def _check_partitions(facts: TableFacts, small: int) -> Check:
 
 
 def _check_snapshots(facts: TableFacts, retention_s: float, now_ms: int) -> Check:
+    """Snapshots (10 points): snapshots past retention that expiry would remove (20+ loses all)."""
     w = WEIGHTS["snapshots"]
     n = len(facts.snapshots)
     cutoff = now_ms - retention_s * 1000
@@ -364,6 +409,10 @@ def _check_snapshots(facts: TableFacts, retention_s: float, now_ms: int) -> Chec
 
 
 def _check_manifests(facts: TableFacts) -> Check:
+    """Manifests (5 points): more manifests than their total size needs slows query planning.
+
+    Tables with fewer than MANIFEST_MIN_FOR_PENALTY manifests are never penalised.
+    """
     w = WEIGHTS["manifests"]
     n = len(facts.manifests)
     if n == 0:
@@ -385,6 +434,12 @@ def diagnose(
     retention_s: float = DEFAULT_RETENTION_S,
     now_ms: int | None = None,
 ) -> Report:
+    """Run every check on `facts` and score the table: 100 minus the points lost, rounded.
+
+    Pure: no I/O, and `now_ms` can be fixed, so tests get the same answer every time.
+    sort_key overrides the table's sort order for the sort check; small_file_size and
+    retention_s set what counts as a small file and an expirable snapshot.
+    """
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     checks = [
         _check_small_files(facts, small_file_size),

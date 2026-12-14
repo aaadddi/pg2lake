@@ -1,4 +1,8 @@
-"""pg2lake command-line interface."""
+"""pg2lake command-line interface: one `cmd_*` function per subcommand, parsers in main().
+
+Imports of the heavier modules happen inside each command, so `pg2lake --help` stays fast.
+Exit codes: 0 ok, 1 a check failed (verify / query mismatch), 2 bad input.
+"""
 
 import argparse
 import subprocess
@@ -9,6 +13,7 @@ from .config import get_settings
 
 
 def human(n: float) -> str:
+    """Bytes as a short human size: 512 B, 1.5 KB, 140.8 MB."""
     for unit in ["B", "KB", "MB", "GB", "TB"]:
         if abs(n) < 1024 or unit == "TB":
             return f"{n:,.1f} {unit}" if unit != "B" else f"{int(n)} B"
@@ -17,6 +22,7 @@ def human(n: float) -> str:
 
 
 def _layout_args(p: argparse.ArgumentParser) -> None:
+    """Add the shared partitioning options (--partition-by, --transform) to a subcommand."""
     p.add_argument("--partition-by", metavar="COLUMN", help="date/time column to partition on")
     p.add_argument(
         "--transform", default="month", choices=["year", "month", "day", "identity"],
@@ -25,6 +31,7 @@ def _layout_args(p: argparse.ArgumentParser) -> None:
 
 
 def cmd_export(args) -> None:
+    """`pg2lake convert`: each table x each format, then print rows, sizes and the ratio to Postgres."""
     from .export import export_table
     from .formats import get_format, parse_formats
 
@@ -53,6 +60,7 @@ def cmd_export(args) -> None:
 
 
 def _table_formats(text: str) -> list[str]:
+    """--as value ("iceberg,delta" or "all") -> a list of registrable table formats."""
     from .tableformats import REGISTRABLE
 
     names = REGISTRABLE if text == "all" else [t.strip() for t in text.split(",") if t.strip()]
@@ -63,6 +71,7 @@ def _table_formats(text: str) -> list[str]:
 
 
 def cmd_register(args) -> None:
+    """`pg2lake register`: the latest Parquet copy -> Iceberg and/or Delta (metadata only)."""
     from .tableformats import TABLE_FORMATS, register
 
     s = get_settings()
@@ -75,6 +84,7 @@ def cmd_register(args) -> None:
 
 
 def cmd_sync(args) -> None:
+    """`pg2lake sync`: convert to Parquet, register, then verify on DuckDB (unless --no-verify)."""
     args.formats = "parquet"
     cmd_export(args)
     cmd_register(args)
@@ -96,6 +106,7 @@ def _parse_targets(text: str | None) -> set[str] | None:
 
 
 def _engines(text: str | None):
+    """--engines value -> opened engines. Fails clearly for unknown names or engines not running."""
     from .engines import ENGINES, available, open_engines
 
     names = available() if not text or text == "all" else [n.strip() for n in text.split(",") if n.strip()]
@@ -109,6 +120,10 @@ def _engines(text: str | None):
 
 
 def cmd_verify(args) -> None:
+    """`pg2lake verify`: fingerprint each table in Postgres once, compare every engine x copy.
+
+    Prints one line per pair; exits 1 if any copy differs, fails, or was left out as broken.
+    """
     from .runner import all_keys, split_key, target_label, verify_all
 
     s = get_settings()
@@ -130,6 +145,9 @@ def cmd_verify(args) -> None:
 
 
 def cmd_catalog(args) -> None:
+    """`pg2lake catalog`: converted datasets with files, bytes, metadata and write time, then the
+    Iceberg / Delta / Lance state of each table. --history lists superseded conversions too.
+    """
     from . import catalog
     from .formats import FORMATS
 
@@ -162,6 +180,7 @@ def cmd_catalog(args) -> None:
 
 
 def cmd_tables(args) -> None:
+    """`pg2lake tables`: Postgres size vs the Iceberg copy, file count and partitioning."""
     from . import lakehouse, pg
 
     s = get_settings()
@@ -178,6 +197,7 @@ def cmd_tables(args) -> None:
 
 
 def cmd_doctor(args) -> None:
+    """`pg2lake doctor`: health score and recommendations for each Iceberg table (text or --json)."""
     import json
 
     from . import doctor, lakehouse
@@ -214,6 +234,10 @@ def cmd_doctor(args) -> None:
 
 
 def _query_sql(args) -> str:
+    """The SQL to run: positional text, a --preset (exact or unique partial name), or a --file.
+
+    `-` as the SQL or the file reads standard input.
+    """
     from .presets import PRESETS
 
     given = [x for x in (args.sql, args.preset, args.file) if x]
@@ -260,6 +284,9 @@ def query_rows(results) -> list[dict]:
 
 
 def cmd_query(args) -> None:
+    """`pg2lake query`: one query on Postgres and on every engine x target; table, markdown,
+    json or csv output. Exits 1 if any result differs from Postgres or fails.
+    """
     import csv
     import json
 
@@ -286,6 +313,7 @@ def cmd_query(args) -> None:
     unsupported = unsupported_keys(engines, sorted(present if wanted is None else wanted))
 
     def progress(i, n, what):
+        """Progress on stderr, so stdout stays clean for --format json/csv."""
         if what != "done":
             print(f"[{i + 1}/{n}] {what}…", file=sys.stderr, flush=True)
 
@@ -301,6 +329,7 @@ def cmd_query(args) -> None:
         w.writerows(rows)
     else:
         def f(v, suffix=""):
+            """Format a cell: em dash for missing, 1 decimal, or 3 for small ratios (0.040x, not 0.0x)."""
             if v is None:
                 return "—"
             if not isinstance(v, float):
@@ -340,11 +369,15 @@ def cmd_query(args) -> None:
 
 
 def cmd_ui(args) -> None:
+    """`pg2lake ui`: start the Streamlit interface; extra arguments go to `streamlit run`."""
     app = Path(__file__).with_name("app.py")
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra]))
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Entry point (the `pg2lake` script). Bad input (ValueError, missing file) exits 2 with a
+    one-line error instead of a traceback.
+    """
     parser = argparse.ArgumentParser(prog="pg2lake", description="Move Postgres tables into a healthy Iceberg lakehouse.")
     sub = parser.add_subparsers(dest="command", required=True)
 

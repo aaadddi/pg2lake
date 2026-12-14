@@ -1,6 +1,16 @@
-"""pg2lake interface: the same SQL on Postgres and on every converted copy.
+"""pg2lake interface: the same SQL on Postgres and on every engine x converted copy.
 
 Run with:  uv run pg2lake ui
+
+Streamlit reruns this whole script on every click, top to bottom. Expensive objects (the
+engines, with their views over every copy) are built once by the cached lake_engines() and
+rebuilt only when "Reload datasets" bumps the generation number. Results of the last run are
+kept in st.session_state so they survive reruns.
+
+Layout: sidebar (Postgres status, engines, runs settings), then three tabs:
+  Query           run SQL on every engine x target, compare timings and results
+  Formats         convert, see per-format files and sizes, register Iceberg/Delta, verify
+  Iceberg layout  how each Iceberg table is split into files
 """
 
 import re
@@ -23,6 +33,7 @@ settings = get_settings()
 if "lake_generation" not in st.session_state:
     st.session_state.lake_generation = 0
 
+# Display order of targets: table formats first, then file formats in FORMATS order.
 TARGET_ORDER = ["iceberg", "delta", *FORMATS]
 
 
@@ -33,10 +44,12 @@ def lake_engines(generation: int):
 
 
 def reload_lake():
+    """Bump the generation number, so lake_engines() builds fresh engines on the next rerun."""
     st.session_state.lake_generation += 1
 
 
 def ms(seconds: float | None) -> str:
+    """Seconds as "12.3 ms", or "1.2 s" from 10 seconds up."""
     if seconds is None:
         return "—"
     return f"{seconds * 1000:,.1f} ms" if seconds < 10 else f"{seconds:,.1f} s"
@@ -98,6 +111,7 @@ with query_tab:
     names = list(PRESETS) + ["Custom query"]
 
     def _load_preset():
+        """When a preset is picked, put its SQL in the editor."""
         choice = st.session_state.preset
         if choice in PRESETS:
             st.session_state.sql = PRESETS[choice]["sql"]
@@ -128,6 +142,7 @@ with query_tab:
         bar = st.progress(0.0, text="Starting…")
 
         def progress(i, n, what):
+            """Move the progress bar as run_all reaches each target."""
             bar.progress(i / n, text=f"Running on {what}…" if what != "done" else "Done")
 
         st.session_state.multi = {

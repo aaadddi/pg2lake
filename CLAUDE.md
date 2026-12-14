@@ -45,6 +45,8 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   Tests in `tests/test_spark.py` skip when the container is down.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
+Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
+
 ## Gotchas learned
 - Iceberg file paths: use `f"file://{path}"`, not `Path.as_uri()` (`=` gets encoded to `%3D` and PyIceberg can't open it).
 - Postgres `DATE_TRUNC` on a date returns timestamptz; presets cast to `DATE` so results match DuckDB.

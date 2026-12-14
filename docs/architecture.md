@@ -1,0 +1,101 @@
+# Architecture
+
+pg2lake copies Postgres tables into open file and table formats, then runs the same SQL on
+Postgres and on every copy, with several engines, to show what each choice costs and whether the
+answers are identical.
+
+```
+                        ┌──────────── convert ─────────────┐   register (metadata only)
+Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ───┬──▶ Iceberg  warehouse/<ns>/<t>/metadata/
+ (source)  postgres                 ├─▶ out/orc/<t>/       └──▶ Delta    out/parquet/<t>/_delta_log/
+           extension                ├─▶ out/avro/<t>/
+                                    ├─▶ out/vortex/<t>/
+                                    ├─▶ out/lance/<t>.lance/   (already a table format)
+                                    └─▶ out/arrow/<t>/
+                                               │
+                    query: same SQL, N runs ◀──┘
+     Postgres (reference)   DuckDB   ClickHouse (chDB)   Spark (Docker)
+                    └────── results compared, timings: median / min / p95 ──────┘
+```
+
+## Modules
+
+| Module | Role |
+|---|---|
+| `config.py` | `Settings` from `PG2LAKE_*` environment variables. All paths absolute. |
+| `pg.py` | psycopg connections to Postgres: read-only, with a statement timeout. |
+| `duck.py` | DuckDB connections with the Postgres extension attached, and extension loading. |
+| `export.py` | Postgres → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
+| `formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
+| `catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
+| `lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
+| `tableformats.py` | Register the Parquet copy as Iceberg or Delta; `status()` decides whether a registered table is still safe to query. |
+| `engines.py` | Query engines: DuckDB, ClickHouse, Spark. See [engines.md](engines.md). |
+| `compare.py` | Running on Postgres and DuckDB, timing, result comparison, table fingerprints. See [verification.md](verification.md). |
+| `runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
+| `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
+| `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
+| `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
+| `app.py` | The Streamlit interface. |
+
+## On disk
+
+```
+out/
+  parquet/<table>/                     data_0.parquet ... (or __pg2lake_part=<value>/ folders when partitioned)
+  parquet/<table>/_delta_log/          Delta's log, added by `register --as delta` (same Parquet files)
+  orc/<table>/part-00000.orc ...
+  avro/<table>/part-00000.avro ...
+  vortex/<table>/part-00000.vortex ...
+  arrow/<table>/part-00000.arrow ...
+  lance/<table>.lance/                 data/, _versions/, _transactions/
+warehouse/
+  catalog.db                           Iceberg SQL catalog (PyIceberg, SQLite)
+  pg2lake.db                           pg2lake catalog: conversions, registrations
+  <namespace>/<table>/metadata/        Iceberg metadata.json, manifest lists, manifests
+```
+
+Iceberg's metadata lives in the warehouse but points at the Parquet files in `out/parquet/`
+using absolute `file://` paths. Nothing is copied when a table is registered.
+
+## The pg2lake catalog
+
+Two SQLite tables in `warehouse/pg2lake.db`:
+
+- **conversions**: one row per (table, format) written. It records the location, the layout options
+  (target file size, sort, partitioning), rows, data files and bytes, each file's size, metadata
+  files and bytes, write seconds, and the Postgres size at the time. Old rows are kept, so history
+  survives re-conversion. The *current* copy is the latest row whose folder still exists.
+- **registrations**: one row per Iceberg or Delta registration. It records the id of the Parquet
+  conversion whose files it points at, the metadata files and bytes, and the register time.
+
+The UI and every command read this catalog. Nothing is inferred from folder names alone.
+
+## Keys: engine × target
+
+A **target** is a file format (`parquet`, `orc`, ...) or a table format (`iceberg`, `delta`). A
+**key** names an engine and a target: `orc` is DuckDB on ORC, `clickhouse:orc` is ClickHouse on
+the same files, and `spark:iceberg` is Spark on the Iceberg table. `runner.split_key` and
+`make_key` convert between the two forms. DuckDB keys have no prefix, so the keys used before
+engines existed still work.
+
+Each engine makes plain table names (`lineitem`) resolve to one target's copy. That way, the
+query text sent to Postgres runs unchanged everywhere:
+
+| Engine | How a target is selected |
+|---|---|
+| DuckDB | a schema per target with a view per table; `SET search_path = '<target>'` |
+| ClickHouse | a database per target with a view per table; `USE <target>` |
+| Spark | temp views with the plain table names, re-pointed when the target changes |
+
+## Safety rules that run through the code
+
+- **Read-only queries.** `check_sql` lets only one `SELECT` / `WITH` statement through, and the
+  Postgres session is read-only on top of that.
+- **Atomic writes.** Every conversion is written to a hidden temporary folder and swapped in only
+  when complete, so a failed write never leaves a half-written copy.
+- **No stale tables.** Iceberg and Delta record each file's size. A registered table whose files
+  are gone or resized (`broken`), or that points at an older Parquet conversion (`stale`), is
+  left out of every engine and reported. DuckDB's COPY reuses file names, so checking that the
+  files exist is not enough.
+- **Exact numbers.** Integers and decimals are compared exactly. See [verification.md](verification.md).

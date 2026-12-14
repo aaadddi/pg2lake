@@ -3,9 +3,11 @@
 Move Postgres tables into a healthy [Apache Iceberg](https://iceberg.apache.org/) lakehouse, prove the copy is identical, and compare the two side by side.
 
 ```
-Postgres ──export──▶ Parquet files ──register──▶ Iceberg table ──▶ DuckDB (or any Iceberg engine)
-                     (sized, partitioned,        (metadata only,
-                      sorted)                     no data copied)
+Postgres ──convert──▶ Parquet · ORC · Avro · Vortex · Lance · Arrow IPC     (sized, partitioned, sorted)
+                         │
+                         └─register──▶ Iceberg · Delta    (metadata only, on the same Parquet files)
+
+same SQL on Postgres + DuckDB · ClickHouse (chDB) · Spark (Docker) → results checked, median/min/p95
 ```
 
 Postgres stays the system of record for the app. The lakehouse copy is for analytics: it is several times smaller, and scans and aggregations run several times faster, without loading the production database.
@@ -174,9 +176,18 @@ Environment variables (defaults in brackets):
 |---|---|
 | `PG2LAKE_PG_DSN` | Postgres connection string [`host=localhost port=5432 user=postgres password=pg dbname=postgres`] |
 | `PG2LAKE_PG_SCHEMA` | Postgres schema [`public`] |
-| `PG2LAKE_OUT` | where Parquet files are written [`./out`] |
-| `PG2LAKE_WAREHOUSE` | Iceberg warehouse and SQLite catalog [`./warehouse`] |
+| `PG2LAKE_HOME` | project folder that `out/` and `warehouse/` default to [the current directory] |
+| `PG2LAKE_OUT` | where converted copies are written, one folder per format [`./out`] |
+| `PG2LAKE_WAREHOUSE` | Iceberg warehouse, Iceberg SQLite catalog and the pg2lake catalog [`./warehouse`] |
 | `PG2LAKE_NAMESPACE` | Iceberg namespace [same as the Postgres schema] |
+| `PG2LAKE_SPARK_URL` | Spark Connect server [`sc://localhost:15002`] |
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): modules, data flow, files on disk, the pg2lake catalog, engine × target keys
+- [docs/formats.md](docs/formats.md): how each file format is written, type changes, Iceberg/Delta registration and the ok / stale / broken states
+- [docs/engines.md](docs/engines.md): DuckDB, ClickHouse (chDB) and Spark: what each reads, how, the quirks handled, adding an engine
+- [docs/verification.md](docs/verification.md): how copies and results are proven identical, the timing method, the tests
 
 ## First results (TPC-H scale factor 0.1)
 
@@ -209,6 +220,8 @@ src/pg2lake/
   pg.py         Postgres helpers (psycopg)
   presets.py    example queries
   app.py        Streamlit interface
+docs/           architecture, formats, engines, verification
+docker-compose.yml  Spark Connect server (optional engine)
 tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
 ```

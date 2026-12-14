@@ -1,4 +1,11 @@
-"""Run the same SQL on Postgres and on the lakehouse, time it, and compare results."""
+"""Run SQL on Postgres and DuckDB, time it, and decide whether two results are the same.
+
+  check_sql        guard: only one read-only SELECT / WITH statement gets through
+  run_postgres     Postgres, read-only, N timed runs
+  run_lakehouse    DuckDB over the converted copies (the other engines live in engines.py)
+  compare          same rows in any order: exact for integers and decimals, tolerant for floats
+  verify_sql       a one-row fingerprint of a whole table (count, sums, min/max, lengths, nulls)
+"""
 
 import datetime as dt
 import math
@@ -11,16 +18,20 @@ from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from . import lakehouse, pg
 from .config import Settings
 
+# Results are fetched up to this many rows (+1 to detect more). Bigger results are timed but
+# not compared: keeping millions of rows from every engine in memory is not the point.
 MAX_ROWS = 10_000
 
 
 class UnsafeQuery(ValueError):
+    """Raised by check_sql for anything but one read-only SELECT / WITH statement."""
     pass
 
 
 def check_sql(sql: str) -> str:
     """Allow a single read-only SELECT / WITH statement."""
     cleaned = sql.strip().rstrip(";").strip()
+    # Blank out string literals, then comments, so a ';' or a keyword inside them doesn't count.
     no_strings = re.sub(r"'(?:[^']|'')*'", "''", cleaned)
     no_comments = re.sub(r"--[^\n]*|/\*.*?\*/", " ", no_strings, flags=re.S)
     if ";" in no_comments:
@@ -33,6 +44,13 @@ def check_sql(sql: str) -> str:
 
 @dataclass
 class RunResult:
+    """One query on one engine and target: the result rows and the timings.
+
+    times holds the timed runs only; a warm-up run, if any, is kept apart in `cold`, so caches
+    and metadata loading don't skew the median. rows are capped at MAX_ROWS (`truncated` says
+    so), and a failure is captured in `error` instead of raised, so one broken target doesn't
+    stop the comparison.
+    """
     engine: str
     columns: list[str] = field(default_factory=list)
     rows: list[tuple] = field(default_factory=list)
@@ -43,22 +61,26 @@ class RunResult:
 
     @property
     def first(self) -> float | None:
+        """The first run's seconds: the warm-up run if there was one, else the first timed run."""
         if self.cold is not None:
             return self.cold
         return self.times[0] if self.times else None
 
     @property
     def p95(self) -> float | None:
+        """95th percentile of the timed runs (inclusive method; with one run, that run)."""
         if len(self.times) < 2:
             return self.times[0] if self.times else None
         return statistics.quantiles(self.times, n=20, method="inclusive")[18]
 
     @property
     def best(self) -> float | None:
+        """Fastest timed run, in seconds."""
         return min(self.times) if self.times else None
 
     @property
     def median(self) -> float | None:
+        """Median of the timed runs, in seconds: the number the comparison is based on."""
         return statistics.median(self.times) if self.times else None
 
 
@@ -68,10 +90,10 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
     try:
         sql = check_sql(sql)
         with pg.connect(settings, read_only=True, timeout_s=timeout_s) as conn, conn.cursor() as cur:
-            for i in range(runs + warmup):
+            for i in range(runs + warmup):   # warmup is a bool: one extra run when True
                 start = time.perf_counter()
                 cur.execute(sql)
-                rows = cur.fetchmany(MAX_ROWS + 1)
+                rows = cur.fetchmany(MAX_ROWS + 1)   # fetching is part of the time, as for every engine
                 elapsed = time.perf_counter() - start
                 if warmup and i == 0:
                     res.cold = elapsed
@@ -95,6 +117,7 @@ def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engin
         if target is None:
             cur = con.cursor()
         else:
+            # pyarrow datasets (ORC, Arrow IPC) are registered on `con` and invisible from a cursor.
             cur = con
             cur.execute(f"SET search_path = '{target}'")
         for i in range(runs + warmup):
@@ -137,6 +160,11 @@ def _norm(v):
 
 
 def _sort_key(row):
+    """Sort key that orders rows the same way whatever types each engine returned.
+
+    Results are compared ignoring row order, so both sides are sorted first. Numbers sort by
+    value (int, float and Decimal mixed), other values by their text, NULLs last.
+    """
     def k(x):
         if x is None:
             return (2, 0.0, "")
@@ -154,10 +182,18 @@ COMPUTED_DECIMAL_MIN_SCALE = 4
 
 
 def _scale(d: Decimal) -> int:
+    """Number of digits after the decimal point (0 for integers and non-finite values)."""
     return max(0, -d.as_tuple().exponent) if d.is_finite() else 0
 
 
 def _same(a, b) -> bool:
+    """Whether two normalized values are equal, by pg2lake's rules.
+
+    - integers and decimals: exactly equal (a float tolerance once hid a +1 in a 22-billion sum),
+      except computed decimals at 4+ decimal places, compared at the shorter precision;
+    - a float on either side (AVG, double columns): relative tolerance 1e-9;
+    - anything else: ==.
+    """
     if isinstance(a, Decimal) and isinstance(b, Decimal):
         if a == b:
             return True  # integers and decimals must match exactly...

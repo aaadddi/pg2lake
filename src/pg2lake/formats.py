@@ -26,11 +26,18 @@ import pyarrow as pa
 
 from .duck import load_extension
 
+# Rows per Arrow batch streamed from DuckDB. Writers check the file size between batches, so
+# this is also the smallest step a file can grow by.
 BATCH_ROWS = 131_072
 
 
 @dataclass(frozen=True)
 class Format:
+    """A file format pg2lake can write, and how DuckDB reads it back.
+
+    name is the id used everywhere (CLI, catalog, folder name); label is for display; layout
+    is "columnar" or "row-based"; extension is the data file suffix.
+    """
     name: str
     label: str
     layout: str
@@ -65,6 +72,7 @@ TYPE_CHANGES: dict[str, dict[str, str]] = {
 
 
 def get_format(name: str) -> Format:
+    """The Format called `name`, or a ValueError listing the valid names."""
     try:
         return FORMATS[name]
     except KeyError:
@@ -78,6 +86,7 @@ def location(out_dir: Path, fmt: str, table: str) -> Path:
 
 
 def parse_formats(text: str) -> list[str]:
+    """"orc,avro" or "all" -> a list of format names; rejects unknown names."""
     names = list(FORMATS) if text.strip() == "all" else [n.strip() for n in text.split(",") if n.strip()]
     for n in names:
         get_format(n)
@@ -113,6 +122,8 @@ def write(
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+    # Swap in the finished copy. There is a brief moment with no copy at all, but never a
+    # half-written one.
     if dest.exists():
         shutil.rmtree(dest)
     tmp.rename(dest)
@@ -120,10 +131,15 @@ def write(
 
 
 def _batches(con, query: str) -> pa.RecordBatchReader:
+    """Stream the query result as Arrow record batches of BATCH_ROWS rows (never the whole table)."""
     return con.sql(query).to_arrow_reader(BATCH_ROWS)
 
 
 def _write_parquet(con, query, dest, target_bytes, partition_col) -> int:
+    """DuckDB COPY to Parquet: zstd, files rolled at the target size, optional hive partitioning.
+
+    The row count is read back from the Parquet footers, so it reflects what is on disk.
+    """
     options = ["FORMAT parquet", "COMPRESSION zstd", f"FILE_SIZE_BYTES {int(target_bytes)}"]
     if partition_col:
         options.append(f'PARTITION_BY ("{partition_col}")')
@@ -142,12 +158,18 @@ class _Roller:
         self.dest, self.ext, self.n = dest, ext, 0
 
     def next_path(self) -> Path:
+        """The next numbered file name: part-00000<ext>, part-00001<ext>, ..."""
         p = self.dest / f"part-{self.n:05d}{self.ext}"
         self.n += 1
         return p
 
 
 def _write_orc(con, query, dest, target_bytes, _) -> int:
+    """pyarrow ORCWriter, one record batch at a time.
+
+    The file size only grows when a stripe is flushed, so the stripe size is capped at the
+    target (and at 64 MB) to let files roll near the target size.
+    """
     import pyarrow.orc as orc
 
     reader = _batches(con, query)
@@ -168,6 +190,7 @@ def _write_orc(con, query, dest, target_bytes, _) -> int:
 
 
 def _write_arrow(con, query, dest, target_bytes, _) -> int:
+    """Arrow IPC file format (Feather v2), zstd-compressed record batches."""
     reader = _batches(con, query)
     opts = pa.ipc.IpcWriteOptions(compression="zstd")
     roller, rows, writer, sink = _Roller(dest, ".arrow"), 0, None, None
@@ -189,6 +212,7 @@ def avro_schema(schema: pa.Schema, name: str = "row") -> dict:
     """Arrow schema -> Avro record schema. Every field is nullable (DuckDB doesn't carry NOT NULL)."""
 
     def avro_type(t: pa.DataType):
+        """Avro type for one Arrow type, as a nullable union ["null", type]."""
         if pa.types.is_boolean(t):
             return "boolean"
         if pa.types.is_int8(t) or pa.types.is_int16(t) or pa.types.is_int32(t):
@@ -229,6 +253,10 @@ def _avro_rows(batch: pa.RecordBatch) -> list[dict]:
 
 
 def _write_avro(con, query, dest, target_bytes, _) -> int:
+    """fastavro with the deflate codec (zstd would need another library).
+
+    Avro is row-based: every value goes through a Python dict, so this is by far the slowest writer.
+    """
     import fastavro
 
     reader = _batches(con, query)
@@ -251,9 +279,12 @@ def _write_avro(con, query, dest, target_bytes, _) -> int:
 
 
 def _write_vortex(con, query, dest, target_bytes, _) -> int:
-    # DuckDB's vortex writer has no FILE_SIZE_BYTES, so write chunks of rows as separate files.
-    # Rows per file come from a probe: the first 2 batches are written to a scratch file to
-    # measure bytes per row, then deleted.
+    """DuckDB COPY ... (FORMAT vortex), one COPY per file.
+
+    DuckDB's vortex writer has no FILE_SIZE_BYTES, so batches are buffered and written as
+    separate files. Rows per file come from a probe: the first 2 batches are written to a
+    scratch file to measure bytes per row, then deleted.
+    """
     out = duckdb.connect()  # separate connection: `con` is busy streaming the query
     load_extension(out, "vortex")
     reader = _batches(con, query)
@@ -261,11 +292,13 @@ def _write_vortex(con, query, dest, target_bytes, _) -> int:
     rows, rows_per_file, pending, pending_rows = 0, None, [], 0
 
     def copy(batches, path):
+        """Write the buffered batches to one Vortex file through the second DuckDB connection."""
         out.register("__chunk", pa.Table.from_batches(batches, schema=reader.schema))
         out.execute(f"COPY __chunk TO '{path}' (FORMAT vortex)")
         out.unregister("__chunk")
 
     def estimate():
+        """Measure bytes per row from a probe file, and size every later file from it."""
         nonlocal rows_per_file
         probe = dest / ".probe.vortex"
         copy(pending, probe)
@@ -288,6 +321,7 @@ def _write_vortex(con, query, dest, target_bytes, _) -> int:
 
 
 def _write_lance(con, query, dest, target_bytes, _) -> int:
+    """lance.write_dataset: creates a Lance dataset (data/ files + _versions/ + _transactions/)."""
     import lance
 
     reader = _batches(con, query)
@@ -309,6 +343,7 @@ WRITERS: dict[str, Callable] = {
 # ---------------------------------------------------------------- measuring
 
 def _files(root: Path) -> list[Path]:
+    """Every file under `root`, sorted, skipping hidden ones (temporary or probe files)."""
     return sorted(p for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))
 
 
@@ -370,4 +405,5 @@ def parquet_files(dest: Path) -> list[str]:
 
 
 def dir_size(path: Path) -> int:
+    """Total bytes of the files under `path` (0 if it doesn't exist)."""
     return sum(os.path.getsize(p) for p in _files(path)) if path.exists() else 0

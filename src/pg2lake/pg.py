@@ -9,6 +9,11 @@ from .config import Settings
 
 @contextmanager
 def connect(settings: Settings, read_only: bool = True, timeout_s: int = 120):
+    """A psycopg connection, read-only by default, with a statement timeout.
+
+    Used as a context manager. Anything left open is rolled back on exit, so a query can never
+    change Postgres through this connection.
+    """
     conn = psycopg.connect(settings.pg_dsn, autocommit=False)
     try:
         conn.read_only = read_only
@@ -21,6 +26,7 @@ def connect(settings: Settings, read_only: bool = True, timeout_s: int = 120):
 
 
 def list_tables(settings: Settings) -> list[str]:
+    """Names of the ordinary tables in the configured schema (no views), sorted."""
     with connect(settings) as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT table_name FROM information_schema.tables "

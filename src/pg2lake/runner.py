@@ -17,21 +17,25 @@ TARGET_LABELS = {"postgres": "Postgres", "iceberg": "Iceberg (Parquet)", "delta"
 
 
 def split_key(key: str) -> tuple[str, str]:
+    """"clickhouse:orc" -> ("clickhouse", "orc"); a bare target means DuckDB: "orc" -> ("duckdb", "orc")."""
     engine, _, target = key.rpartition(":")
     return engine or "duckdb", target
 
 
 def make_key(engine: str, target: str) -> str:
+    """Inverse of split_key: DuckDB keys stay bare, so DuckDB-only keys from before engines existed still work."""
     return target if engine == "duckdb" else f"{engine}:{target}"
 
 
 def target_label(key: str) -> str:
+    """Human label for a key: "Iceberg (Parquet) · ClickHouse"; DuckDB and Postgres keys have no suffix."""
     engine, target = split_key(key)
     base = TARGET_LABELS.get(target) or FORMATS[target].label
     return base if engine == "duckdb" or target == "postgres" else f"{base} · {ENGINE_LABELS[engine]}"
 
 
 def read_via(key: str) -> str:
+    """How the key's data is read, for the "read via" column (e.g. "DuckDB via pyarrow")."""
     engine, target = split_key(key)
     if target == "postgres":
         return "Postgres"
@@ -69,6 +73,7 @@ def unsupported_keys(engines: dict[str, Engine], wanted_targets: list[str]) -> d
 
 @dataclass
 class TargetRun:
+    """One row of a comparison: a key, its RunResult and whether it matched Postgres."""
     target: str                     # key, e.g. "orc" or "clickhouse:orc"
     result: RunResult
     match: bool | None = None       # vs Postgres; None for Postgres itself, errors and unsupported pairs
@@ -77,10 +82,12 @@ class TargetRun:
 
     @property
     def label(self) -> str:
+        """Human label of the key (see target_label)."""
         return target_label(self.target)
 
     @property
     def engine(self) -> str:
+        """Engine name for display: Postgres, DuckDB, ClickHouse or Spark."""
         return "Postgres" if self.target == "postgres" else ENGINE_LABELS[split_key(self.target)[0]]
 
 

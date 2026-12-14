@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS conversions (
 
 @dataclass
 class Conversion:
+    """One row of the conversions table: one table written to one format, and what it cost.
+
+    location is the folder (or .lance directory) holding the files. options records the layout
+    choices (target_file_size, sort_by, partition_by, transform) so a later step, such as
+    registering as Iceberg, can reuse the same partitioning. id is set by record().
+    """
     source_table: str
     format: str
     location: str
@@ -50,11 +56,13 @@ class Conversion:
 
 
 def _db_path(warehouse: Path) -> Path:
+    """Path of the catalog database, creating the warehouse folder if needed."""
     warehouse.mkdir(parents=True, exist_ok=True)
     return warehouse / "pg2lake.db"
 
 
 def _connect(warehouse: Path) -> sqlite3.Connection:
+    """Open the catalog with dict-like rows, creating the conversions table on first use."""
     con = sqlite3.connect(_db_path(warehouse))
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
@@ -62,6 +70,7 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
 
 
 def record(warehouse: Path, c: Conversion) -> Conversion:
+    """Insert a conversion, set its id, and return it. JSON-encodes options and file_sizes."""
     d = asdict(c)
     d.pop("id")
     d["options"] = json.dumps(d["options"], sort_keys=True)
@@ -75,6 +84,7 @@ def record(warehouse: Path, c: Conversion) -> Conversion:
 
 
 def _row(r: sqlite3.Row) -> Conversion:
+    """Turn a conversions row back into a Conversion (decoding the JSON columns)."""
     d = dict(r)
     d["options"] = json.loads(d["options"])
     d["file_sizes"] = json.loads(d["file_sizes"])
@@ -100,6 +110,7 @@ def current(warehouse: Path, table: str | None = None, fmt: str | None = None) -
 
 
 def history(warehouse: Path, table: str | None = None) -> list[Conversion]:
+    """Every conversion, oldest first, optionally for one table, including superseded ones."""
     sql, args = "SELECT * FROM conversions", []
     if table:
         sql, args = sql + " WHERE source_table = ?", [table]
@@ -127,6 +138,11 @@ CREATE TABLE IF NOT EXISTS registrations (
 
 @dataclass
 class Registration:
+    """One registration of a Parquet conversion as a table format (Iceberg or Delta).
+
+    conversion_id is the Parquet conversion whose files the table points at: if a newer
+    conversion exists, the registration is stale (see tableformats.status).
+    """
     source_table: str
     table_format: str
     conversion_id: int | None
@@ -140,6 +156,7 @@ class Registration:
 
 
 def record_registration(warehouse: Path, r: Registration) -> Registration:
+    """Insert a registration, set its id, and return it."""
     d = asdict(r)
     d.pop("id")
     with _connect(warehouse) as con:
@@ -151,6 +168,7 @@ def record_registration(warehouse: Path, r: Registration) -> Registration:
 
 
 def latest_registration(warehouse: Path, table: str, table_format: str) -> Registration | None:
+    """The most recent registration of `table` as `table_format`, or None."""
     with _connect(warehouse) as con:
         con.executescript(REG_SCHEMA)
         row = con.execute(

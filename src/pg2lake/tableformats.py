@@ -35,6 +35,7 @@ REGISTRABLE = ["iceberg", "delta"]
 
 
 def _files_under(path: Path) -> tuple[int, int]:
+    """(files, bytes) under a folder, e.g. a Delta table's _delta_log/."""
     files = [p for p in path.rglob("*") if p.is_file()] if path.exists() else []
     return len(files), sum(p.stat().st_size for p in files)
 
@@ -43,8 +44,8 @@ def iceberg_metadata(tbl) -> tuple[int, int, int]:
     """(files, bytes, orphans) of an Iceberg table's metadata.
 
     Counts only what the table references: metadata.json files in its log, manifest lists
-    and manifests. Files in the metadata folder from earlier registrations (dropping a table
-    leaves them, and purging would delete the shared Parquet data too) are reported as orphans.
+    and manifests. Any other file in the metadata folder is reported as an orphan (re-registering
+    removes the dropped table's metadata, so orphans mean something else wrote there).
     """
     md = tbl.metadata
     refs = {tbl.metadata_location, *(e.metadata_file for e in md.metadata_log)}
@@ -59,6 +60,7 @@ def iceberg_metadata(tbl) -> tuple[int, int, int]:
 
 
 def _parquet_conversion(settings: Settings, table: str) -> catalog.Conversion:
+    """The latest Parquet conversion of `table`: the files every table format registers."""
     conv = catalog.current(settings.warehouse, table, "parquet")
     if not conv:
         raise ValueError(f"No Parquet copy of {table}. Run `pg2lake convert {table} --formats parquet` first.")
@@ -109,6 +111,11 @@ def register(settings: Settings, table: str, table_format: str) -> catalog.Regis
 
 @dataclass
 class Status:
+    """Health of one table format for one table, as status() found it.
+
+    state: ok | not registered | stale (registered on an older Parquet conversion) |
+    broken (files missing or resized); detail explains it in one sentence.
+    """
     table_format: str
     state: str                 # "ok", "not registered", "stale", "broken" (or "not converted" for lance)
     detail: str = ""
@@ -121,6 +128,7 @@ class Status:
 
     @property
     def ok(self) -> bool:
+        """True only for "ok": the only state engines are allowed to query."""
         return self.state == "ok"
 
 

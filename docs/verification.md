@@ -1,0 +1,96 @@
+# Verification and timing
+
+Speed numbers mean nothing unless every copy returns the same answer as Postgres. pg2lake checks
+that in two ways, and is explicit about how it times queries.
+
+## 1. Table fingerprints: `pg2lake verify`
+
+`compare.verify_sql(table)` builds one query that summarises the whole table in a single row:
+
+| Column type (in Postgres) | Fingerprint |
+|---|---|
+| every table | `COUNT(*)` |
+| numbers (`smallint` … `numeric`, `real`, `double`) | `SUM(col)` |
+| dates and timestamps | `MIN(col)`, `MAX(col)` |
+| text | `SUM(LENGTH(col))` |
+| every column | `COUNT(col)` (non-null count) |
+
+Postgres runs it once per table. Every engine × copy runs the same SQL, and the single rows are
+compared. For lineitem, that is 36 values over 6 million rows. A changed value, a lost row, a
+truncated string or a NULL that became a value all change at least one of them.
+
+`pg2lake verify` exits 1 if any copy differs or fails, and also if a registered table was left
+out as broken or stale. `--formats` and `--engines` narrow what is checked.
+
+## 2. Query results: `pg2lake query` and the Query tab
+
+Every query's result is compared with Postgres's by `compare.compare`:
+
+- The column count and row count must be equal. Results over `MAX_ROWS` (10,000) rows are timed
+  but not compared.
+- **Row order is ignored.** Both sides are sorted with a type-tolerant key, because SQL without
+  `ORDER BY` has no order, and engines differ.
+- Values are normalized first. Integers and decimals become `Decimal`. Dates, and timestamps at
+  midnight, become ISO dates, because Postgres `date_trunc` returns a timestamp where DuckDB
+  returns a date.
+- Then values are compared (`compare._same`):
+
+| Values | Rule |
+|---|---|
+| integers and decimals | **exactly equal** |
+| computed decimals with 4+ decimal places on both sides, at different scales | equal after rounding the longer one to the shorter scale |
+| a float on either side | relative tolerance 1e-9 |
+| anything else | `==` |
+
+Why exact: an early version compared numbers with a float tolerance, and it hid a +1 change in a
+22-billion sum. Integers and stored decimals are never rounded.
+
+Why the one exception: Spark's `AVG` of a `DECIMAL(15,2)` returns `DECIMAL(19,6)`, keeping 4
+more digits than the input, while Postgres returns 16 digits. `25.5220058532573370` and `25.522006`
+are the same average at Spark's precision. The rule only applies when both sides have 4 or more
+decimal places, so stored values (TPC-H prices have 2) still compare exactly.
+`tests/test_compare.py` covers both directions.
+
+The first difference is reported with its row and column, e.g. ``row 1, column 'avg_qty':
+Decimal('25.52200585…') vs Decimal('25.522006')``.
+
+## Timing method
+
+For each engine × target (and for Postgres):
+
+1. **First run** (unless `--no-warmup`): timed, but kept apart as `cold`. It includes cold caches,
+   Iceberg/Delta metadata loading, and Spark's first job.
+2. **N timed runs** (`--runs N`, or the sidebar slider): these give the **median** (the headline
+   number), **min** and **p95**.
+3. Each timing covers executing the query **and fetching the result** (up to `MAX_ROWS + 1` rows),
+   because a client needs both.
+
+`vs Postgres` is the Postgres median divided by the target's median.
+
+### What the numbers don't say
+
+- Everything runs on one machine, from local disk, with warm OS caches after the first run.
+- DuckDB and ClickHouse run inside the Python process. Spark runs in a container and is reached
+  over the network, so its times include a round trip and Spark's per-query overhead.
+- DuckDB reads ORC and Arrow IPC through pyarrow (labelled "via pyarrow"), so for those formats
+  you are partly timing pyarrow.
+- Postgres is tuned for single-row lookups and writes. With an index
+  (`sql/03_postgres_indexes.sql`), it wins the point-lookup preset by 20× or more. Keep that
+  counterexample next to the analytics numbers.
+
+## Tests
+
+`uv run pytest` runs the following. None of it needs Postgres; the Spark tests need the container.
+
+| File | What it proves |
+|---|---|
+| `test_formats.py` | every format round-trips a table exactly (only `TYPE_CHANGES` allowed); rolling, partitioning, atomic writes |
+| `test_tableformats.py` | Iceberg and Delta share the Parquet files; stale and broken detection; no orphan metadata |
+| `test_engines.py` | ClickHouse returns exactly the known answers on every target it reads; no partition column; snapshot pinned |
+| `test_spark.py` | the same for Spark (skipped when it isn't running) |
+| `test_compare.py` | exact integers and decimals, the computed-decimal rule, float tolerance |
+| `test_query_cli.py` | `pg2lake query` options, output formats and exit codes |
+| `test_doctor.py` | doctor checks and score on hand-made table facts |
+
+The engine tests write one small table to every format with `tests/lake_fixture.py`. The
+expected answer is DuckDB's result on the source table, so no Postgres is needed.
