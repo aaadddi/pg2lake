@@ -1,0 +1,183 @@
+"""Run the same SQL on Postgres and on the lakehouse, time it, and compare results."""
+
+import datetime as dt
+import math
+import re
+import statistics
+import time
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from . import lakehouse, pg
+from .config import Settings
+
+MAX_ROWS = 10_000
+
+
+class UnsafeQuery(ValueError):
+    pass
+
+
+def check_sql(sql: str) -> str:
+    """Allow a single read-only SELECT / WITH statement."""
+    cleaned = sql.strip().rstrip(";").strip()
+    no_strings = re.sub(r"'(?:[^']|'')*'", "''", cleaned)
+    no_comments = re.sub(r"--[^\n]*|/\*.*?\*/", " ", no_strings, flags=re.S)
+    if ";" in no_comments:
+        raise UnsafeQuery("Only one statement at a time.")
+    first = no_comments.strip().split(None, 1)[0].lower() if no_comments.strip() else ""
+    if first not in {"select", "with"}:
+        raise UnsafeQuery("Only SELECT (or WITH ... SELECT) queries are allowed.")
+    return cleaned
+
+
+@dataclass
+class RunResult:
+    engine: str
+    columns: list[str] = field(default_factory=list)
+    rows: list[tuple] = field(default_factory=list)
+    truncated: bool = False
+    times: list[float] = field(default_factory=list)  # seconds, one per run
+    error: str | None = None
+
+    @property
+    def first(self) -> float | None:
+        return self.times[0] if self.times else None
+
+    @property
+    def best(self) -> float | None:
+        return min(self.times) if self.times else None
+
+    @property
+    def median(self) -> float | None:
+        return statistics.median(self.times) if self.times else None
+
+
+def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120) -> RunResult:
+    res = RunResult(engine="Postgres")
+    try:
+        sql = check_sql(sql)
+        with pg.connect(settings, read_only=True, timeout_s=timeout_s) as conn, conn.cursor() as cur:
+            for _ in range(runs):
+                start = time.perf_counter()
+                cur.execute(sql)
+                rows = cur.fetchmany(MAX_ROWS + 1)
+                res.times.append(time.perf_counter() - start)
+            res.columns = [d.name for d in cur.description]
+            res.truncated = len(rows) > MAX_ROWS
+            res.rows = rows[:MAX_ROWS]
+    except Exception as e:  # shown in the UI / CLI
+        res.error = f"{type(e).__name__}: {e}"
+    return res
+
+
+def run_lakehouse(con, sql: str, runs: int = 3) -> RunResult:
+    res = RunResult(engine="Lakehouse (DuckDB + Iceberg)")
+    try:
+        sql = check_sql(sql)
+        cur = con.cursor()
+        for _ in range(runs):
+            start = time.perf_counter()
+            cur.execute(sql)
+            rows = cur.fetchmany(MAX_ROWS + 1)
+            res.times.append(time.perf_counter() - start)
+        res.columns = [d[0] for d in cur.description]
+        res.truncated = len(rows) > MAX_ROWS
+        res.rows = rows[:MAX_ROWS]
+    except Exception as e:
+        res.error = f"{type(e).__name__}: {e}"
+    return res
+
+
+def _norm(v):
+    """Make equal values from both engines compare equal."""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, Decimal)):
+        return Decimal(v)  # exact types stay exact
+    if isinstance(v, float):
+        return v
+    if isinstance(v, dt.datetime):
+        if v.tzinfo is None and v.time() == dt.time(0):
+            return v.date().isoformat()  # Postgres date_trunc gives a timestamp, DuckDB a date
+        return v.isoformat()
+    if isinstance(v, dt.date):
+        return v.isoformat()
+    return str(v)
+
+
+def _sort_key(row):
+    def k(x):
+        if x is None:
+            return (2, 0.0, "")
+        if isinstance(x, (float, Decimal)):
+            return (0, float(x), "")
+        return (1, 0.0, str(x))
+    return tuple(k(x) for x in row)
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, Decimal) and isinstance(b, Decimal):
+        return a == b  # integers and decimals must match exactly
+    if isinstance(a, (float, Decimal)) and isinstance(b, (float, Decimal)):
+        # at least one side is floating point (e.g. AVG): allow rounding noise
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
+    return a == b
+
+
+def compare(a: RunResult, b: RunResult) -> tuple[bool, str]:
+    """Same rows (order ignored), with a small tolerance for numbers."""
+    if a.error or b.error:
+        return False, "One side failed, nothing to compare."
+    if a.truncated or b.truncated:
+        return False, f"Results over {MAX_ROWS:,} rows are not compared."
+    if len(a.columns) != len(b.columns):
+        return False, f"Different column counts: {len(a.columns)} vs {len(b.columns)}."
+    if len(a.rows) != len(b.rows):
+        return False, f"Different row counts: {len(a.rows):,} vs {len(b.rows):,}."
+    ra = sorted((tuple(_norm(v) for v in r) for r in a.rows), key=_sort_key)
+    rb = sorted((tuple(_norm(v) for v in r) for r in b.rows), key=_sort_key)
+    for i, (x, y) in enumerate(zip(ra, rb)):
+        for j, (vx, vy) in enumerate(zip(x, y)):
+            if not _same(vx, vy):
+                return False, f"First difference: row {i + 1}, column {a.columns[j]!r}: {vx!r} vs {vy!r}."
+    return True, f"Identical results ({len(ra):,} row{'' if len(ra) == 1 else 's'})."
+
+
+# ---- verify: does the lakehouse copy match Postgres? ------------------------
+
+NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "real", "double precision"}
+TIME_TYPES = {"date", "timestamp without time zone", "timestamp with time zone"}
+TEXT_TYPES = {"text", "character varying", "character"}
+
+
+def verify_sql(settings: Settings, table: str) -> str:
+    """One query, valid in both engines, that fingerprints a table's contents."""
+    parts = ["COUNT(*) AS row_count"]
+    for name, typ in pg.columns(settings, table):
+        q = '"' + name.replace('"', '""') + '"'
+        if typ in NUMERIC_TYPES:
+            parts.append(f"SUM({q}) AS sum_{name}")
+        elif typ in TIME_TYPES:
+            parts += [f"MIN({q}) AS min_{name}", f"MAX({q}) AS max_{name}"]
+        elif typ in TEXT_TYPES:
+            parts.append(f"SUM(LENGTH({q})) AS len_{name}")
+        parts.append(f"COUNT({q}) AS nonnull_{name}")
+    return f'SELECT {", ".join(parts)} FROM "{table}"'
+
+
+def verify_table(settings: Settings, table: str, con=None) -> tuple[bool, str]:
+    con = con or lakehouse.connect(settings)[0]
+    sql = verify_sql(settings, table)
+    a = run_postgres(settings, sql, runs=1)
+    b = run_lakehouse(con, sql, runs=1)
+    for r in (a, b):
+        if r.error:
+            return False, f"{r.engine}: {r.error}"
+    ok, msg = compare(a, b)
+    if ok:
+        cols = len(a.columns)
+        return True, f"{a.rows[0][0]:,} rows match; {cols} column fingerprints (sums, min/max, lengths, null counts) match."
+    return False, msg

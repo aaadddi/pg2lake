@@ -1,0 +1,66 @@
+"""Talking to Postgres directly (psycopg), so Postgres runs the queries itself."""
+
+from contextlib import contextmanager
+
+import psycopg
+
+from .config import Settings
+
+
+@contextmanager
+def connect(settings: Settings, read_only: bool = True, timeout_s: int = 120):
+    conn = psycopg.connect(settings.pg_dsn, autocommit=False)
+    try:
+        conn.read_only = read_only
+        with conn.cursor() as cur:
+            cur.execute(f"SET statement_timeout = {int(timeout_s * 1000)}")
+        yield conn
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def list_tables(settings: Settings) -> list[str]:
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = %s AND table_type = 'BASE TABLE' ORDER BY 1",
+            (settings.pg_schema,),
+        )
+        return [r[0] for r in cur.fetchall()]
+
+
+def columns(settings: Settings, table: str) -> list[tuple[str, str]]:
+    """[(column_name, data_type), ...] in table order."""
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+            (settings.pg_schema, table),
+        )
+        cols = cur.fetchall()
+    if not cols:
+        raise ValueError(f"Table {settings.pg_schema}.{table} not found in Postgres")
+    return cols
+
+
+def table_stats(settings: Settings, table: str) -> dict:
+    """Row estimate and on-disk size (table + indexes + TOAST)."""
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.reltuples::bigint, pg_total_relation_size(c.oid), "
+            "pg_relation_size(c.oid), pg_indexes_size(c.oid) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = %s AND c.relname = %s",
+            (settings.pg_schema, table),
+        )
+        row = cur.fetchone()
+    if row is None:
+        raise ValueError(f"Table {settings.pg_schema}.{table} not found in Postgres")
+    est_rows, total, heap, indexes = row
+    return {
+        "rows_estimate": max(est_rows, 0),
+        "total_bytes": total,
+        "table_bytes": heap,
+        "index_bytes": indexes,
+    }

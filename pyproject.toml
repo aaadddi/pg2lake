@@ -1,0 +1,25 @@
+[project]
+name = "pg2lake"
+version = "0.1.0"
+description = "Move Postgres tables into a healthy Iceberg lakehouse, and compare the two side by side."
+readme = "README.md"
+authors = [
+    { name = "Aditya Kashyap", email = "kashyapadiaditya@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=1.4",
+    "pandas>=2.2",
+    "psycopg[binary]>=3.2",
+    "pyarrow>=26.0.1",
+    "pyiceberg[sql-sqlite,pyarrow]>=0.12.0",
+    "sqlalchemy>=2.1.10",
+    "streamlit>=1.50",
+]
+
+[project.scripts]
+pg2lake = "pg2lake:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

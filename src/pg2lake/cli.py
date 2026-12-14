@@ -1,0 +1,144 @@
+"""pg2lake command-line interface."""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from .config import get_settings
+
+
+def human(n: float) -> str:
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if abs(n) < 1024 or unit == "TB":
+            return f"{n:,.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return str(n)
+
+
+def _layout_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--partition-by", metavar="COLUMN", help="date/time column to partition on")
+    p.add_argument(
+        "--transform", default="month", choices=["year", "month", "day", "identity"],
+        help="how to bucket the partition column (default: month)",
+    )
+
+
+def cmd_export(args) -> None:
+    from .export import export_table
+
+    s = get_settings()
+    for table in args.tables:
+        r = export_table(
+            s, table,
+            target_file_size=args.target_file_size,
+            partition_by=args.partition_by,
+            transform=args.transform,
+            sort_by=args.sort_by.split(",") if args.sort_by else None,
+        )
+        avg = r.bytes / r.files if r.files else 0
+        ratio = r.pg_total_bytes / r.bytes if r.bytes else 0
+        print(f"✓ exported {table} in {r.seconds:.1f}s → {r.dest}")
+        print(f"   rows          {r.rows:,}")
+        print(f"   Postgres size {human(r.pg_total_bytes)} (table {human(r.pg_table_bytes)})")
+        print(f"   Parquet size  {human(r.bytes)} in {r.files} files (avg {human(avg)})  → {ratio:.1f}× smaller")
+
+
+def cmd_register(args) -> None:
+    from .lakehouse import register_table
+
+    s = get_settings()
+    for table in args.tables:
+        r = register_table(s, table, partition_by=args.partition_by, transform=args.transform)
+        print(f"✓ registered {s.namespace}.{table} in {r.seconds:.1f}s (metadata only, no data copied)")
+        print(f"   {r.rows:,} rows in {r.files} files, {human(r.bytes)}; partitioning: {r.partitioned_by or 'none'}")
+        print(f"   metadata: {r.metadata_location}")
+
+
+def cmd_sync(args) -> None:
+    cmd_export(args)
+    cmd_register(args)
+    if not args.no_verify:
+        cmd_verify(argparse.Namespace(tables=args.tables))
+
+
+def cmd_verify(args) -> None:
+    from . import lakehouse
+    from .compare import verify_table
+
+    s = get_settings()
+    con, _ = lakehouse.connect(s)
+    tables = args.tables or lakehouse.list_tables(s)
+    failed = False
+    for table in tables:
+        ok, msg = verify_table(s, table, con)
+        print(f"{'✓' if ok else '✗'} {table}: {msg}")
+        failed |= not ok
+    if failed:
+        sys.exit(1)
+
+
+def cmd_tables(args) -> None:
+    from . import lakehouse, pg
+
+    s = get_settings()
+    lake = set(lakehouse.list_tables(s))
+    print(f"{'table':<16}{'postgres':>12}{'lakehouse':>12}{'files':>7}{'ratio':>8}  partitioning")
+    for table in pg.list_tables(s):
+        p = pg.table_stats(s, table)
+        if table in lake:
+            l = lakehouse.table_stats(s, table)
+            ratio = p["total_bytes"] / l["bytes"] if l["bytes"] else 0
+            print(f"{table:<16}{human(p['total_bytes']):>12}{human(l['bytes']):>12}{l['files']:>7}{ratio:>7.1f}×  {l['partitioning']}")
+        else:
+            print(f"{table:<16}{human(p['total_bytes']):>12}{'—':>12}{'':>7}{'':>8}  (not in lakehouse)")
+
+
+def cmd_ui(args) -> None:
+    app = Path(__file__).with_name("app.py")
+    sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra]))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="pg2lake", description="Move Postgres tables into a healthy Iceberg lakehouse.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("export", help="Postgres table(s) → Parquet files in out/<table>/")
+    p.add_argument("tables", nargs="+")
+    p.add_argument("--target-file-size", default="256MB", help="roll over to a new file at this size (default 256MB)")
+    p.add_argument("--sort-by", metavar="COL1,COL2", help="sort rows before writing (tighter min/max stats)")
+    _layout_args(p)
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("register", help="Parquet files → Iceberg table (no data copied)")
+    p.add_argument("tables", nargs="+")
+    _layout_args(p)
+    p.set_defaults(func=cmd_register)
+
+    p = sub.add_parser("sync", help="export + register + verify")
+    p.add_argument("tables", nargs="+")
+    p.add_argument("--target-file-size", default="256MB")
+    p.add_argument("--sort-by", metavar="COL1,COL2")
+    p.add_argument("--no-verify", action="store_true")
+    _layout_args(p)
+    p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("verify", help="check lakehouse tables match Postgres (counts, sums, min/max)")
+    p.add_argument("tables", nargs="*", help="default: all lakehouse tables")
+    p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("tables", help="sizes in Postgres vs the lakehouse")
+    p.set_defaults(func=cmd_tables)
+
+    p = sub.add_parser("ui", help="open the comparison interface in your browser (extra options go to streamlit)")
+    p.set_defaults(func=cmd_ui)
+
+    args, extra = parser.parse_known_args(argv)
+    if extra and args.command != "ui":
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    args.extra = extra
+    try:
+        args.func(args)
+    except (ValueError, FileNotFoundError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)
