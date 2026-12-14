@@ -52,22 +52,34 @@ def cmd_export(args) -> None:
                 print(f"   metadata      {human(r.metadata_bytes)} in {r.metadata_files} files")
 
 
+def _table_formats(text: str) -> list[str]:
+    from .tableformats import REGISTRABLE
+
+    names = REGISTRABLE if text == "all" else [t.strip() for t in text.split(",") if t.strip()]
+    bad = [n for n in names if n not in REGISTRABLE]
+    if bad:
+        raise ValueError(f"--as takes {', '.join(REGISTRABLE)} or all, not {', '.join(bad)}")
+    return names
+
+
 def cmd_register(args) -> None:
-    from .lakehouse import register_table
+    from .tableformats import TABLE_FORMATS, register
 
     s = get_settings()
     for table in args.tables:
-        r = register_table(s, table, partition_by=args.partition_by, transform=args.transform)
-        print(f"✓ registered {s.namespace}.{table} in {r.seconds:.1f}s (metadata only, no data copied)")
-        print(f"   {r.rows:,} rows in {r.files} files, {human(r.bytes)}; partitioning: {r.partitioned_by or 'none'}")
-        print(f"   metadata: {r.metadata_location}")
+        for tf in _table_formats(args.as_):
+            r = register(s, table, tf)
+            print(f"✓ registered {table} as {TABLE_FORMATS[tf]} in {r.register_seconds:.2f}s (metadata only, no data copied)")
+            print(f"   {r.data_files} data files; metadata {human(r.metadata_bytes)} in {r.metadata_files} files")
+            print(f"   {r.location}")
 
 
 def cmd_sync(args) -> None:
+    args.formats = "parquet"
     cmd_export(args)
     cmd_register(args)
     if not args.no_verify:
-        cmd_verify(argparse.Namespace(tables=args.tables, formats="parquet,iceberg"))
+        cmd_verify(argparse.Namespace(tables=args.tables, formats=",".join(["parquet", *_table_formats(args.as_)])))
 
 
 def cmd_verify(args) -> None:
@@ -76,15 +88,19 @@ def cmd_verify(args) -> None:
     from .formats import parse_formats
 
     s = get_settings()
-    con, targets = lakehouse.connect_all(s)
+    failed = False
+    problems: dict = {}
+    con, targets = lakehouse.connect_all(s, problems)
+    for name, why in problems.items():
+        print(f"✗ {name}: {why}")
+        failed = True
     wanted = None
     if args.formats:
         names = [n.strip() for n in args.formats.split(",") if n.strip()]
-        wanted = {"iceberg"} & set(names) | set(parse_formats(",".join(n for n in names if n != "iceberg") or "all"))
-        if names == ["iceberg"]:
-            wanted = {"iceberg"}
+        table_fmts = {"iceberg", "delta"} & set(names)
+        file_fmts = [n for n in names if n not in table_fmts]
+        wanted = table_fmts | (set(parse_formats(",".join(file_fmts))) if file_fmts else set())
     tables = args.tables or sorted({t for ts in targets.values() for t in ts})
-    failed = False
     for table in tables:
         pg_result = run_postgres(s, verify_sql(s, table), runs=1)  # once per table, reused for every target
         for target, names in targets.items():
@@ -114,6 +130,19 @@ def cmd_catalog(args) -> None:
         print(f"{c.source_table:<12}{c.format:<9}{c.rows:>12,}{c.data_files:>7}{human(c.data_bytes):>11}"
               f"{human(avg):>11}{c.metadata_files:>11}{human(c.metadata_bytes):>10}{c.write_seconds:>9.1f}"
               f"{ratio:>8}  {FORMATS[c.format].read_via}")
+    if args.history:
+        return
+    from .tableformats import TABLE_FORMATS, status
+
+    print(f"\n{'table':<12}{'table format':<14}{'state':<16}{'data files':>11}{'meta files':>11}{'meta':>10}"
+          f"{'register s':>11}  detail")
+    for table in sorted({c.source_table for c in rows}):
+        for tf in TABLE_FORMATS:
+            st = status(s, table, tf)
+            reg = f"{st.register_seconds:.2f}" if st.register_seconds is not None else ""
+            print(f"{table:<12}{TABLE_FORMATS[tf]:<14}{st.state:<16}{st.data_files or '':>11}"
+                  f"{st.metadata_files or '':>11}{human(st.metadata_bytes) if st.metadata_bytes else '':>10}"
+                  f"{reg:>11}  {st.detail}")
 
 
 def cmd_tables(args) -> None:
@@ -301,13 +330,14 @@ def main(argv: list[str] | None = None) -> None:
     _layout_args(p)
     p.set_defaults(func=cmd_export)
 
-    p = sub.add_parser("register", help="Parquet files → Iceberg table (no data copied)")
+    p = sub.add_parser("register", help="Parquet copy → Iceberg and/or Delta table (no data copied)")
     p.add_argument("tables", nargs="+")
-    _layout_args(p)
+    p.add_argument("--as", dest="as_", default="iceberg", help="iceberg, delta, or all (default iceberg)")
     p.set_defaults(func=cmd_register)
 
-    p = sub.add_parser("sync", help="export + register + verify")
+    p = sub.add_parser("sync", help="convert to Parquet + register + verify")
     p.add_argument("tables", nargs="+")
+    p.add_argument("--as", dest="as_", default="iceberg", help="iceberg, delta, or all (default iceberg)")
     p.add_argument("--target-file-size", default="256MB")
     p.add_argument("--sort-by", metavar="COL1,COL2")
     p.add_argument("--no-verify", action="store_true")
@@ -316,7 +346,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("verify", help="check every converted copy matches Postgres (counts, sums, min/max)")
     p.add_argument("tables", nargs="*", help="default: all converted tables")
-    p.add_argument("--formats", help="only these targets, e.g. orc,iceberg (default: all)")
+    p.add_argument("--formats", help="only these targets, e.g. orc,iceberg,delta (default: all)")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("catalog", help="converted datasets with files, bytes, metadata and write time")

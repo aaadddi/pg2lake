@@ -1,0 +1,212 @@
+"""Table formats: turn the Parquet copy of a table into an Iceberg or Delta table, without copying data.
+
+  iceberg   PyIceberg add_files: new metadata (warehouse/<namespace>/<table>/metadata/) points at the
+            Parquet files where they are.
+  delta     delta-rs convert_to_deltalake: writes _delta_log/ into the Parquet folder (in place, like
+            Databricks' CONVERT TO DELTA), with per-file row counts and min/max stats. delta-rs
+            records no min/max for text columns, so Delta can't skip files on string filters
+            (Iceberg can).
+  lance     a Lance dataset already is a table format (versions, manifests); nothing to register.
+
+Both Iceberg and Delta only take Parquet files (PyIceberg add_files and delta-rs read Parquet
+footers), so they register the latest Parquet conversion. Both can share the same files.
+
+Re-converting the Parquet copy replaces its files, often under the same names, so a registered
+table's row counts and min/max would describe files that no longer exist: `status` checks each
+file's size and that the registration points at the current Parquet conversion.
+"""
+
+import os
+import shutil
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import catalog, formats
+from .config import Settings
+from .export import PART_COL
+
+TABLE_FORMATS = {
+    "iceberg": "Iceberg",
+    "delta": "Delta Lake",
+    "lance": "Lance",
+}
+REGISTRABLE = ["iceberg", "delta"]
+
+
+def _files_under(path: Path) -> tuple[int, int]:
+    files = [p for p in path.rglob("*") if p.is_file()] if path.exists() else []
+    return len(files), sum(p.stat().st_size for p in files)
+
+
+def iceberg_metadata(tbl) -> tuple[int, int, int]:
+    """(files, bytes, orphans) of an Iceberg table's metadata.
+
+    Counts only what the table references: metadata.json files in its log, manifest lists
+    and manifests. Files in the metadata folder from earlier registrations (dropping a table
+    leaves them, and purging would delete the shared Parquet data too) are reported as orphans.
+    """
+    md = tbl.metadata
+    refs = {tbl.metadata_location, *(e.metadata_file for e in md.metadata_log)}
+    refs |= {snap.manifest_list for snap in md.snapshots}
+    if md.snapshots:
+        refs |= set(tbl.inspect.all_manifests().column("path").to_pylist())
+    paths = {Path(r.removeprefix("file://")) for r in refs}
+    present = [p for p in paths if p.exists()]
+    meta_dir = Path(tbl.metadata_location.removeprefix("file://")).parent
+    orphans = sum(1 for p in meta_dir.iterdir() if p.is_file() and p not in paths)
+    return len(present), sum(p.stat().st_size for p in present), orphans
+
+
+def _parquet_conversion(settings: Settings, table: str) -> catalog.Conversion:
+    conv = catalog.current(settings.warehouse, table, "parquet")
+    if not conv:
+        raise ValueError(f"No Parquet copy of {table}. Run `pg2lake convert {table} --formats parquet` first.")
+    return conv[0]
+
+
+def register(settings: Settings, table: str, table_format: str) -> catalog.Registration:
+    """Register the latest Parquet copy of `table` as `table_format`, reusing its partitioning."""
+    if table_format not in REGISTRABLE:
+        raise ValueError(f"Can register as {', '.join(REGISTRABLE)}; {table_format!r} isn't one "
+                         "(Lance datasets are already tables)")
+    conv = _parquet_conversion(settings, table)
+    root = Path(conv.location)
+    part_by, transform = conv.options.get("partition_by"), conv.options.get("transform")
+    start = time.perf_counter()
+
+    if table_format == "iceberg":
+        from .lakehouse import register_table
+
+        r = register_table(settings, table, source_dir=root, partition_by=part_by, transform=transform or "month")
+        seconds = time.perf_counter() - start
+        location, files, meta_dir = r.metadata_location, r.files, None
+        from .lakehouse import get_catalog
+
+        n_meta, meta_bytes, _ = iceberg_metadata(get_catalog(settings).load_table((settings.namespace, table)))
+    else:
+        # delta-rs logs a warning per text column per file: it collects no min/max for strings.
+        os.environ.setdefault("RUST_LOG", "error")
+        from deltalake import DeltaTable, Field, Schema, convert_to_deltalake
+
+        log = root / "_delta_log"
+        if log.exists():
+            shutil.rmtree(log)  # re-register: start a fresh log over the current files
+        partition = Schema([Field(PART_COL, "string")]) if part_by else None
+        convert_to_deltalake(str(root), partition_by=partition, partition_strategy="hive" if part_by else None,
+                             name=table)
+        seconds = time.perf_counter() - start
+        location, meta_dir = str(root), log
+        files = len(DeltaTable(str(root)).file_uris())
+
+    if meta_dir is not None:
+        n_meta, meta_bytes = _files_under(meta_dir)
+    return catalog.record_registration(settings.warehouse, catalog.Registration(
+        source_table=table, table_format=table_format, conversion_id=conv.id, location=location,
+        data_files=files, metadata_files=n_meta, metadata_bytes=meta_bytes, register_seconds=seconds,
+    ))
+
+
+@dataclass
+class Status:
+    table_format: str
+    state: str                 # "ok", "not registered", "stale", "broken" (or "not converted" for lance)
+    detail: str = ""
+    location: str = ""
+    data_files: int = 0
+    metadata_files: int = 0
+    metadata_bytes: int = 0
+    register_seconds: float | None = None
+    versions: int | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "ok"
+
+
+def _changed(files: list[tuple[str, int]]) -> tuple[int, int]:
+    """(missing, different size) among (path, recorded size) pairs."""
+    missing = changed = 0
+    for path, size in files:
+        p = Path(path.removeprefix("file://"))
+        if not p.exists():
+            missing += 1
+        elif p.stat().st_size != size:
+            changed += 1
+    return missing, changed
+
+
+def status(settings: Settings, table: str, table_format: str) -> Status:
+    """Is `table` usable as `table_format`? Every data file it references must still exist."""
+    reg = catalog.latest_registration(settings.warehouse, table, table_format) if table_format in REGISTRABLE else None
+    s = Status(table_format, "not registered")
+    orphans = 0
+
+    if table_format == "iceberg":
+        from pyiceberg.exceptions import NoSuchTableError
+
+        from .lakehouse import get_catalog
+
+        try:
+            tbl = get_catalog(settings).load_table((settings.namespace, table))
+        except NoSuchTableError:
+            return s
+        files = (tbl.inspect.files().select(["file_path", "file_size_in_bytes"]).to_pylist()
+                 if tbl.current_snapshot() else [])
+        files = [(f["file_path"], f["file_size_in_bytes"]) for f in files]
+        meta_dir = None
+        s.metadata_files, s.metadata_bytes, orphans = iceberg_metadata(tbl)
+        s.location, s.data_files, s.versions = tbl.metadata_location, len(files), len(tbl.metadata.snapshots)
+    elif table_format == "delta":
+        from deltalake import DeltaTable
+
+        conv = catalog.current(settings.warehouse, table, "parquet")
+        root = Path(conv[0].location) if conv else None
+        if root is None or not (root / "_delta_log").exists():
+            return s
+        import pyarrow as pa
+
+        dt = DeltaTable(str(root))
+        adds = pa.table(dt.get_add_actions(flatten=True)).select(["path", "size_bytes"]).to_pylist()
+        files = [(str(root / a["path"]) if not a["path"].startswith(("/", "file:")) else a["path"], a["size_bytes"])
+                 for a in adds]
+        meta_dir = root / "_delta_log"
+        s.location, s.data_files, s.versions = str(root), len(files), dt.version() + 1
+    elif table_format == "lance":
+        import lance
+
+        conv = catalog.current(settings.warehouse, table, "lance")
+        if not conv:
+            return Status("lance", "not converted")
+        ds = lance.dataset(conv[0].location)
+        root = Path(conv[0].location)
+        s.location, s.versions = str(root), len(ds.versions())
+        s.data_files = len(list((root / "data").glob("*"))) if (root / "data").exists() else 0
+        s.metadata_files, s.metadata_bytes = (sum(x) for x in zip(*[
+            _files_under(root / d) for d in ("_versions", "_transactions", "_indices")]))
+        s.state = "ok"
+        s.detail = f"{s.versions} version(s); a Lance dataset is its own table format"
+        return s
+    else:
+        raise ValueError(f"Unknown table format {table_format!r}")
+
+    if meta_dir is not None:
+        s.metadata_files, s.metadata_bytes = _files_under(meta_dir)
+    missing, changed = _changed(files)
+    current = catalog.current(settings.warehouse, table, "parquet")
+    if missing or changed:
+        s.state = "broken"
+        s.detail = (f"{missing} of {len(files)} data files gone, {changed} changed size since registering; "
+                    "register again")
+    elif reg and current and reg.conversion_id != current[0].id:
+        # Same file names, new files: the metadata's row counts and min/max describe the old ones,
+        # so file skipping could return wrong results.
+        s.state = "stale"
+        s.detail = "the Parquet copy was re-converted after registering; register again"
+    else:
+        s.state = "ok"
+        s.register_seconds = reg.register_seconds if reg else None
+        s.detail = f"{len(files)} data files, {s.versions} snapshot(s)/version(s)"
+        if orphans:
+            s.detail += f"; {orphans} orphan metadata files from earlier registrations"
+    return s

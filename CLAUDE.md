@@ -30,7 +30,11 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - Phase 2 (UI part) done: `runner.run_all()` runs a query on Postgres + chosen targets (warm-up run kept apart as
   `RunResult.cold`, then N runs → median/min/p95, match vs Postgres). UI tabs: Query (all targets), Formats (convert,
   catalog, verify), Iceberg layout. Writes are atomic (temp folder, swapped in on success). `pg2lake query` (CLI twin of the
-  Query tab; `--format markdown|json|csv`, exit 1 on mismatch). Phase 2 complete; next is phase 3.
+  Query tab; `--format markdown|json|csv`, exit 1 on mismatch). Phase 2 complete.
+- Phase 3 done: `tableformats.py` registers the Parquet copy as Iceberg (add_files) and Delta (delta-rs in-place
+  convert, `_delta_log/` inside the Parquet folder), both on the same files; Lance is its own table format.
+  `status()` = ok / not registered / stale (registered on an older Parquet conversion) / broken (files gone or
+  resized); broken/stale tables are left out of `connect_all`. Registrations are in `warehouse/pg2lake.db`.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned
@@ -40,6 +44,11 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - DuckDB 2.0: an unfinished result (`fetchone`/`fetchmany`) blocks the next statement on that connection: use
   `fetchall()` or `result.abort()`. Relations have no `fetchone()`. Use `con.sql(q).to_arrow_reader(n)` for batches.
 - ORC and Arrow IPC are pyarrow datasets registered on the connection: invisible from `con.cursor()`.
+- DuckDB COPY reuses file names (`data_0.parquet`), so "files exist" is not enough to trust old table metadata:
+  compare sizes and the conversion id.
+- delta-rs `convert_to_deltalake` wants `deltalake.Schema`, not a pyarrow schema, and records no min/max for strings.
+- Delta exposes hive partition folders as a column: views do `SELECT * EXCLUDE (__pg2lake_part)`.
+- Delta checkpoints are `.parquet` inside `_delta_log/`: use `formats.parquet_files()`, never a bare `**/*.parquet` glob.
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup

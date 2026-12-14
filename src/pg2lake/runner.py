@@ -21,6 +21,8 @@ def target_label(target: str) -> str:
         return "Postgres"
     if target == "iceberg":
         return "Iceberg (Parquet)"
+    if target == "delta":
+        return "Delta Lake (Parquet)"
     return FORMATS[target].label
 
 
@@ -29,6 +31,8 @@ def read_via(target: str) -> str:
         return "Postgres"
     if target == "iceberg":
         return "DuckDB iceberg_scan"
+    if target == "delta":
+        return "DuckDB delta_scan"
     f = FORMATS[target]
     return "DuckDB" if f.read_via == "duckdb" else "DuckDB via pyarrow"
 

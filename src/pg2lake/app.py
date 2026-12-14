@@ -4,7 +4,6 @@ Run with:  uv run pg2lake ui
 """
 
 import re
-from pathlib import Path
 
 import altair as alt
 import pandas as pd
@@ -13,7 +12,7 @@ import streamlit as st
 from pg2lake import catalog, lakehouse, pg
 from pg2lake.cli import human
 from pg2lake.config import get_settings
-from pg2lake.formats import FORMATS, TYPE_CHANGES, dir_size
+from pg2lake.formats import FORMATS, TYPE_CHANGES
 from pg2lake.presets import PRESETS
 from pg2lake.runner import read_via, run_all, target_label, verify_all
 
@@ -23,12 +22,14 @@ settings = get_settings()
 if "lake_generation" not in st.session_state:
     st.session_state.lake_generation = 0
 
-TARGET_ORDER = ["iceberg", *FORMATS]
+TARGET_ORDER = ["iceberg", "delta", *FORMATS]
 
 
 @st.cache_resource
 def lake_connection(generation: int):
-    return lakehouse.connect_all(settings)
+    problems: dict = {}
+    con, targets = lakehouse.connect_all(settings, problems)
+    return con, targets, problems
 
 
 def reload_lake():
@@ -56,15 +57,17 @@ with st.sidebar:
         st.error(f"Postgres not reachable: {e}")
 
     try:
-        con, targets = lake_connection(st.session_state.lake_generation)
+        con, targets, problems = lake_connection(st.session_state.lake_generation)
         targets = {t: targets[t] for t in TARGET_ORDER if t in targets}
         if targets:
             st.success(f"{len(targets)} lakehouse targets ready")
             st.caption(" · ".join(target_label(t) for t in targets))
         else:
             st.warning("Nothing converted yet. Use the Formats tab, or `uv run pg2lake convert lineitem --formats all`.")
+        for name, why in problems.items():
+            st.warning(f"**{name}** left out: {why}")
     except Exception as e:
-        con, targets = None, {}
+        con, targets, problems = None, {}, {}
         st.error(f"Lakehouse not available: {e}")
 
     st.button("Reload datasets", on_click=reload_lake, help="After converting or registering from the command line")
@@ -263,16 +266,6 @@ with formats_tab:
                          "rows": pg_stats["rows_estimate"], "data files": None, "data": pg_stats["total_bytes"],
                          "avg file": None, "metadata files": None, "metadata": None, "write s": None,
                          "smaller than Postgres": 1.0, "options": ""})
-        if table in targets.get("iceberg", []):
-            st_ice = lakehouse.table_stats(settings, table)
-            meta_dir = Path(st_ice["metadata_location"].removeprefix("file://")).parent
-            meta_files = [p for p in meta_dir.iterdir() if p.is_file()]
-            rows.append({"format": "Iceberg (Parquet)", "layout": "columnar + table format",
-                         "read via": read_via("iceberg"), "rows": st_ice["rows"], "data files": st_ice["files"],
-                         "data": st_ice["bytes"], "avg file": st_ice["bytes"] / max(st_ice["files"], 1),
-                         "metadata files": len(meta_files), "metadata": dir_size(meta_dir), "write s": None,
-                         "smaller than Postgres": pg_stats["total_bytes"] / st_ice["bytes"] if pg_stats else None,
-                         "options": st_ice["partitioning"]})
         for c in conversions:
             if c.source_table != table:
                 continue
@@ -316,6 +309,45 @@ with formats_tab:
                 y=alt.Y("format:N", sort="x", title=None), x=alt.X("write s:Q"),
                 tooltip=["format", alt.Tooltip("write s:Q", format=",.1f")]).properties(height=260), width="stretch")
             st.caption("Avro is written by fastavro one row at a time in Python, so its time measures that writer.")
+
+        st.markdown("#### Table formats")
+        st.caption("Iceberg and Delta are metadata over the Parquet copy's files: registering copies no data. "
+                   "Both take Parquet only, and reuse the Parquet copy's partitioning. A Lance dataset is "
+                   "already its own table format. Re-converting the Parquet copy replaces its files, so "
+                   "register again afterwards.")
+        from pg2lake.tableformats import TABLE_FORMATS, register, status
+
+        has_parquet = any(c.source_table == table and c.format == "parquet" for c in conversions)
+        tf_rows, statuses = [], {}
+        for tf, label in TABLE_FORMATS.items():
+            stt = statuses[tf] = status(settings, table, tf)
+            tf_rows.append({"table format": label, "state": stt.state,
+                            "data files": stt.data_files or None,
+                            "metadata files": stt.metadata_files or None,
+                            "metadata": human(stt.metadata_bytes) if stt.metadata_bytes else "—",
+                            "versions": stt.versions, "register s": stt.register_seconds, "detail": stt.detail})
+        tdf = pd.DataFrame(tf_rows)
+        for col in ["data files", "metadata files", "versions"]:
+            tdf[col] = tdf[col].astype("Int64")
+        tdf["register s"] = pd.to_numeric(tdf["register s"])  # None → blank
+        st.dataframe(tdf, hide_index=True, width="stretch",
+                     column_config={"register s": st.column_config.NumberColumn(format="%.2f")})
+        cols = st.columns(len(["iceberg", "delta"]) + 1)
+        for col, tf in zip(cols, ["iceberg", "delta"]):
+            verb = "Register" if statuses[tf].state == "not registered" else "Re-register"
+            if col.button(f"{verb} as {TABLE_FORMATS[tf]}", key=f"reg_{tf}", disabled=not has_parquet,
+                          help=None if has_parquet else "Convert this table to Parquet first"):
+                try:
+                    with st.spinner(f"Registering {table} as {TABLE_FORMATS[tf]}…"):
+                        r = register(settings, table, tf)
+                    st.toast(f"✓ {table} registered as {TABLE_FORMATS[tf]} in {r.register_seconds:.2f}s")
+                    reload_lake()
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"{TABLE_FORMATS[tf]}: {e}")
+        if statuses["delta"].ok:
+            st.caption("Note: delta-rs records no min/max stats for text columns, so Delta can't skip files "
+                       "on string filters; Iceberg can.")
 
         st.markdown("#### Does every copy match Postgres?")
         st.caption("Row count, plus per column: sum (exact for integers and decimals), min/max, "

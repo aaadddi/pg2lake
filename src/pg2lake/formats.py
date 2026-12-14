@@ -323,6 +323,8 @@ def measure(fmt: str, dest: Path) -> dict:
         rel = p.relative_to(dest).parts
         if fmt == "lance":
             (data if rel[0] == "data" else meta).append(p)
+        elif rel[0] == "_delta_log":
+            continue  # belongs to a Delta registration, measured there
         else:
             (data if p.suffix == get_format(fmt).extension else meta).append(p)
     sizes = [p.stat().st_size for p in data]
@@ -348,7 +350,8 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
         load_extension(con, f.duckdb_extension)
     files = f"'{dest}/**/*{f.extension}'"
     if fmt == "parquet":
-        return f"read_parquet({files}, hive_partitioning = false)"
+        # Explicit list: a Delta registration adds _delta_log/ here, whose checkpoints are .parquet too.
+        return f"read_parquet({parquet_files(dest)!r}, hive_partitioning = false)"
     if fmt == "avro":
         return f"read_avro({files})"
     if fmt == "vortex":
@@ -359,6 +362,11 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
 
     con.register(alias, pads.dataset(str(dest), format="ipc" if fmt == "arrow" else "orc"))
     return alias
+
+
+def parquet_files(dest: Path) -> list[str]:
+    """Data files of a Parquet copy, leaving out Delta's _delta_log/ (its checkpoints are Parquet too)."""
+    return sorted(str(p) for p in dest.rglob("*.parquet") if "_delta_log" not in p.relative_to(dest).parts)
 
 
 def dir_size(path: Path) -> int:

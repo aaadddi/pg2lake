@@ -22,8 +22,8 @@ docker exec -i pg psql -U postgres < sql/03_postgres_indexes.sql
 
 # 2. Postgres → Parquet → Iceberg, then verify the copy
 uv sync
-uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate
-uv run pg2lake sync orders customer
+uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate --as all
+uv run pg2lake sync orders customer --as all
 
 # 3. Compare
 uv run pg2lake tables
@@ -35,15 +35,38 @@ uv run pg2lake ui
 | Command | What it does |
 |---|---|
 | `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/<table>/`, with layout decisions: file size, partitioning, sort order. |
-| `pg2lake register TABLE... [--partition-by COL --transform ...]` | Parquet → Iceberg table. Metadata only: the Parquet files are not copied or rewritten. |
+| `pg2lake register TABLE... [--as iceberg,delta\|all]` | The Parquet copy → Iceberg and/or Delta table, reusing its partitioning. Metadata only: the Parquet files are not copied or rewritten, and both table formats share them. |
 | `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB]` | Postgres → each file format in `out/<format>/<table>/`, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
 | `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and every converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Exits 1 on any mismatch or error. `--list-presets` shows the example queries. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
-| `pg2lake sync TABLE... [options]` | `export` + `register` + `verify`. |
+| `pg2lake sync TABLE... [--as ...] [layout options]` | Convert to Parquet + `register` + `verify`. |
 | `pg2lake verify [TABLE...] [--formats ...]` | Checks every copy (each file format and Iceberg) matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
 | `pg2lake doctor [TABLE...] [--sort-key COL] [--json]` | Health score 0–100 for each lakehouse table, from Iceberg metadata only, with recommended fixes (see below). |
 | `pg2lake ui` | The comparison interface (Streamlit). |
+
+## Table formats
+
+Iceberg and Delta are metadata over the Parquet copy: `pg2lake register` writes no data, and both
+point at the very same Parquet files. Both take Parquet only (PyIceberg `add_files` and delta-rs read
+Parquet footers). A Lance dataset is already a table format (versions, manifests), so it needs no
+registration.
+
+| | Iceberg | Delta Lake |
+|---|---|---|
+| how | PyIceberg `add_files` | delta-rs `convert_to_deltalake`, in place (like `CONVERT TO DELTA`) |
+| metadata lives in | `warehouse/<namespace>/<table>/metadata/` | `_delta_log/` inside the Parquet folder |
+| lineitem SF 1 (7 files, partitioned by year) | 5 files, 17.2 KB, 0.48 s | 1 file, 9.0 KB, 0.09 s |
+| min/max stats for text columns | yes | **no**: delta-rs records none, so string filters can't skip files |
+| read by | DuckDB `iceberg_scan` | DuckDB `delta_scan` |
+
+Re-converting the Parquet copy replaces its files, often under the **same names**, so an earlier
+registration's row counts and min/max would describe files that no longer exist (and file skipping
+could give wrong answers). `pg2lake catalog`, `verify`, the query runner and the UI check each
+registered table: every file must exist with the recorded size, and the registration must point at
+the current Parquet conversion. Otherwise the table is shown as stale or broken and left out until
+registered again. Dropping an Iceberg table leaves its old metadata files behind (purging would also
+delete the shared data), so those are reported as orphans.
 
 ## File formats
 
@@ -113,6 +136,9 @@ lineitem: 90/100   6,001,215 rows, 84 files, 135.7 MB, partitioning month(l_ship
 - **Formats:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts. A button checks
   every copy against Postgres.
+- The **Formats** tab also has a **Table formats** section: Iceberg, Delta and Lance state for the table
+  (ok / not registered / stale / broken), data and metadata files, versions, register time, and
+  Register / Re-register buttons.
 - **Iceberg layout:** how each Iceberg table is split into files.
 
 Only single `SELECT` / `WITH` statements are accepted, and the Postgres session is read-only.
@@ -154,6 +180,7 @@ src/pg2lake/
   formats.py    writers per file format, how DuckDB reads each one, data vs metadata sizes
   catalog.py    the pg2lake catalog (SQLite): every conversion and what it cost
   runner.py     one query on Postgres + every target: warm-up, N runs, median/min/p95, match
+  tableformats.py register the Parquet copy as Iceberg / Delta, and check registered tables are intact
   doctor.py     table health checks and score (Iceberg metadata only)
   pg.py         Postgres helpers (psycopg)
   presets.py    example queries

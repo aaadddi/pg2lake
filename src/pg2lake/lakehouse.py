@@ -61,7 +61,7 @@ def register_table(
     Re-registering replaces the table definition (the Parquet files are untouched).
     """
     source_dir = (source_dir or formats.location(settings.out_dir, "parquet", table)).resolve()
-    files = sorted(source_dir.rglob("*.parquet"))
+    files = [Path(f) for f in formats.parquet_files(source_dir)]
     if not files:
         raise FileNotFoundError(f"No Parquet files under {source_dir}. Run `pg2lake export {table}` first.")
 
@@ -157,27 +157,48 @@ def connect(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, str]:
     return con, how
 
 
-def connect_all(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
+def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
 
     Each target gets a schema with views named like the Postgres tables:
       iceberg.<table>            Iceberg tables in the catalog
+      delta.<table>              Delta tables (the Parquet copy with a _delta_log)
       <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
+    Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
+    to get {"iceberg.<table>": reason} for them.
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
     Query this connection directly, not through cursors: ORC and Arrow IPC are pyarrow
     datasets registered on this connection only.
     Returns (connection, {target: [tables]}).
     """
-    from . import catalog
+    from . import catalog, tableformats
+    from .export import PART_COL
 
+    problems = {} if problems is None else problems
     con, how = connect(settings)
     targets: dict[str, list[str]] = {}
-    iceberg_tables = list_tables(settings)
-    if iceberg_tables and how == "iceberg_scan":
+    for name in list_tables(settings):
+        st = tableformats.status(settings, name, "iceberg")
+        if not st.ok or how != "iceberg_scan":
+            problems[f"iceberg.{name}"] = st.detail or how
+            continue
         con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
-        for name in iceberg_tables:
-            con.execute(f'CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM main."{name}"')
-        targets["iceberg"] = iceberg_tables
+        con.execute(f'CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM main."{name}"')
+        targets.setdefault("iceberg", []).append(name)
+    for c in catalog.current(settings.warehouse, fmt="parquet"):
+        if not (Path(c.location) / "_delta_log").exists():
+            continue
+        st = tableformats.status(settings, c.source_table, "delta")
+        if not st.ok:
+            problems[f"delta.{c.source_table}"] = st.detail
+            continue
+        load_extension(con, "delta")
+        con.execute("CREATE SCHEMA IF NOT EXISTS delta")
+        # Hive partition folders become a Delta partition column; hide it so SELECT * matches Postgres.
+        exclude = f" EXCLUDE ({PART_COL})" if c.options.get("partition_by") else ""
+        con.execute(f'CREATE OR REPLACE VIEW delta."{c.source_table}" AS '
+                    f"SELECT *{exclude} FROM delta_scan('{c.location}')")
+        targets.setdefault("delta", []).append(c.source_table)
     for c in catalog.current(settings.warehouse):
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
         src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")

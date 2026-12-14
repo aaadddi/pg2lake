@@ -105,3 +105,56 @@ def history(warehouse: Path, table: str | None = None) -> list[Conversion]:
         sql, args = sql + " WHERE source_table = ?", [table]
     with _connect(warehouse) as con:
         return [_row(r) for r in con.execute(sql + " ORDER BY id", args)]
+
+
+# ---------------------------------------------------------------- registrations
+
+REG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS registrations (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_table     TEXT NOT NULL,
+    table_format     TEXT NOT NULL,   -- iceberg, delta
+    conversion_id    INTEGER,         -- the Parquet conversion whose files it points at
+    location         TEXT NOT NULL,   -- Iceberg metadata.json / Delta table root
+    data_files       INTEGER NOT NULL,
+    metadata_files   INTEGER NOT NULL,
+    metadata_bytes   INTEGER NOT NULL,
+    register_seconds REAL NOT NULL,
+    created_at       REAL NOT NULL
+);
+"""
+
+
+@dataclass
+class Registration:
+    source_table: str
+    table_format: str
+    conversion_id: int | None
+    location: str
+    data_files: int
+    metadata_files: int
+    metadata_bytes: int
+    register_seconds: float
+    created_at: float = field(default_factory=time.time)
+    id: int | None = None
+
+
+def record_registration(warehouse: Path, r: Registration) -> Registration:
+    d = asdict(r)
+    d.pop("id")
+    with _connect(warehouse) as con:
+        con.executescript(REG_SCHEMA)
+        r.id = con.execute(
+            f"INSERT INTO registrations ({', '.join(d)}) VALUES ({', '.join('?' * len(d))})", list(d.values())
+        ).lastrowid
+    return r
+
+
+def latest_registration(warehouse: Path, table: str, table_format: str) -> Registration | None:
+    with _connect(warehouse) as con:
+        con.executescript(REG_SCHEMA)
+        row = con.execute(
+            "SELECT * FROM registrations WHERE source_table = ? AND table_format = ? ORDER BY id DESC LIMIT 1",
+            (table, table_format),
+        ).fetchone()
+    return Registration(**dict(row)) if row else None
