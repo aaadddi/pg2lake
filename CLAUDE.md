@@ -29,8 +29,8 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   Known type changes live in `formats.TYPE_CHANGES`; `tests/test_formats.py` round-trips every format exactly.
 - Phase 2 (UI part) done: `runner.run_all()` runs a query on Postgres + chosen targets (warm-up run kept apart as
   `RunResult.cold`, then N runs → median/min/p95, match vs Postgres). UI tabs: Query (all targets), Formats (convert,
-  catalog, verify), Iceberg layout. Writes are atomic (temp folder, swapped in on success). Still to do in phase 2:
-  `pg2lake query` CLI.
+  catalog, verify), Iceberg layout. Writes are atomic (temp folder, swapped in on success). `pg2lake query` (CLI twin of the
+  Query tab; `--format markdown|json|csv`, exit 1 on mismatch). Phase 2 complete; next is phase 3.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned

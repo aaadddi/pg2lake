@@ -168,6 +168,121 @@ def cmd_doctor(args) -> None:
         print()
 
 
+def _query_sql(args) -> str:
+    from .presets import PRESETS
+
+    given = [x for x in (args.sql, args.preset, args.file) if x]
+    if len(given) != 1:
+        raise ValueError("Give exactly one of: SQL text, --preset NAME, --file PATH (use - for stdin)")
+    if args.preset:
+        matches = [n for n in PRESETS if n.lower() == args.preset.lower()] or \
+                  [n for n in PRESETS if args.preset.lower() in n.lower()]
+        if len(matches) != 1:
+            raise ValueError(f"--preset {args.preset!r} matches {len(matches)} presets; see --list-presets")
+        return PRESETS[matches[0]]["sql"]
+    if args.file:
+        return sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
+    return sys.stdin.read() if args.sql == "-" else args.sql
+
+
+def query_rows(results) -> list[dict]:
+    """One summary row per target, fastest first (Postgres included), times in ms."""
+    from .runner import read_via
+
+    pg_res = results[0].result
+    rows = []
+    for r in results:
+        x = r.result
+        ms = lambda v: round(v * 1000, 3) if v is not None else None
+        rows.append({
+            "target": r.label,
+            "read_via": read_via(r.target),
+            "match": "error" if x.error else "reference" if r.target == "postgres" else ("yes" if r.match else "no"),
+            "median_ms": ms(x.median), "min_ms": ms(x.best), "p95_ms": ms(x.p95), "first_ms": ms(x.first),
+            "rows": len(x.rows),
+            "vs_postgres": round(pg_res.median / x.median, 2) if x.median and not pg_res.error else None,
+            "runs_ms": [ms(t) for t in x.times],
+            "error": x.error or ("" if r.match in (True, None) else r.match_msg),
+        })
+    return sorted(rows, key=lambda d: (d["median_ms"] is None, d["median_ms"] or 0))
+
+
+def cmd_query(args) -> None:
+    import csv
+    import json
+
+    from . import lakehouse
+    from .presets import PRESETS
+    from .runner import run_all, target_label
+
+    if args.list_presets:
+        for name, p in PRESETS.items():
+            print(f"{name}\n    {p['why']}")
+        return
+    if args.runs < 1:
+        raise ValueError("--runs must be at least 1")
+    from .compare import check_sql
+
+    sql = check_sql(_query_sql(args))  # rejects anything but one SELECT / WITH up front
+    s = get_settings()
+    con, available = lakehouse.connect_all(s)
+    if args.targets == "all":
+        targets = list(available)
+    else:
+        targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+        unknown = [t for t in targets if t not in available]
+        if unknown:
+            raise ValueError(f"Unknown or empty target(s) {', '.join(unknown)}; available: {', '.join(available)}")
+
+    def progress(i, n, what):
+        if what != "done":
+            print(f"[{i + 1}/{n}] {what}…", file=sys.stderr, flush=True)
+
+    results = run_all(s, con, sql, targets, runs=args.runs, warmup=not args.no_warmup,
+                      on_progress=None if args.quiet else progress)
+    rows = query_rows(results)
+
+    if args.format == "json":
+        print(json.dumps({"sql": sql, "runs": args.runs, "warmup": not args.no_warmup, "results": rows}, indent=2))
+    elif args.format == "csv":
+        w = csv.DictWriter(sys.stdout, fieldnames=[k for k in rows[0] if k != "runs_ms"], extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    else:
+        def f(v, suffix=""):
+            return "—" if v is None else (f"{v:,.1f}{suffix}" if isinstance(v, float) else str(v))
+        cols = [("target", "target"), ("read via", "read_via"), ("match", "match"), ("median ms", "median_ms"),
+                ("min ms", "min_ms"), ("p95 ms", "p95_ms"), ("first ms", "first_ms"), ("rows", "rows"),
+                ("vs Postgres", "vs_postgres")]
+        cells = [[f(r[k], "×" if k == "vs_postgres" else "") for _, k in cols] for r in rows]
+        if args.format == "markdown":
+            print("| " + " | ".join(h for h, _ in cols) + " |")
+            print("|" + "|".join("---" if i < 3 else "---:" for i in range(len(cols))) + "|")
+            for c in cells:
+                print("| " + " | ".join(c) + " |")
+        else:
+            widths = [max(len(h), *(len(c[i]) for c in cells)) for i, (h, _) in enumerate(cols)]
+            print("  ".join(h.ljust(w) if i < 3 else h.rjust(w) for i, ((h, _), w) in enumerate(zip(cols, widths))))
+            for c in cells:
+                print("  ".join(v.ljust(w) if i < 3 else v.rjust(w) for i, (v, w) in enumerate(zip(c, widths))))
+        print(f"\n{args.runs} timed run{'s' if args.runs != 1 else ''} per target"
+              f"{', after a separate first run' if not args.no_warmup else ''}; "
+              f"vs Postgres = Postgres median ÷ target median.")
+        for r in rows:
+            if r["error"]:
+                print(f"✗ {r['target']}: {r['error']}")
+        if args.show_rows:
+            res = results[0].result
+            if not res.error:
+                print(f"\nPostgres result ({len(res.rows):,} rows{', truncated' if res.truncated else ''}):")
+                print("  " + " | ".join(res.columns))
+                for row in res.rows[: args.show_rows]:
+                    print("  " + " | ".join(str(v) for v in row))
+
+    if any(r["match"] in ("no", "error") for r in rows):
+        sys.exit(1)
+
+
 def cmd_ui(args) -> None:
     app = Path(__file__).with_name("app.py")
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra]))
@@ -219,6 +334,19 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--retention", default="5d", help="snapshots older than this can be expired (default 5d)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("query", help="run one query on Postgres and every converted copy; timings + result match")
+    p.add_argument("sql", nargs="?", help="SQL text, or - to read stdin")
+    p.add_argument("--preset", metavar="NAME", help="an example query by name (or part of it); see --list-presets")
+    p.add_argument("--file", metavar="PATH", help="read the SQL from a file (- for stdin)")
+    p.add_argument("--targets", default="all", help="comma-separated: iceberg,parquet,orc,avro,vortex,lance,arrow (default all)")
+    p.add_argument("--runs", type=int, default=3, help="timed runs per target (default 3)")
+    p.add_argument("--no-warmup", action="store_true", help="don't do a separate first run")
+    p.add_argument("--format", default="table", choices=["table", "markdown", "json", "csv"])
+    p.add_argument("--show-rows", type=int, default=0, metavar="N", help="also print the first N rows of the Postgres result")
+    p.add_argument("--list-presets", action="store_true")
+    p.add_argument("-q", "--quiet", action="store_true", help="no progress on stderr")
+    p.set_defaults(func=cmd_query)
 
     p = sub.add_parser("ui",help="open the comparison interface in your browser (extra options go to streamlit)")
     p.set_defaults(func=cmd_ui)

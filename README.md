@@ -37,6 +37,7 @@ uv run pg2lake ui
 | `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/<table>/`, with layout decisions: file size, partitioning, sort order. |
 | `pg2lake register TABLE... [--partition-by COL --transform ...]` | Parquet → Iceberg table. Metadata only: the Parquet files are not copied or rewritten. |
 | `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB]` | Postgres → each file format in `out/<format>/<table>/`, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
+| `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and every converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Exits 1 on any mismatch or error. `--list-presets` shows the example queries. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [options]` | `export` + `register` + `verify`. |
 | `pg2lake verify [TABLE...] [--formats ...]` | Checks every copy (each file format and Iceberg) matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
@@ -65,6 +66,21 @@ TPC-H SF 1, sorted by `l_shipdate`, 256 MB target, all copies verified against P
 | size | 140.8 MB | 151.4 MB | 160.7 MB | 226.2 MB | 228.9 MB | 268.4 MB |
 | vs Postgres | 6.7× smaller | 6.2× | 5.8× | 4.1× | 4.1× | 3.5× |
 | write time | 1.9 s | 5.0 s | 7.3 s | 90.2 s | 4.4 s | 4.7 s |
+
+### Query times (TPC-H Q6, SF 1, 5 runs after a first run)
+
+`uv run pg2lake query --preset q6 --runs 5 --format markdown`. Every target returned the same result as Postgres.
+
+| target | read via | median ms | p95 ms | vs Postgres |
+|---|---|---:|---:|---:|
+| Vortex | DuckDB | 1.7 | 1.8 | 82.7× |
+| Parquet | DuckDB | 4.1 | 4.3 | 34.1× |
+| Iceberg (Parquet) | DuckDB iceberg_scan | 4.9 | 6.3 | 28.6× |
+| Arrow IPC / Feather | DuckDB via pyarrow | 22.3 | 22.6 | 6.3× |
+| Lance | DuckDB | 28.3 | 28.4 | 5.0× |
+| Postgres | Postgres | 140.4 | 191.7 | 1.0× |
+| ORC | DuckDB via pyarrow | 171.4 | 172.4 | 0.8× |
+| Avro | DuckDB | 1,173.7 | 1,186.0 | 0.1× |
 
 ## The doctor
 
