@@ -259,6 +259,34 @@ wheels = [
 ]
 
 [[package]]
+name = "chdb"
+version = "4.5.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "chdb-core" },
+    { name = "pandas" },
+    { name = "pyarrow" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/57/5a/a411fd72a6012c06a4aae2fcab04afc09feb5f1d8c4b6fc70709ca62cef2/chdb-4.5.1-py3-none-any.whl", hash = "sha256:5be90041f16a06f9641f96415277b069659e32635fd5a9e9496bacd993627ce9", size = 1833884, upload-time = "2026-11-18T07:20:35.147Z" },
+]
+
+[[package]]
+name = "chdb-core"
+version = "26.11.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pandas" },
+    { name = "pyarrow" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ea/5e/1ff21eb28fd0099089cd0ee21d350548bb2d7930856a6158798862c4340b/chdb_core-26.11.1-cp39-abi3-macosx_10_15_x86_64.whl", hash = "sha256:d1da1f019a3f2785c688daea321b7c11ceb1160760b1566c0a36bce5ef41fe75", size = 134594360, upload-time = "2026-11-16T14:50:07.305Z" },
+    { url = "https://files.pythonhosted.org/packages/56/e4/8293769ecdd30488fe75a8fe7da8b10c26b8cf0a94f7745548540a6f2ba5/chdb_core-26.11.1-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:ba0a0575bc303b948e5b90a1ec1f1ae826cc1a96ea3c69f1a1f49882863816f6", size = 117069223, upload-time = "2026-11-16T12:11:31.669Z" },
+    { url = "https://files.pythonhosted.org/packages/af/ba/2a1b902265c8725d530b0ba32be7640486b3fb0c01c0b58b03ac1ee8e789/chdb_core-26.11.1-cp39-abi3-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:e24887b441f980f31b62d72b9894901ec756335af5ff7191ab17de368e57ff16", size = 184891473, upload-time = "2026-11-16T10:56:05.032Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/8d/1bc6fb64e4b9e853ff4c5b87a1e640f5415f551ae5e09063d72593ecd05e/chdb_core-26.11.1-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f7392dffe9ac1ffabd8aa5451cbbafa9fd426872340b588bfd71a78605a9c7f9", size = 164920514, upload-time = "2026-11-16T11:43:04.615Z" },
+]
+
+[[package]]
 name = "click"
 version = "8.5.1"
 source = { registry = "https://pypi.org/simple" }
@@ -899,6 +927,7 @@ name = "pg2lake"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "chdb" },
     { name = "deltalake" },
     { name = "duckdb" },
     { name = "fastavro" },
@@ -918,6 +947,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "chdb", specifier = ">=4.5.1" },
     { name = "deltalake", specifier = ">=1.7.0" },
     { name = "duckdb", specifier = ">=1.4" },
     { name = "fastavro", specifier = ">=1.14.0" },

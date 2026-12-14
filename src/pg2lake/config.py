@@ -19,8 +19,13 @@ class Settings:
         return f"sqlite:///{self.warehouse / 'catalog.db'}"
 
 
+# The directory pg2lake started in. Read once: the ClickHouse engine briefly changes the process's
+# working directory while it queries (see engines._fs_root), and settings must not follow that.
+_START_DIR = os.getcwd()
+
+
 def get_settings() -> Settings:
-    home = Path(os.environ.get("PG2LAKE_HOME", os.getcwd())).resolve()
+    home = Path(os.environ.get("PG2LAKE_HOME", _START_DIR)).resolve()
     schema = os.environ.get("PG2LAKE_PG_SCHEMA", "public")
     return Settings(
         pg_dsn=os.environ.get(

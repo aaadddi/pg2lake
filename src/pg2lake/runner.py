@@ -1,87 +1,131 @@
-"""Run one query on Postgres and on every converted copy, and compare.
+"""Run one query on Postgres and on every (engine, target) pair, and compare.
 
-Each target runs once to warm up (timed separately as "first run"), then `runs` timed
-runs give median, min and p95. Every target's result is compared with Postgres's.
+A key names what to run on: "parquet" is DuckDB on the Parquet copy, "clickhouse:parquet"
+is ClickHouse on the same files. Each key runs once to warm up (timed separately as
+"first run"), then `runs` timed runs give median, min and p95. Every result is compared
+with Postgres's. Pairs an engine can't read come back as "not supported", with the reason.
 """
 
-import threading
 from dataclasses import dataclass
 
-from .compare import RunResult, compare, run_lakehouse, run_postgres
+from .compare import RunResult, compare, run_postgres
 from .config import Settings
+from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
 
-# One DuckDB connection serves every target (ORC/Arrow IPC are registered on it only),
-# and a DuckDB connection must not run two queries at once.
-_lock = threading.Lock()
+TARGET_LABELS = {"postgres": "Postgres", "iceberg": "Iceberg (Parquet)", "delta": "Delta Lake (Parquet)"}
 
 
-def target_label(target: str) -> str:
+def split_key(key: str) -> tuple[str, str]:
+    engine, _, target = key.rpartition(":")
+    return engine or "duckdb", target
+
+
+def make_key(engine: str, target: str) -> str:
+    return target if engine == "duckdb" else f"{engine}:{target}"
+
+
+def target_label(key: str) -> str:
+    engine, target = split_key(key)
+    base = TARGET_LABELS.get(target) or FORMATS[target].label
+    return base if engine == "duckdb" or target == "postgres" else f"{base} · {ENGINE_LABELS[engine]}"
+
+
+def read_via(key: str) -> str:
+    engine, target = split_key(key)
     if target == "postgres":
         return "Postgres"
-    if target == "iceberg":
-        return "Iceberg (Parquet)"
-    if target == "delta":
-        return "Delta Lake (Parquet)"
-    return FORMATS[target].label
-
-
-def read_via(target: str) -> str:
-    if target == "postgres":
-        return "Postgres"
+    if engine == "clickhouse":
+        return "ClickHouse " + ("icebergLocal" if target == "iceberg" else "file()")
     if target == "iceberg":
         return "DuckDB iceberg_scan"
     if target == "delta":
         return "DuckDB delta_scan"
-    f = FORMATS[target]
-    return "DuckDB" if f.read_via == "duckdb" else "DuckDB via pyarrow"
+    return "DuckDB" if FORMATS[target].read_via == "duckdb" else "DuckDB via pyarrow"
+
+
+def all_keys(engines: dict[str, Engine], table: str | None = None) -> list[str]:
+    """Every readable (engine, target) key, optionally only those that have `table`."""
+    order = ["iceberg", "delta", *FORMATS]
+    keys = []
+    for name, eng in engines.items():
+        for t in order:
+            if t in eng.targets and (table is None or table in eng.targets[t]):
+                keys.append(make_key(name, t))
+    return keys
+
+
+def unsupported_keys(engines: dict[str, Engine], wanted_targets: list[str]) -> dict[str, str]:
+    """Keys for targets that exist somewhere but that an engine can't read, with the reason."""
+    out = {}
+    for name, eng in engines.items():
+        for t in wanted_targets:
+            if t in eng.unsupported and t not in eng.targets:
+                out[make_key(name, t)] = eng.unsupported[t]
+    return out
 
 
 @dataclass
 class TargetRun:
-    target: str
+    target: str                     # key, e.g. "orc" or "clickhouse:orc"
     result: RunResult
-    match: bool | None = None       # vs Postgres; None for Postgres itself or when it couldn't run
+    match: bool | None = None       # vs Postgres; None for Postgres itself, errors and unsupported pairs
     match_msg: str = ""
+    supported: bool = True
 
     @property
     def label(self) -> str:
         return target_label(self.target)
 
+    @property
+    def engine(self) -> str:
+        return "Postgres" if self.target == "postgres" else ENGINE_LABELS[split_key(self.target)[0]]
 
-def run_all(settings: Settings, con, sql: str, targets: list[str], runs: int = 3,
-            warmup: bool = True, on_progress=None) -> list[TargetRun]:
-    """Postgres first (the reference), then each lakehouse target in order."""
+
+def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list[str], runs: int = 3,
+            warmup: bool = True, on_progress=None, unsupported: dict[str, str] | None = None) -> list[TargetRun]:
+    """Postgres first (the reference), then each key in order; `unsupported` keys are listed, not run."""
     out = []
-    steps = len(targets) + 1
+    steps = len(keys) + 1
     if on_progress:
         on_progress(0, steps, "Postgres")
     pg_res = run_postgres(settings, sql, runs=runs, warmup=warmup)
     out.append(TargetRun("postgres", pg_res))
-    for i, t in enumerate(targets, 1):
+    for i, key in enumerate(keys, 1):
         if on_progress:
-            on_progress(i, steps, target_label(t))
-        with _lock:
-            r = run_lakehouse(con, sql, runs=runs, target=t, engine=target_label(t), warmup=warmup)
-        tr = TargetRun(t, r)
+            on_progress(i, steps, target_label(key))
+        engine, target = split_key(key)
+        r = engines[engine].run(sql, target, runs=runs, warmup=warmup, engine_label=target_label(key))
+        tr = TargetRun(key, r)
         if not pg_res.error and not r.error:
             tr.match, tr.match_msg = compare(pg_res, r)
         elif r.error:
             tr.match_msg = r.error
         out.append(tr)
+    for key, why in (unsupported or {}).items():
+        out.append(TargetRun(key, RunResult(engine=target_label(key)), match_msg=f"not supported: {why}",
+                             supported=False))
     if on_progress:
         on_progress(steps, steps, "done")
     return out
 
 
-def verify_all(settings: Settings, con, table: str, targets: list[str]) -> list[tuple[str, bool, str]]:
-    """Fingerprint `table` in Postgres once, then check each target's copy against it."""
-    from .compare import verify_sql, verify_table
+def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str]) -> list[tuple[str, bool, str]]:
+    """Fingerprint `table` in Postgres once, then check each key's copy against it."""
+    from .compare import verify_sql
 
-    pg_res = run_postgres(settings, verify_sql(settings, table), runs=1)
+    sql = verify_sql(settings, table)
+    pg_res = run_postgres(settings, sql, runs=1)
     out = []
-    for t in targets:
-        with _lock:
-            ok, msg = verify_table(settings, table, con, target=t, pg_result=pg_res)
-        out.append((t, ok, msg))
+    for key in keys:
+        engine, target = split_key(key)
+        r = engines[engine].run(sql, target, runs=1, engine_label=target_label(key))
+        if pg_res.error or r.error:
+            out.append((key, False, pg_res.error or r.error))
+            continue
+        ok, msg = compare(pg_res, r)
+        if ok:
+            msg = (f"{pg_res.rows[0][0]:,} rows match; {len(pg_res.columns)} column fingerprints "
+                   "(sums, min/max, lengths, null counts) match.")
+        out.append((key, ok, msg))
     return out

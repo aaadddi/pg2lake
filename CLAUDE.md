@@ -35,6 +35,10 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   convert, `_delta_log/` inside the Parquet folder), both on the same files; Lance is its own table format.
   `status()` = ok / not registered / stale (registered on an older Parquet conversion) / broken (files gone or
   resized); broken/stale tables are left out of `connect_all`. Registrations are in `warehouse/pg2lake.db`.
+- Phase 4 done: `engines.py` has a DuckDB engine (`connect_all`) and a ClickHouse engine (chDB, embedded): a database
+  per target with views over `file(...)` / `icebergLocal(...)`. Runner keys are `parquet` (DuckDB) or
+  `clickhouse:parquet`; `unsupported_keys` lists pairs an engine can't read (ClickHouse: Lance, Vortex, Delta).
+  `pg2lake query/verify --engines`, UI Engines picker, chart coloured by engine. Tests in `tests/test_engines.py`.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned
@@ -49,6 +53,14 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - delta-rs `convert_to_deltalake` wants `deltalake.Schema`, not a pyarrow schema, and records no min/max for strings.
 - Delta exposes hive partition folders as a column: views do `SELECT * EXCLUDE (__pg2lake_part)`.
 - Delta checkpoints are `.parquet` inside `_delta_log/`: use `formats.parquet_files()`, never a bare `**/*.parquet` glob.
+- chDB: one embedded server per process, bound to the first session's path, so all ClickHouse engines share one
+  session (`engines._ch_session`) and drop/recreate their databases. `icebergLocal` only reads paths inside the
+  process's *current* directory (user_files_path is ignored), so chDB calls run under `_fs_root()` (chdir "/");
+  `config._START_DIR` keeps settings from following that. Use `ArrowStream` output, not `Arrow` (that's the IPC file format).
+- ClickHouse picks the Iceberg metadata.json by version number, so `register_table` deletes the dropped table's
+  metadata folder (otherwise two `00001-*.metadata.json` clash), and views pin `iceberg_snapshot_id`.
+- ClickHouse `file()` turns hive folders into a column: views use `use_hive_partitioning = 0` and a
+  `__pg2lake_part=*/*.parquet` glob (which also skips `_delta_log/`).
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup

@@ -14,7 +14,8 @@ from pg2lake.cli import human
 from pg2lake.config import get_settings
 from pg2lake.formats import FORMATS, TYPE_CHANGES
 from pg2lake.presets import PRESETS
-from pg2lake.runner import read_via, run_all, target_label, verify_all
+from pg2lake.engines import ENGINE_LABELS, available, open_engines
+from pg2lake.runner import all_keys, read_via, run_all, split_key, target_label, unsupported_keys, verify_all
 
 st.set_page_config(page_title="pg2lake: Postgres vs every format", page_icon="🦆", layout="wide")
 settings = get_settings()
@@ -26,10 +27,9 @@ TARGET_ORDER = ["iceberg", "delta", *FORMATS]
 
 
 @st.cache_resource
-def lake_connection(generation: int):
-    problems: dict = {}
-    con, targets = lakehouse.connect_all(settings, problems)
-    return con, targets, problems
+def lake_engines(generation: int):
+    """Every installed engine (DuckDB, ClickHouse via chDB), each with views over every copy it can read."""
+    return open_engines(settings, available())
 
 
 def reload_lake():
@@ -57,17 +57,21 @@ with st.sidebar:
         st.error(f"Postgres not reachable: {e}")
 
     try:
-        con, targets, problems = lake_connection(st.session_state.lake_generation)
-        targets = {t: targets[t] for t in TARGET_ORDER if t in targets}
+        engines = lake_engines(st.session_state.lake_generation)
+        # DuckDB reads every target, so its view of the lakehouse is the reference list.
+        targets = {t: engines["duckdb"].targets[t] for t in TARGET_ORDER if t in engines["duckdb"].targets}
         if targets:
             st.success(f"{len(targets)} lakehouse targets ready")
             st.caption(" · ".join(target_label(t) for t in targets))
+            st.caption("**Engines:** " + " · ".join(
+                f"{e.label} ({len(e.targets)} targets)" for e in engines.values()))
         else:
             st.warning("Nothing converted yet. Use the Formats tab, or `uv run pg2lake convert lineitem --formats all`.")
+        problems = {f"{name} [{e.label}]": why for e in engines.values() for name, why in e.problems.items()}
         for name, why in problems.items():
             st.warning(f"**{name}** left out: {why}")
     except Exception as e:
-        con, targets, problems = None, {}, {}
+        engines, targets, problems = {}, {}, {}
         st.error(f"Lakehouse not available: {e}")
 
     st.button("Reload datasets", on_click=reload_lake, help="After converting or registering from the command line")
@@ -105,13 +109,20 @@ with query_tab:
         st.caption(PRESETS[st.session_state.preset]["why"])
     st.text_area("SQL", key="sql", height=220)
 
-    chosen = st.multiselect(
-        "Run on (Postgres always runs, as the reference)",
-        list(targets), default=list(targets), format_func=target_label,
-    )
+    c_eng, c_tgt = st.columns([1, 3])
+    chosen_engines = c_eng.multiselect("Engines", list(engines), default=list(engines),
+                                       format_func=lambda e: ENGINE_LABELS[e])
+    chosen_targets = c_tgt.multiselect("Formats (Postgres always runs, as the reference)",
+                                       list(targets), default=list(targets), format_func=target_label)
+    picked_engines = {n: engines[n] for n in chosen_engines}
+    chosen = [k for k in all_keys(picked_engines) if split_key(k)[1] in chosen_targets]
+    unsupported = unsupported_keys(picked_engines, chosen_targets)
+    if unsupported:
+        st.caption("Not supported, shown but not run: " + "; ".join(
+            f"{target_label(k)} ({why})" for k, why in unsupported.items()))
     n_total = (len(chosen) + 1) * (runs + warmup)
-    if st.button(f"Run on Postgres + {len(chosen)} targets ({n_total} executions)", type="primary",
-                 disabled=con is None or not pg_tables):
+    if st.button(f"Run on Postgres + {len(chosen)} engine × format pairs ({n_total} executions)", type="primary",
+                 disabled=not engines or not pg_tables or not chosen):
         bar = st.progress(0.0, text="Starting…")
 
         def progress(i, n, what):
@@ -119,20 +130,20 @@ with query_tab:
 
         st.session_state.multi = {
             "sql": st.session_state.sql, "runs": runs,
-            "results": run_all(settings, con, st.session_state.sql, chosen, runs=runs, warmup=warmup,
-                               on_progress=progress),
+            "results": run_all(settings, picked_engines, st.session_state.sql, chosen, runs=runs, warmup=warmup,
+                               on_progress=progress, unsupported=unsupported),
         }
         bar.empty()
 
     if "multi" in st.session_state:
         res = st.session_state.multi["results"]
         pg_run = res[0].result
-        others = res[1:]
+        others = [r for r in res[1:] if r.supported]
         if pg_run.error:
             st.error(f"Postgres: {pg_run.error}")
 
         matched = sum(r.match is True for r in others)
-        ok_runs = [r for r in res if not r.result.error]
+        ok_runs = [r for r in res if r.supported and not r.result.error]
         if ok_runs:
             fastest = min(ok_runs, key=lambda r: r.result.median)
             c1, c2, c3 = st.columns(3)
@@ -153,19 +164,26 @@ with query_tab:
             vs = None
             if not x.error and not pg_run.error and x.median:
                 vs = pg_run.median / x.median
+            if not r.supported:
+                match = "not supported"
+            else:
+                match = "reference" if r.target == "postgres" else ("✓" if r.match else "✗")
             rows.append({
                 "target": r.label,
+                "engine": r.engine,
                 "read via": read_via(r.target),
-                "match": "reference" if r.target == "postgres" else ("✓" if r.match else "✗"),
+                "match": match,
                 "median ms": x.median * 1000 if x.median is not None else None,
                 "min ms": x.best * 1000 if x.best is not None else None,
                 "p95 ms": x.p95 * 1000 if x.p95 is not None else None,
                 "first run ms": x.first * 1000 if x.first is not None else None,
                 "rows": len(x.rows),
                 "speed vs Postgres": vs,
-                "error": x.error or ("" if r.match in (True, None) else r.match_msg),
+                "error": x.error or ("" if r.match is True or r.target == "postgres" else r.match_msg),
             })
-        df = pd.DataFrame(rows).sort_values("median ms", na_position="last")
+        df = pd.DataFrame(rows)
+        df = df.assign(_ns=df["match"] == "not supported").sort_values(
+            ["_ns", "median ms"], na_position="last").drop(columns="_ns")
         st.dataframe(
             df, hide_index=True, width="stretch",
             column_config={
@@ -180,19 +198,19 @@ with query_tab:
 
         # Median as a bar, every timed run as a dot.
         runs_df = pd.DataFrame([
-            {"target": r.label, "run": i + 1, "ms": t * 1000, "read via": read_via(r.target)}
-            for r in res if not r.result.error for i, t in enumerate(r.result.times)
+            {"target": r.label, "run": i + 1, "ms": t * 1000, "engine": r.engine}
+            for r in res if r.supported and not r.result.error for i, t in enumerate(r.result.times)
         ])
         if not runs_df.empty:
             order = list(df.dropna(subset=["median ms"])["target"])
             log = st.toggle("Log scale", value=True, help="Timings can differ by 1000×")
             x = alt.X("ms:Q", title="milliseconds", scale=alt.Scale(type="log") if log else alt.Scale())
-            med = runs_df.groupby(["target", "read via"], as_index=False)["ms"].median()
+            med = runs_df.groupby(["target", "engine"], as_index=False)["ms"].median()
             # A log axis has no zero, so bars start just below the fastest run instead.
             med["base"] = runs_df["ms"].min() / 2 if log else 0
             bars = alt.Chart(med).mark_bar(opacity=0.75).encode(
-                y=alt.Y("target:N", sort=order, title=None), x=x, x2="base:Q", color="read via:N",
-                tooltip=["target", "read via", alt.Tooltip("ms:Q", title="median ms", format=",.1f")])
+                y=alt.Y("target:N", sort=order, title=None), x=x, x2="base:Q", color="engine:N",
+                tooltip=["target", "engine", alt.Tooltip("ms:Q", title="median ms", format=",.1f")])
             dots = alt.Chart(runs_df).mark_circle(color="#9e9e9e", size=30, opacity=0.9).encode(
                 y=alt.Y("target:N", sort=order), x=x, tooltip=["target", "run", alt.Tooltip("ms:Q", format=",.1f")])
             st.altair_chart((bars + dots).properties(height=36 * len(order) + 40), width="stretch")
@@ -201,7 +219,7 @@ with query_tab:
         for r in mismatches:
             st.error(f"**{r.label}:** {r.result.error or r.match_msg}")
 
-        show = st.selectbox("Show result from", [r.label for r in res])
+        show = st.selectbox("Show result from", [r.label for r in res if r.supported])
         picked = next(r for r in res if r.label == show)
         if not picked.result.error:
             st.dataframe(pd.DataFrame(picked.result.rows, columns=picked.result.columns),
@@ -209,10 +227,13 @@ with query_tab:
 
         with st.expander("How fair is this comparison?"):
             st.markdown(
-                "- Everything runs on this machine, from local disk. DuckDB reads every lakehouse format, so "
-                "differences between formats come from the format and its reader, not from the engine.\n"
-                "- **ORC and Arrow IPC** have no DuckDB reader: they're scanned through pyarrow, which is "
-                "included in their times.\n"
+                "- Everything runs on this machine, from local disk. Both engines are embedded in this process "
+                "(DuckDB, and ClickHouse through chDB) and use all CPU cores. Compare formats within one engine "
+                "to see the format; compare engines on one format to see the engine.\n"
+                "- ClickHouse reads Parquet, ORC, Avro, Arrow IPC and Iceberg natively; it has no Lance or "
+                "Vortex reader, and the chDB build has no Delta reader.\n"
+                "- **ORC and Arrow IPC** have no DuckDB reader: DuckDB scans them through pyarrow, which is "
+                "included in their times (ClickHouse reads them natively).\n"
                 "- **Avro** is row-based: every query decodes whole rows, like Postgres without an index.\n"
                 "- The first run is shown separately: it includes cold caches and, for some readers, "
                 "loading metadata. Median, min and p95 come from the timed runs after it.\n"
@@ -352,10 +373,11 @@ with formats_tab:
         st.markdown("#### Does every copy match Postgres?")
         st.caption("Row count, plus per column: sum (exact for integers and decimals), min/max, "
                    "total text length and non-null count.")
-        verify_targets = [t for t in targets if table in targets[t]]
-        if st.button(f"Verify {len(verify_targets)} copies of {table}", disabled=con is None or not pg_stats):
+        verify_targets = all_keys(engines, table)
+        if st.button(f"Verify {len(verify_targets)} engine × copy pairs of {table}",
+                     disabled=not engines or not pg_stats):
             with st.spinner("Fingerprinting Postgres and every copy…"):
-                st.session_state.verify = (table, verify_all(settings, con, table, verify_targets))
+                st.session_state.verify = (table, verify_all(settings, engines, table, verify_targets))
         if st.session_state.get("verify", (None,))[0] == table:
             vdf = pd.DataFrame([{"copy": target_label(t), "match": "✓" if ok else "✗", "details": msg}
                                 for t, ok, msg in st.session_state.verify[1]])

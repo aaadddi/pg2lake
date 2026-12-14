@@ -1,5 +1,6 @@
 """The Iceberg side: catalog, registering Parquet files, and querying with DuckDB."""
 
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,7 +76,15 @@ def register_table(
     ident = (settings.namespace, table)
     start = time.perf_counter()
     try:
+        old = catalog.load_table(ident)
+        old_meta = Path(old.metadata_location.removeprefix("file://")).parent
         catalog.drop_table(ident)
+        # drop_table keeps the old metadata files. Left there, they sit next to the new table's
+        # with the same version numbers (00001-<uuid>.metadata.json), and readers that pick the
+        # "latest" file by number (ClickHouse) could read the dropped table. They're metadata
+        # only: the data files live in out/ and are not touched.
+        if old_meta.name == "metadata" and old_meta.is_dir():
+            shutil.rmtree(old_meta)
     except NoSuchTableError:
         pass
     tbl = catalog.create_table(ident, schema=first.remove_metadata())

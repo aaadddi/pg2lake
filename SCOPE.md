@@ -32,7 +32,7 @@ is itself a finding. Expected support (✓ native, ~ through a workaround, ✗ n
 | | Parquet | ORC | Avro | Vortex | Lance | Arrow IPC | Iceberg | Delta |
 |---|---|---|---|---|---|---|---|---|
 | **DuckDB** (embedded) | ✓ | ~ via PyArrow | ✓ | ✓ | ✓ | ~ community ext. | ✓ | ✓ |
-| **ClickHouse** (chDB, embedded) | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ |
+| **ClickHouse** (chDB, embedded) | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ no deltaLake function in chDB 4.5 |
 | **Spark** (PySpark, local, needs Java) | ✓ | ✓ | ✓ (spark-avro) | ✗ | ~ lance-spark | ✗ | ✓ (jar) | ✓ (jar) |
 | **Postgres** | baseline: the source table, with its indexes |
 
@@ -64,7 +64,8 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
 2. **Query runner:** formats × engines × N runs, median/min/p95, result matching. CLI first, then the Query tab.
 3. **Table formats:** Delta (delta-rs, register without copy) next to Iceberg; Lance as its own table format.
    Catalog tab with register buttons.
-4. **ClickHouse adapter** (chDB, embedded, no server).
+4. **ClickHouse adapter** (chDB, embedded, no server). ✓ Done: Parquet, ORC, Avro, Arrow IPC, Iceberg;
+   Lance/Vortex/Delta reported as not supported.
 5. **Spark adapter** (PySpark local mode; Java required, so optional and detected at runtime).
 6. **Compare tab** and benchmark export; TPC-H SF 1 numbers in the README.
 7. Back to the doctor: scoring fix, `--apply` compaction (Iceberg, Delta `optimize`) with before/after numbers.

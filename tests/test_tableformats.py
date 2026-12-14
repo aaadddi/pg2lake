@@ -157,7 +157,9 @@ def test_iceberg_metadata_counts_only_referenced_files(env):
     first = tableformats.register(s, "t", "iceberg")
     st = tableformats.status(s, "t", "iceberg")
     assert st.metadata_files == first.metadata_files and "orphan" not in st.detail
-    tableformats.register(s, "t", "iceberg")       # drop + recreate leaves the old metadata behind
+    tableformats.register(s, "t", "iceberg")       # drop + recreate: the dropped table's metadata is removed
     st = tableformats.status(s, "t", "iceberg")
-    assert st.metadata_files == first.metadata_files
-    assert f"{first.metadata_files} orphan metadata files" in st.detail
+    assert st.metadata_files == first.metadata_files and "orphan" not in st.detail
+    meta_dir = Path(st.location.removeprefix("file://")).parent
+    assert len(list(meta_dir.iterdir())) == first.metadata_files   # no leftovers with clashing version numbers
+    assert formats.measure("parquet", formats.location(s.out_dir, "parquet", "t"))["data_files"] == 1  # data intact

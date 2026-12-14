@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "chdb>=4.5.1",
     "deltalake>=1.7.0",
     "duckdb>=1.4",
     "fastavro>=1.14.0",

@@ -79,35 +79,51 @@ def cmd_sync(args) -> None:
     cmd_export(args)
     cmd_register(args)
     if not args.no_verify:
-        cmd_verify(argparse.Namespace(tables=args.tables, formats=",".join(["parquet", *_table_formats(args.as_)])))
+        cmd_verify(argparse.Namespace(tables=args.tables, formats=",".join(["parquet", *_table_formats(args.as_)]),
+                                      engines="duckdb"))
+
+
+def _parse_targets(text: str | None) -> set[str] | None:
+    """--formats / --targets: file formats and table formats (iceberg, delta); None = all."""
+    from .formats import parse_formats
+
+    if not text or text == "all":
+        return None
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    table_fmts = {"iceberg", "delta"} & set(names)
+    file_fmts = [n for n in names if n not in table_fmts]
+    return table_fmts | (set(parse_formats(",".join(file_fmts))) if file_fmts else set())
+
+
+def _engines(text: str | None):
+    from .engines import ENGINES, available, open_engines
+
+    names = available() if not text or text == "all" else [n.strip() for n in text.split(",") if n.strip()]
+    bad = [n for n in names if n not in ENGINES]
+    if bad:
+        raise ValueError(f"Unknown engine(s) {', '.join(bad)}; choose from {', '.join(ENGINES)}")
+    missing = [n for n in names if n not in available()]
+    if missing:
+        raise ValueError(f"Engine(s) not installed: {', '.join(missing)} (clickhouse needs the chdb package)")
+    return open_engines(get_settings(), names)
 
 
 def cmd_verify(args) -> None:
-    from . import lakehouse
-    from .compare import run_postgres, verify_sql, verify_table
-    from .formats import parse_formats
+    from .runner import all_keys, split_key, target_label, verify_all
 
     s = get_settings()
+    engines = _engines(args.engines)
+    wanted = _parse_targets(args.formats)
     failed = False
-    problems: dict = {}
-    con, targets = lakehouse.connect_all(s, problems)
-    for name, why in problems.items():
-        print(f"✗ {name}: {why}")
-        failed = True
-    wanted = None
-    if args.formats:
-        names = [n.strip() for n in args.formats.split(",") if n.strip()]
-        table_fmts = {"iceberg", "delta"} & set(names)
-        file_fmts = [n for n in names if n not in table_fmts]
-        wanted = table_fmts | (set(parse_formats(",".join(file_fmts))) if file_fmts else set())
-    tables = args.tables or sorted({t for ts in targets.values() for t in ts})
+    for eng in engines.values():
+        for name, why in eng.problems.items():
+            print(f"✗ {name} [{eng.label}]: {why}")
+            failed = True
+    tables = args.tables or sorted({t for e in engines.values() for ts in e.targets.values() for t in ts})
     for table in tables:
-        pg_result = run_postgres(s, verify_sql(s, table), runs=1)  # once per table, reused for every target
-        for target, names in targets.items():
-            if table not in names or (wanted is not None and target not in wanted):
-                continue
-            ok, msg = verify_table(s, table, con, target=target, pg_result=pg_result)
-            print(f"{'✓' if ok else '✗'} {table} [{target}]: {msg}")
+        keys = [k for k in all_keys(engines, table) if wanted is None or split_key(k)[1] in wanted]
+        for key, ok, msg in verify_all(s, engines, table, keys):
+            print(f"{'✓' if ok else '✗'} {table} [{target_label(key)}]: {msg}")
             failed |= not ok
     if failed:
         sys.exit(1)
@@ -223,26 +239,32 @@ def query_rows(results) -> list[dict]:
     for r in results:
         x = r.result
         ms = lambda v: round(v * 1000, 3) if v is not None else None
+        if not r.supported:
+            match = "not supported"
+        elif x.error:
+            match = "error"
+        else:
+            match = "reference" if r.target == "postgres" else ("yes" if r.match else "no")
         rows.append({
             "target": r.label,
+            "engine": r.engine,
             "read_via": read_via(r.target),
-            "match": "error" if x.error else "reference" if r.target == "postgres" else ("yes" if r.match else "no"),
+            "match": match,
             "median_ms": ms(x.median), "min_ms": ms(x.best), "p95_ms": ms(x.p95), "first_ms": ms(x.first),
             "rows": len(x.rows),
             "vs_postgres": round(pg_res.median / x.median, 2) if x.median and not pg_res.error else None,
             "runs_ms": [ms(t) for t in x.times],
-            "error": x.error or ("" if r.match in (True, None) else r.match_msg),
+            "error": x.error or ("" if r.match is True or r.target == "postgres" else r.match_msg),
         })
-    return sorted(rows, key=lambda d: (d["median_ms"] is None, d["median_ms"] or 0))
+    return sorted(rows, key=lambda d: (d["match"] == "not supported", d["median_ms"] is None, d["median_ms"] or 0))
 
 
 def cmd_query(args) -> None:
     import csv
     import json
 
-    from . import lakehouse
     from .presets import PRESETS
-    from .runner import run_all, target_label
+    from .runner import all_keys, run_all, split_key, unsupported_keys
 
     if args.list_presets:
         for name, p in PRESETS.items():
@@ -254,21 +276,21 @@ def cmd_query(args) -> None:
 
     sql = check_sql(_query_sql(args))  # rejects anything but one SELECT / WITH up front
     s = get_settings()
-    con, available = lakehouse.connect_all(s)
-    if args.targets == "all":
-        targets = list(available)
-    else:
-        targets = [t.strip() for t in args.targets.split(",") if t.strip()]
-        unknown = [t for t in targets if t not in available]
-        if unknown:
-            raise ValueError(f"Unknown or empty target(s) {', '.join(unknown)}; available: {', '.join(available)}")
+    engines = _engines(args.engines)
+    wanted = _parse_targets(args.targets)
+    keys = [k for k in all_keys(engines) if wanted is None or split_key(k)[1] in wanted]
+    present = {split_key(k)[1] for k in all_keys(engines)}
+    if wanted is not None and wanted - present:
+        raise ValueError(f"No converted copies for target(s) {', '.join(sorted(wanted - present))}; "
+                         f"available: {', '.join(sorted(present))}")
+    unsupported = unsupported_keys(engines, sorted(present if wanted is None else wanted))
 
     def progress(i, n, what):
         if what != "done":
             print(f"[{i + 1}/{n}] {what}…", file=sys.stderr, flush=True)
 
-    results = run_all(s, con, sql, targets, runs=args.runs, warmup=not args.no_warmup,
-                      on_progress=None if args.quiet else progress)
+    results = run_all(s, engines, sql, keys, runs=args.runs, warmup=not args.no_warmup,
+                      on_progress=None if args.quiet else progress, unsupported=unsupported)
     rows = query_rows(results)
 
     if args.format == "json":
@@ -279,8 +301,12 @@ def cmd_query(args) -> None:
         w.writerows(rows)
     else:
         def f(v, suffix=""):
-            return "—" if v is None else (f"{v:,.1f}{suffix}" if isinstance(v, float) else str(v))
-        cols = [("target", "target"), ("read via", "read_via"), ("match", "match"), ("median ms", "median_ms"),
+            if v is None:
+                return "—"
+            if not isinstance(v, float):
+                return str(v)
+            return f"{v:,.3f}{suffix}" if suffix and v < 0.1 else f"{v:,.1f}{suffix}"
+        cols = [("target", "target"), ("engine", "engine"), ("match", "match"), ("median ms", "median_ms"),
                 ("min ms", "min_ms"), ("p95 ms", "p95_ms"), ("first ms", "first_ms"), ("rows", "rows"),
                 ("vs Postgres", "vs_postgres")]
         cells = [[f(r[k], "×" if k == "vs_postgres" else "") for _, k in cols] for r in rows]
@@ -299,7 +325,8 @@ def cmd_query(args) -> None:
               f"vs Postgres = Postgres median ÷ target median.")
         for r in rows:
             if r["error"]:
-                print(f"✗ {r['target']}: {r['error']}")
+                mark = "·" if r["match"] == "not supported" else "✗"
+                print(f"{mark} {r['target']}: {r['error']}")
         if args.show_rows:
             res = results[0].result
             if not res.error:
@@ -347,6 +374,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("verify", help="check every converted copy matches Postgres (counts, sums, min/max)")
     p.add_argument("tables", nargs="*", help="default: all converted tables")
     p.add_argument("--formats", help="only these targets, e.g. orc,iceberg,delta (default: all)")
+    p.add_argument("--engines", default="all", help="duckdb, clickhouse, or all (default: all installed)")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("catalog", help="converted datasets with files, bytes, metadata and write time")
@@ -369,7 +397,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("sql", nargs="?", help="SQL text, or - to read stdin")
     p.add_argument("--preset", metavar="NAME", help="an example query by name (or part of it); see --list-presets")
     p.add_argument("--file", metavar="PATH", help="read the SQL from a file (- for stdin)")
-    p.add_argument("--targets", default="all", help="comma-separated: iceberg,parquet,orc,avro,vortex,lance,arrow (default all)")
+    p.add_argument("--targets", default="all",
+                   help="comma-separated: iceberg,delta,parquet,orc,avro,vortex,lance,arrow (default all)")
+    p.add_argument("--engines", default="all", help="duckdb, clickhouse, or all (default: all installed)")
     p.add_argument("--runs", type=int, default=3, help="timed runs per target (default 3)")
     p.add_argument("--no-warmup", action="store_true", help="don't do a separate first run")
     p.add_argument("--format", default="table", choices=["table", "markdown", "json", "csv"])
