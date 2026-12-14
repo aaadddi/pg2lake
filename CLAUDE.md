@@ -38,12 +38,11 @@ Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transf
 `uv run pg2lake sync orders customer`, `uv run pg2lake ui`.
 
 ## Next (in order)
-1. **Doctor** (report done): `--apply` to compact and expire snapshots; Doctor tab in the UI.
-2. Naive vs smart export benchmark (`--target-file-size 1MB` with no sort as the "naive" baseline), before/after query times.
-3. Incremental sync via `updated_at` watermark (new snapshot per batch).
-4. Type-mapping report (`numeric` without precision, `jsonb`, arrays, `timestamptz`, enums).
-5. MinIO (home server) for realistic object-storage latency; TPC-H SF 10 benchmarks.
-6. Docker compose, 2-minute demo video, blog post "Postgres vs lakehouse, with numbers".
+Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables into six file formats (Parquet, ORC, Avro, Vortex,
+Lance, Arrow IPC), register them (one pg2lake catalog + Iceberg/Delta/Lance table formats), run the same query on every
+format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
+record files/metadata/time metrics. Work through SCOPE.md's phases in order. The doctor (scoring fix where partition-tiny
+files count too little, `--apply`) is parked until phase 7.
 
 ## Working style
 - Validate claims with numbers; keep the honest counterexamples (Postgres wins point lookups).
