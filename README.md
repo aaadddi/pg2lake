@@ -40,6 +40,7 @@ uv run pg2lake ui
 | `pg2lake register TABLE... [--as iceberg,delta\|all]` | The Parquet copy → Iceberg and/or Delta table, reusing its partitioning. Metadata only: the Parquet files are not copied or rewritten, and both table formats share them. |
 | `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB]` | Postgres → each file format in `out/<format>/<table>/`, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
 | `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--engines duckdb,clickhouse,spark] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and on every engine × converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Pairs an engine can't read are listed as "not supported" with the reason. Exits 1 on any mismatch or error. `--list-presets` shows the example queries. |
+| `pg2lake bench [--queries all\|q6,q1,...] [--engines ...] [--targets ...] [--runs 5] [--label TEXT] [--out DIR]` | Every preset query on Postgres and every engine × target, plus storage per format. Saved in the catalog (`--history`, `--export ID`) and written as `report.md`, `queries.csv`, `storage.csv`, `benchmark.json` to `benchmarks/<timestamp>/`. Exits 1 on any mismatch. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [--as ...] [layout options]` | Convert to Parquet + `register` + `verify`. |
 | `pg2lake verify [TABLE...] [--formats ...] [--engines ...]` | Checks every copy (each file format, Iceberg and Delta), as read by every engine, matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
@@ -92,32 +93,52 @@ TPC-H SF 1, sorted by `l_shipdate`, 256 MB target, all copies verified against P
 | vs Postgres | 6.7× smaller | 6.2× | 5.8× | 4.1× | 4.1× | 3.5× |
 | write time | 1.9 s | 5.0 s | 7.3 s | 90.2 s | 4.4 s | 4.7 s |
 
-### Query times (TPC-H Q6, SF 1, 5 runs after a first run)
+### Query benchmark (TPC-H SF 1, 5 runs after a first run)
 
-`uv run pg2lake query --preset q6 --runs 5 --format markdown`. Every engine × target returned the same result as
-Postgres. DuckDB and ClickHouse (chDB) are embedded in the same process; Spark 4.1 runs in Docker and is reached over
-Spark Connect. All three read the same files.
+`uv run pg2lake bench --label "TPC-H SF1"`: 6 queries × 18 engine × format pairs, **all 108 results identical
+to Postgres**. Full report with every table and the raw runs:
+[benchmarks/2026-12-15-tpch-sf1/report.md](benchmarks/2026-12-15-tpch-sf1/report.md)
+(10-core arm64 laptop, Postgres 17, DuckDB 2.0.1, chDB 4.5.1, Spark 4.1.4).
 
-| target | DuckDB ms | ClickHouse ms | Spark ms |
+Median ms, best format for each engine:
+
+| query | Postgres | DuckDB | ClickHouse | Spark |
+|---|---:|---:|---:|---:|
+| Revenue by ship mode | 344.0 | **4.6** (Vortex) | 22.0 (Parquet) | 290.4 (Parquet) |
+| TPC-H Q1 | 848.9 | **22.5** (Vortex) | 48.9 (Parquet) | 770.8 (Parquet) |
+| TPC-H Q6 | 164.0 | **2.0** (Vortex) | 7.9 (Parquet) | 82.5 (Iceberg) |
+| Monthly revenue trend | 598.5 | **13.9** (Vortex) | 16.5 (Parquet) | 325.6 (Parquet) |
+| Top 10 customers (join) | 1,215.3 | **14.5** (Vortex) | 35.9 (Arrow IPC) | 347.9 (Parquet) |
+| Point lookup (indexed) | **0.21** | 5.2 (Vortex) | 8.2 (Iceberg) | 85.6 (Parquet) |
+
+TPC-H Q6 on every pair:
+
+| format | DuckDB | ClickHouse | Spark |
 |---|---:|---:|---:|
-| Vortex | **1.6** | not supported | not supported |
-| Parquet | **3.7** | 6.8 | 106.5 |
-| Delta Lake (Parquet) | **4.6** | not supported | 152.4 |
-| Iceberg (Parquet) | **5.3** | 8.7 | 121.8 |
-| Arrow IPC / Feather | **24.4** (via pyarrow) | 45.5 | not supported |
-| Lance | **28.0** | not supported | not supported (needs lance-spark) |
-| ORC | 183.9 (via pyarrow) | **24.2** | 144.1 |
-| Avro | 1,052.9 | 4,000.9 | **651.9** |
-| *Postgres* | *143.4* | | |
+| Vortex | **2.0** | not supported | not supported |
+| Parquet | 3.9 | 7.9 | 86.3 |
+| Delta Lake (Parquet) | 4.7 | not supported | 162.7 |
+| Iceberg (Parquet) | 5.2 | 9.6 | 82.5 |
+| Arrow IPC / Feather | 25.2 (via pyarrow) | 46.6 | not supported |
+| Lance | 30.8 | not supported | not supported |
+| ORC | 170.0 (via pyarrow) | **26.6** | 127.3 |
+| Avro | 1,083.4 | 4,099.4 | **685.8** |
+| *Postgres* | *164.0* | | |
 
-- DuckDB is fastest on the formats it reads natively. ClickHouse wins on ORC, where DuckDB goes through pyarrow (8×
-  faster on the same files), and Spark wins on Avro. The format alone doesn't decide speed: each engine's reader does.
-- Spark pays ~100 ms per query (planning, job start-up, a network round trip to the container) even on tiny queries.
-  It's built for big data on many machines, not millisecond queries on a laptop.
+- On the five analytics queries, the fastest copy (DuckDB on Vortex) is 38–84× faster than Postgres, and the Parquet
+  copy takes 4–7× less disk than the Postgres table with its indexes.
+- The format alone doesn't decide speed: each engine's reader does. ClickHouse wins on ORC, where DuckDB goes
+  through pyarrow (6× faster on the same files). Spark wins on Avro. ClickHouse beats DuckDB on the monthly trend's
+  Parquet scan and on point lookups over Parquet/Iceberg.
+- Iceberg and Delta cost DuckDB little over plain Parquet (5.2 / 4.7 vs 3.9 ms on Q6): reading their metadata
+  is cheap at this size.
+- Spark pays about 100 ms per query (planning, job start-up, a network round trip to the container) even on tiny
+  queries. It's built for big data on many machines, not millisecond queries on a laptop.
 - Pairs an engine can't read are shown as not supported, with the reason, rather than left out.
-- Postgres still wins the point lookup with its index: 0.4 ms vs 8.5 ms (ClickHouse) and ~150 ms (Spark).
-- Spark's `AVG` of a `DECIMAL(15,2)` returns 6 decimal places where Postgres returns 16, so computed decimals with
-  4+ decimal places are compared at the shorter precision. Stored decimals and integers are always compared exactly.
+- Postgres wins the point lookup with its index by 25× or more. That's the honest counterexample.
+- Spark's `AVG` of a `DECIMAL(15,2)` returns 6 decimal places where Postgres returns 16, so computed decimals
+  with 4+ decimal places are compared at the shorter precision. Stored decimals and integers are always compared
+  exactly ([docs/verification.md](docs/verification.md)).
 
 ### Spark (Docker)
 
@@ -158,6 +179,10 @@ lineitem: 90/100   6,001,215 rows, 84 files, 135.7 MB, partitioning month(l_ship
   read are listed as not supported. Each target runs once as a separate first run, then N timed runs (sidebar) give median, min and p95.
   Every result is compared with Postgres. A table and a chart (median bar, one dot per run, log scale) show the
   timings, and you can view any target's result rows.
+- **Compare:** storage across formats and tables (size, data files, metadata, write/register time, size vs
+  Postgres), and the query benchmark: run every preset on every engine × format from the UI, or open a saved run.
+  A heatmap shows each pair's median against Postgres. Also shown: the fastest pair per query and a format × engine table
+  per query. Downloads: `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
 - **Formats:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts. A button checks
   every copy against Postgres.
@@ -215,6 +240,7 @@ src/pg2lake/
   formats.py    writers per file format, how DuckDB reads each one, data vs metadata sizes
   catalog.py    the pg2lake catalog (SQLite): every conversion and what it cost
   runner.py     one query on Postgres + every engine × target: warm-up, N runs, median/min/p95, match
+  benchmark.py  every preset × engine × target + storage, saved in the catalog, exported as md/csv/json
   tableformats.py register the Parquet copy as Iceberg / Delta, and check registered tables are intact
   doctor.py     table health checks and score (Iceberg metadata only)
   pg.py         Postgres helpers (psycopg)
@@ -232,6 +258,9 @@ sql/            setup scripts (sample data, Postgres indexes)
 - [x] Register into Iceberg without copying data
 - [x] Verify the copy against Postgres
 - [x] Comparison interface
+- [x] Six file formats (Parquet, ORC, Avro, Vortex, Lance, Arrow IPC), Iceberg and Delta on the same files
+- [x] Three engines: DuckDB, ClickHouse (chDB), Spark (Docker), each result checked against Postgres
+- [x] Benchmarks: `pg2lake bench` and the Compare tab, exported as markdown / CSV / JSON
 - [x] **Doctor:** table health score (small files, snapshots, delete files, partition skew, sort quality) with recommended fixes
 - [ ] Doctor `--apply` (compact, expire snapshots) and a Doctor tab in the UI
 - [ ] Naive vs smart export benchmark

@@ -138,3 +138,36 @@ def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys:
                    "(sums, min/max, lengths, null counts) match.")
         out.append((key, ok, msg))
     return out
+
+
+def summary_rows(results: list[TargetRun]) -> list[dict]:
+    """One summary row per target, fastest first (Postgres included), times in ms."""
+    pg_res = results[0].result
+
+    def ms(v):
+        return round(v * 1000, 3) if v is not None else None
+
+    rows = []
+    for r in results:
+        x = r.result
+        if not r.supported:
+            match = "not supported"
+        elif x.error:
+            match = "error"
+        else:
+            match = "reference" if r.target == "postgres" else ("yes" if r.match else "no")
+        _, target = split_key(r.target)
+        rows.append({
+            "key": r.target,
+            "target": r.label,
+            "format": "postgres" if r.target == "postgres" else target,
+            "engine": r.engine,
+            "read_via": read_via(r.target),
+            "match": match,
+            "median_ms": ms(x.median), "min_ms": ms(x.best), "p95_ms": ms(x.p95), "first_ms": ms(x.first),
+            "rows": len(x.rows),
+            "vs_postgres": round(pg_res.median / x.median, 2) if x.median and not pg_res.error else None,
+            "runs_ms": [ms(t) for t in x.times],
+            "error": x.error or ("" if r.match is True or r.target == "postgres" else r.match_msg),
+        })
+    return sorted(rows, key=lambda d: (d["match"] == "not supported", d["median_ms"] is None, d["median_ms"] or 0))

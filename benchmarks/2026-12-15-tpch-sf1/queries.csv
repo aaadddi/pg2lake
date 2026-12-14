@@ -1,0 +1,151 @@
+query,key,engine,format,target,read_via,match,median_ms,min_ms,p95_ms,first_ms,rows,vs_postgres,runs_ms,error
+Revenue by ship mode,vortex,DuckDB,vortex,Vortex,DuckDB,yes,4.649,4.57,5.146,13.239,7,74.01,5.205 4.912 4.57 4.62 4.649,
+Revenue by ship mode,parquet,DuckDB,parquet,Parquet,DuckDB,yes,12.941,12.375,13.287,14.762,7,26.59,13.145 12.375 12.638 13.322 12.941,
+Revenue by ship mode,delta,DuckDB,delta,Delta Lake (Parquet),DuckDB delta_scan,yes,13.397,13.225,13.611,18.345,7,25.68,13.612 13.297 13.225 13.397 13.607,
+Revenue by ship mode,iceberg,DuckDB,iceberg,Iceberg (Parquet),DuckDB iceberg_scan,yes,14.504,13.274,16.07,55.83,7,23.72,16.229 15.435 14.504 13.844 13.274,
+Revenue by ship mode,clickhouse:parquet,ClickHouse,parquet,Parquet · ClickHouse,ClickHouse file(),yes,21.956,20.982,23.946,23.406,7,15.67,24.102 21.862 21.956 20.982 23.32,
+Revenue by ship mode,clickhouse:iceberg,ClickHouse,iceberg,Iceberg (Parquet) · ClickHouse,ClickHouse icebergLocal,yes,25.027,24.948,25.82,90.278,7,13.75,25.932 24.948 25.372 25.027 25.008,
+Revenue by ship mode,arrow,DuckDB,arrow,Arrow IPC / Feather,DuckDB via pyarrow,yes,29.941,29.573,32.206,43.369,7,11.49,32.758 29.941 29.995 29.873 29.573,
+Revenue by ship mode,lance,DuckDB,lance,Lance,DuckDB,yes,38.328,38.167,39.143,176.159,7,8.98,38.487 38.328 39.307 38.167 38.28,
+Revenue by ship mode,clickhouse:arrow,ClickHouse,arrow,Arrow IPC / Feather · ClickHouse,ClickHouse file(),yes,79.668,79.062,80.048,90.113,7,4.32,79.668 79.062 79.747 79.66 80.124,
+Revenue by ship mode,clickhouse:orc,ClickHouse,orc,ORC · ClickHouse,ClickHouse file(),yes,109.398,108.471,114.458,118.854,7,3.14,110.45 109.398 109.009 115.46 108.471,
+Revenue by ship mode,orc,DuckDB,orc,ORC,DuckDB via pyarrow,yes,191.832,190.145,194.096,218.474,7,1.79,190.145 191.832 192.77 190.446 194.427,
+Revenue by ship mode,spark:parquet,Spark,parquet,Parquet · Spark,Spark parquet,yes,290.397,286.168,340.419,366.356,7,1.18,350.154 301.482 290.397 286.168 289.118,
+Revenue by ship mode,postgres,Postgres,postgres,Postgres,Postgres,reference,344.045,330.834,356.354,456.401,7,1.0,359.104 344.045 337.146 330.834 345.353,
+Revenue by ship mode,spark:delta,Spark,delta,Delta Lake (Parquet) · Spark,Spark delta,yes,378.67,368.146,533.94,749.242,7,0.91,566.022 405.613 375.266 378.67 368.146,
+Revenue by ship mode,spark:iceberg,Spark,iceberg,Iceberg (Parquet) · Spark,Spark iceberg,yes,381.222,346.889,427.004,912.478,7,0.9,346.889 361.578 381.831 381.222 438.297,
+Revenue by ship mode,spark:orc,Spark,orc,ORC · Spark,Spark orc,yes,823.191,745.956,853.159,875.976,7,0.42,844.475 855.329 771.986 745.956 823.191,
+Revenue by ship mode,spark:avro,Spark,avro,Avro · Spark,Spark avro,yes,936.899,891.565,1165.635,1064.145,7,0.37,969.954 891.565 1214.56 928.377 936.899,
+Revenue by ship mode,avro,DuckDB,avro,Avro,DuckDB,yes,1002.579,938.348,1067.039,1143.812,7,0.34,1002.58 1082.57 938.348 1004.9 995.507,
+Revenue by ship mode,clickhouse:avro,ClickHouse,avro,Avro · ClickHouse,ClickHouse file(),yes,3584.447,3575.602,3617.978,3630.334,7,0.1,3584.45 3575.6 3595.03 3581.83 3623.71,
+Revenue by ship mode,clickhouse:delta,ClickHouse,delta,Delta Lake (Parquet) · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: this chDB build has no deltaLake table function
+Revenue by ship mode,clickhouse:lance,ClickHouse,lance,Lance · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Lance input format
+Revenue by ship mode,clickhouse:vortex,ClickHouse,vortex,Vortex · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Vortex input format
+Revenue by ship mode,spark:arrow,Spark,arrow,Arrow IPC / Feather · Spark,Spark arrow,not supported,,,,,0,,,not supported: Spark has no Arrow IPC file reader
+Revenue by ship mode,spark:lance,Spark,lance,Lance · Spark,Spark lance,not supported,,,,,0,,,not supported: needs the lance-spark connector (not installed)
+Revenue by ship mode,spark:vortex,Spark,vortex,Vortex · Spark,Spark vortex,not supported,,,,,0,,,not supported: Spark has no Vortex reader
+TPC-H Q1: pricing summary report,vortex,DuckDB,vortex,Vortex,DuckDB,yes,22.525,16.098,31.798,43.52,4,37.69,33.809 23.753 22.525 16.98 16.098,
+TPC-H Q1: pricing summary report,parquet,DuckDB,parquet,Parquet,DuckDB,yes,23.052,22.947,23.54,30.746,4,36.83,23.004 23.052 22.947 23.563 23.449,
+TPC-H Q1: pricing summary report,delta,DuckDB,delta,Delta Lake (Parquet),DuckDB delta_scan,yes,24.033,23.789,24.299,25.095,4,35.32,24.04 23.841 23.789 24.364 24.033,
+TPC-H Q1: pricing summary report,iceberg,DuckDB,iceberg,Iceberg (Parquet),DuckDB iceberg_scan,yes,26.062,23.142,26.516,42.086,4,32.57,26.062 25.251 26.585 26.236 23.142,
+TPC-H Q1: pricing summary report,clickhouse:parquet,ClickHouse,parquet,Parquet · ClickHouse,ClickHouse file(),yes,48.85,46.486,50.066,56.936,4,17.38,46.486 48.56 50.095 48.85 49.953,
+TPC-H Q1: pricing summary report,clickhouse:iceberg,ClickHouse,iceberg,Iceberg (Parquet) · ClickHouse,ClickHouse icebergLocal,yes,53.654,51.982,57.427,107.285,4,15.82,58.309 53.9 53.654 53.212 51.982,
+TPC-H Q1: pricing summary report,arrow,DuckDB,arrow,Arrow IPC / Feather,DuckDB via pyarrow,yes,59.378,58.385,60.911,74.323,4,14.3,61.115 59.012 60.097 58.385 59.378,
+TPC-H Q1: pricing summary report,clickhouse:arrow,ClickHouse,arrow,Arrow IPC / Feather · ClickHouse,ClickHouse file(),yes,124.267,122.679,124.524,225.867,4,6.83,124.545 123.058 122.679 124.267 124.442,
+TPC-H Q1: pricing summary report,clickhouse:orc,ClickHouse,orc,ORC · ClickHouse,ClickHouse file(),yes,178.914,176.391,188.627,204.178,4,4.74,190.395 181.552 177.695 178.914 176.391,
+TPC-H Q1: pricing summary report,orc,DuckDB,orc,ORC,DuckDB via pyarrow,yes,278.099,275.303,290.967,329.575,4,3.05,293.874 275.303 278.099 277.594 279.342,
+TPC-H Q1: pricing summary report,lance,DuckDB,lance,Lance,DuckDB,yes,666.158,652.491,674.855,691.138,4,1.27,676.65 652.491 667.672 666.158 663.564,
+TPC-H Q1: pricing summary report,spark:parquet,Spark,parquet,Parquet · Spark,Spark parquet,yes,770.781,769.019,857.192,937.392,4,1.1,864.582 769.019 770.781 770.05 827.634,
+TPC-H Q1: pricing summary report,spark:delta,Spark,delta,Delta Lake (Parquet) · Spark,Spark delta,yes,816.312,805.096,927.585,1017.238,4,1.04,948.521 816.312 805.096 805.427 843.84,
+TPC-H Q1: pricing summary report,postgres,Postgres,postgres,Postgres,Postgres,reference,848.924,838.679,907.975,1079.605,4,1.0,921.064 855.616 843.733 838.679 848.924,
+TPC-H Q1: pricing summary report,spark:iceberg,Spark,iceberg,Iceberg (Parquet) · Spark,Spark iceberg,yes,864.21,845.773,899.388,1270.213,4,0.98,896.775 900.041 855.677 864.21 845.773,
+TPC-H Q1: pricing summary report,avro,DuckDB,avro,Avro,DuckDB,yes,1249.019,1219.682,1623.597,1352.115,4,0.68,1250.84 1231.43 1219.68 1249.02 1716.79,
+TPC-H Q1: pricing summary report,spark:avro,Spark,avro,Avro · Spark,Spark avro,yes,1447.94,1406.994,1726.702,1787.056,4,0.59,1447.94 1410.5 1406.99 1461.99 1792.88,
+TPC-H Q1: pricing summary report,spark:orc,Spark,orc,ORC · Spark,Spark orc,yes,2112.505,2094.798,2132.69,2217.239,4,0.4,2133.39 2112.51 2094.8 2129.88 2101.64,
+TPC-H Q1: pricing summary report,clickhouse:avro,ClickHouse,avro,Avro · ClickHouse,ClickHouse file(),yes,4730.564,4691.915,4747.428,4800.349,4,0.18,4748.89 4720.02 4691.91 4741.6 4730.56,
+TPC-H Q1: pricing summary report,clickhouse:delta,ClickHouse,delta,Delta Lake (Parquet) · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: this chDB build has no deltaLake table function
+TPC-H Q1: pricing summary report,clickhouse:lance,ClickHouse,lance,Lance · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Lance input format
+TPC-H Q1: pricing summary report,clickhouse:vortex,ClickHouse,vortex,Vortex · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Vortex input format
+TPC-H Q1: pricing summary report,spark:arrow,Spark,arrow,Arrow IPC / Feather · Spark,Spark arrow,not supported,,,,,0,,,not supported: Spark has no Arrow IPC file reader
+TPC-H Q1: pricing summary report,spark:lance,Spark,lance,Lance · Spark,Spark lance,not supported,,,,,0,,,not supported: needs the lance-spark connector (not installed)
+TPC-H Q1: pricing summary report,spark:vortex,Spark,vortex,Vortex · Spark,Spark vortex,not supported,,,,,0,,,not supported: Spark has no Vortex reader
+TPC-H Q6: one year of discounted sales,vortex,DuckDB,vortex,Vortex,DuckDB,yes,1.995,1.74,3.076,4.229,1,82.25,3.33 2.062 1.995 1.796 1.74,
+TPC-H Q6: one year of discounted sales,parquet,DuckDB,parquet,Parquet,DuckDB,yes,3.944,3.704,4.049,4.514,1,41.59,4.074 3.948 3.944 3.811 3.704,
+TPC-H Q6: one year of discounted sales,delta,DuckDB,delta,Delta Lake (Parquet),DuckDB delta_scan,yes,4.652,4.426,5.097,6.498,1,35.26,5.185 4.747 4.652 4.426 4.484,
+TPC-H Q6: one year of discounted sales,iceberg,DuckDB,iceberg,Iceberg (Parquet),DuckDB iceberg_scan,yes,5.163,4.102,6.465,18.191,1,31.77,6.699 5.528 5.163 4.25 4.102,
+TPC-H Q6: one year of discounted sales,clickhouse:parquet,ClickHouse,parquet,Parquet · ClickHouse,ClickHouse file(),yes,7.864,7.635,8.524,8.772,1,20.86,7.864 7.635 8.619 7.723 8.146,
+TPC-H Q6: one year of discounted sales,clickhouse:iceberg,ClickHouse,iceberg,Iceberg (Parquet) · ClickHouse,ClickHouse icebergLocal,yes,9.621,9.537,10.11,25.586,1,17.05,10.23 9.547 9.629 9.537 9.621,
+TPC-H Q6: one year of discounted sales,arrow,DuckDB,arrow,Arrow IPC / Feather,DuckDB via pyarrow,yes,25.22,24.991,25.584,46.263,1,6.5,25.095 25.22 24.991 25.372 25.637,
+TPC-H Q6: one year of discounted sales,clickhouse:orc,ClickHouse,orc,ORC · ClickHouse,ClickHouse file(),yes,26.572,24.629,26.956,27.629,1,6.17,26.572 27.04 26.621 25.252 24.629,
+TPC-H Q6: one year of discounted sales,lance,DuckDB,lance,Lance,DuckDB,yes,30.848,30.442,31.845,84.674,1,5.32,31.254 30.848 31.993 30.442 30.601,
+TPC-H Q6: one year of discounted sales,clickhouse:arrow,ClickHouse,arrow,Arrow IPC / Feather · ClickHouse,ClickHouse file(),yes,46.623,46.533,47.066,112.147,1,3.52,47.137 46.533 46.623 46.785 46.56,
+TPC-H Q6: one year of discounted sales,spark:iceberg,Spark,iceberg,Iceberg (Parquet) · Spark,Spark iceberg,yes,82.543,67.481,96.591,199.859,1,1.99,89.465 77.31 67.481 98.373 82.543,
+TPC-H Q6: one year of discounted sales,spark:parquet,Spark,parquet,Parquet · Spark,Spark parquet,yes,86.333,84.523,148.52,209.32,1,1.9,158.489 108.645 84.523 85.42 86.333,
+TPC-H Q6: one year of discounted sales,spark:orc,Spark,orc,ORC · Spark,Spark orc,yes,127.258,112.764,132.114,145.858,1,1.29,132.061 132.128 127.258 112.764 121.636,
+TPC-H Q6: one year of discounted sales,spark:delta,Spark,delta,Delta Lake (Parquet) · Spark,Spark delta,yes,162.652,143.104,178.008,298.789,1,1.01,178.672 162.652 143.104 175.354 161.133,
+TPC-H Q6: one year of discounted sales,postgres,Postgres,postgres,Postgres,Postgres,reference,164.043,161.425,178.886,279.311,1,1.0,180.904 161.425 170.815 162.549 164.043,
+TPC-H Q6: one year of discounted sales,orc,DuckDB,orc,ORC,DuckDB via pyarrow,yes,169.966,168.032,178.085,185.205,1,0.97,172.875 169.966 179.388 168.955 168.032,
+TPC-H Q6: one year of discounted sales,spark:avro,Spark,avro,Avro · Spark,Spark avro,yes,685.767,675.607,698.937,679.263,1,0.24,675.607 683.316 685.767 695.553 699.783,
+TPC-H Q6: one year of discounted sales,avro,DuckDB,avro,Avro,DuckDB,yes,1083.416,1079.652,1139.554,1227.786,1,0.15,1079.65 1102.14 1083.42 1148.91 1081.82,
+TPC-H Q6: one year of discounted sales,clickhouse:avro,ClickHouse,avro,Avro · ClickHouse,ClickHouse file(),yes,4099.42,4083.129,4135.131,4151.252,1,0.04,4099.42 4083.13 4129.2 4098.29 4136.61,
+TPC-H Q6: one year of discounted sales,clickhouse:delta,ClickHouse,delta,Delta Lake (Parquet) · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: this chDB build has no deltaLake table function
+TPC-H Q6: one year of discounted sales,clickhouse:lance,ClickHouse,lance,Lance · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Lance input format
+TPC-H Q6: one year of discounted sales,clickhouse:vortex,ClickHouse,vortex,Vortex · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Vortex input format
+TPC-H Q6: one year of discounted sales,spark:arrow,Spark,arrow,Arrow IPC / Feather · Spark,Spark arrow,not supported,,,,,0,,,not supported: Spark has no Arrow IPC file reader
+TPC-H Q6: one year of discounted sales,spark:lance,Spark,lance,Lance · Spark,Spark lance,not supported,,,,,0,,,not supported: needs the lance-spark connector (not installed)
+TPC-H Q6: one year of discounted sales,spark:vortex,Spark,vortex,Vortex · Spark,Spark vortex,not supported,,,,,0,,,not supported: Spark has no Vortex reader
+Monthly revenue trend,vortex,DuckDB,vortex,Vortex,DuckDB,yes,13.857,13.617,13.977,18.305,84,43.19,13.995 13.857 13.617 13.744 13.907,
+Monthly revenue trend,clickhouse:parquet,ClickHouse,parquet,Parquet · ClickHouse,ClickHouse file(),yes,16.486,15.298,16.735,15.751,84,36.3,16.761 16.633 15.351 16.486 15.298,
+Monthly revenue trend,clickhouse:iceberg,ClickHouse,iceberg,Iceberg (Parquet) · ClickHouse,ClickHouse icebergLocal,yes,18.933,18.666,18.953,25.863,84,31.61,18.933 18.957 18.753 18.666 18.936,
+Monthly revenue trend,parquet,DuckDB,parquet,Parquet,DuckDB,yes,23.454,22.982,23.542,23.653,84,25.52,23.454 23.554 23.494 22.982 23.215,
+Monthly revenue trend,delta,DuckDB,delta,Delta Lake (Parquet),DuckDB delta_scan,yes,25.6,23.684,26.415,27.566,84,23.38,26.069 25.6 26.502 25.166 23.684,
+Monthly revenue trend,iceberg,DuckDB,iceberg,Iceberg (Parquet),DuckDB iceberg_scan,yes,25.912,25.168,26.159,33.378,84,23.1,25.787 25.955 25.168 26.21 25.912,
+Monthly revenue trend,arrow,DuckDB,arrow,Arrow IPC / Feather,DuckDB via pyarrow,yes,27.805,26.877,28.431,30.384,84,21.52,28.03 26.877 27.805 28.531 27.519,
+Monthly revenue trend,clickhouse:arrow,ClickHouse,arrow,Arrow IPC / Feather · ClickHouse,ClickHouse file(),yes,45.185,43.909,45.456,55.072,84,13.25,45.521 45.196 45.185 44.254 43.909,
+Monthly revenue trend,clickhouse:orc,ClickHouse,orc,ORC · ClickHouse,ClickHouse file(),yes,101.121,94.457,104.434,105.476,84,5.92,104.956 102.349 101.121 94.957 94.457,
+Monthly revenue trend,lance,DuckDB,lance,Lance,DuckDB,yes,107.268,104.96,108.205,118.977,84,5.58,108.424 104.96 107.268 107.142 107.333,
+Monthly revenue trend,orc,DuckDB,orc,ORC,DuckDB via pyarrow,yes,127.922,120.361,129.193,142.583,84,4.68,129.435 127.922 128.225 126.788 120.361,
+Monthly revenue trend,spark:parquet,Spark,parquet,Parquet · Spark,Spark parquet,yes,325.615,314.787,418.268,443.442,84,1.84,439.3 334.14 314.787 325.615 316.619,
+Monthly revenue trend,spark:iceberg,Spark,iceberg,Iceberg (Parquet) · Spark,Spark iceberg,yes,370.518,351.906,416.761,783.122,84,1.62,426.921 370.518 376.121 359.535 351.906,
+Monthly revenue trend,spark:delta,Spark,delta,Delta Lake (Parquet) · Spark,Spark delta,yes,405.247,389.496,510.551,552.385,84,1.48,533.197 401.064 405.247 419.967 389.496,
+Monthly revenue trend,postgres,Postgres,postgres,Postgres,Postgres,reference,598.481,593.113,626.121,689.039,84,1.0,630.986 598.481 596.056 593.113 606.664,
+Monthly revenue trend,spark:orc,Spark,orc,ORC · Spark,Spark orc,yes,842.758,832.051,847.524,905.97,84,0.71,842.758 848.136 845.08 841.492 832.051,
+Monthly revenue trend,spark:avro,Spark,avro,Avro · Spark,Spark avro,yes,954.03,912.292,975.964,1036.232,84,0.63,969.655 954.03 912.292 948.554 977.541,
+Monthly revenue trend,avro,DuckDB,avro,Avro,DuckDB,yes,1084.154,1063.606,1115.959,1218.152,84,0.55,1063.61 1075.04 1084.15 1108.25 1117.89,
+Monthly revenue trend,clickhouse:avro,ClickHouse,avro,Avro · ClickHouse,ClickHouse file(),yes,3556.447,3544.057,3580.345,3614.162,84,0.17,3558.35 3554.68 3544.06 3556.45 3585.84,
+Monthly revenue trend,clickhouse:delta,ClickHouse,delta,Delta Lake (Parquet) · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: this chDB build has no deltaLake table function
+Monthly revenue trend,clickhouse:lance,ClickHouse,lance,Lance · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Lance input format
+Monthly revenue trend,clickhouse:vortex,ClickHouse,vortex,Vortex · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Vortex input format
+Monthly revenue trend,spark:arrow,Spark,arrow,Arrow IPC / Feather · Spark,Spark arrow,not supported,,,,,0,,,not supported: Spark has no Arrow IPC file reader
+Monthly revenue trend,spark:lance,Spark,lance,Lance · Spark,Spark lance,not supported,,,,,0,,,not supported: needs the lance-spark connector (not installed)
+Monthly revenue trend,spark:vortex,Spark,vortex,Vortex · Spark,Spark vortex,not supported,,,,,0,,,not supported: Spark has no Vortex reader
+Top 10 customers by spend (join),vortex,DuckDB,vortex,Vortex,DuckDB,yes,14.527,14.335,15.031,21.715,10,83.66,14.817 14.527 15.085 14.335 14.472,
+Top 10 customers by spend (join),parquet,DuckDB,parquet,Parquet,DuckDB,yes,18.64,18.515,19.444,21.129,10,65.2,18.515 19.341 18.596 19.469 18.64,
+Top 10 customers by spend (join),iceberg,DuckDB,iceberg,Iceberg (Parquet),DuckDB iceberg_scan,yes,20.039,19.426,24.928,65.658,10,60.65,25.995 20.659 19.426 20.039 19.944,
+Top 10 customers by spend (join),delta,DuckDB,delta,Delta Lake (Parquet),DuckDB delta_scan,yes,20.056,19.454,20.356,24.965,10,60.6,20.416 20.116 19.454 20.056 19.888,
+Top 10 customers by spend (join),arrow,DuckDB,arrow,Arrow IPC / Feather,DuckDB via pyarrow,yes,22.174,21.985,22.475,28.057,10,54.81,22.411 22.149 22.491 21.985 22.174,
+Top 10 customers by spend (join),lance,DuckDB,lance,Lance,DuckDB,yes,31.437,31.317,32.236,51.937,10,38.66,32.315 31.437 31.37 31.317 31.917,
+Top 10 customers by spend (join),clickhouse:arrow,ClickHouse,arrow,Arrow IPC / Feather · ClickHouse,ClickHouse file(),yes,35.864,35.789,41.43,39.759,10,33.89,35.789 35.858 35.864 42.267 38.083,
+Top 10 customers by spend (join),clickhouse:parquet,ClickHouse,parquet,Parquet · ClickHouse,ClickHouse file(),yes,38.664,37.788,39.568,40.32,10,31.43,39.785 38.664 38.454 37.788 38.699,
+Top 10 customers by spend (join),clickhouse:iceberg,ClickHouse,iceberg,Iceberg (Parquet) · ClickHouse,ClickHouse icebergLocal,yes,42.001,40.788,43.213,70.137,10,28.94,40.788 42.742 43.33 42.001 41.674,
+Top 10 customers by spend (join),clickhouse:orc,ClickHouse,orc,ORC · ClickHouse,ClickHouse file(),yes,57.666,54.463,58.014,60.165,10,21.08,55.902 54.463 57.757 58.079 57.666,
+Top 10 customers by spend (join),orc,DuckDB,orc,ORC,DuckDB via pyarrow,yes,63.801,62.833,70.304,80.748,10,19.05,67.374 71.037 62.884 63.801 62.833,
+Top 10 customers by spend (join),avro,DuckDB,avro,Avro,DuckDB,yes,206.834,202.363,241.253,252.061,10,5.88,202.363 204.766 206.834 207.439 249.707,
+Top 10 customers by spend (join),spark:parquet,Spark,parquet,Parquet · Spark,Spark parquet,yes,347.919,321.602,390.948,428.228,10,3.49,399.096 345.392 358.355 347.919 321.602,
+Top 10 customers by spend (join),spark:delta,Spark,delta,Delta Lake (Parquet) · Spark,Spark delta,yes,450.169,419.34,637.353,681.203,10,2.7,669.616 425.66 450.169 419.34 508.303,
+Top 10 customers by spend (join),spark:avro,Spark,avro,Avro · Spark,Spark avro,yes,528.525,493.355,579.709,1060.092,10,2.3,545.467 523.569 528.525 588.27 493.355,
+Top 10 customers by spend (join),spark:iceberg,Spark,iceberg,Iceberg (Parquet) · Spark,Spark iceberg,yes,562.663,538.289,617.515,848.137,10,2.16,624.149 562.663 590.978 559.886 538.289,
+Top 10 customers by spend (join),spark:orc,Spark,orc,ORC · Spark,Spark orc,yes,662.76,601.964,935.375,1392.541,10,1.83,969.886 797.328 662.76 601.964 611.701,
+Top 10 customers by spend (join),clickhouse:avro,ClickHouse,avro,Avro · ClickHouse,ClickHouse file(),yes,807.755,799.811,813.2,846.444,10,1.5,814.309 803.521 799.811 807.755 808.765,
+Top 10 customers by spend (join),postgres,Postgres,postgres,Postgres,Postgres,reference,1215.328,1197.147,1290.792,1534.724,10,1.0,1305.94 1230.18 1214.87 1215.33 1197.15,
+Top 10 customers by spend (join),clickhouse:delta,ClickHouse,delta,Delta Lake (Parquet) · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: this chDB build has no deltaLake table function
+Top 10 customers by spend (join),clickhouse:lance,ClickHouse,lance,Lance · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Lance input format
+Top 10 customers by spend (join),clickhouse:vortex,ClickHouse,vortex,Vortex · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Vortex input format
+Top 10 customers by spend (join),spark:arrow,Spark,arrow,Arrow IPC / Feather · Spark,Spark arrow,not supported,,,,,0,,,not supported: Spark has no Arrow IPC file reader
+Top 10 customers by spend (join),spark:lance,Spark,lance,Lance · Spark,Spark lance,not supported,,,,,0,,,not supported: needs the lance-spark connector (not installed)
+Top 10 customers by spend (join),spark:vortex,Spark,vortex,Vortex · Spark,Spark vortex,not supported,,,,,0,,,not supported: Spark has no Vortex reader
+Point lookup: one order's line items,postgres,Postgres,postgres,Postgres,Postgres,reference,0.207,0.15,0.288,1.695,6,1.0,0.21 0.206 0.207 0.15 0.307,
+Point lookup: one order's line items,vortex,DuckDB,vortex,Vortex,DuckDB,yes,5.25,4.231,6.898,16.095,6,0.04,6.888 6.9 5.25 4.728 4.231,
+Point lookup: one order's line items,clickhouse:iceberg,ClickHouse,iceberg,Iceberg (Parquet) · ClickHouse,ClickHouse icebergLocal,yes,8.156,7.813,8.642,25.851,6,0.03,8.762 8.074 8.162 8.156 7.813,
+Point lookup: one order's line items,clickhouse:parquet,ClickHouse,parquet,Parquet · ClickHouse,ClickHouse file(),yes,8.222,7.481,8.46,13.349,6,0.03,7.897 8.495 7.481 8.222 8.319,
+Point lookup: one order's line items,parquet,DuckDB,parquet,Parquet,DuckDB,yes,9.805,9.309,10.225,9.664,6,0.02,9.779 10.261 9.309 9.805 10.078,
+Point lookup: one order's line items,delta,DuckDB,delta,Delta Lake (Parquet),DuckDB delta_scan,yes,9.984,9.257,10.823,13.744,6,0.02,10.755 9.511 9.984 10.839 9.257,
+Point lookup: one order's line items,iceberg,DuckDB,iceberg,Iceberg (Parquet),DuckDB iceberg_scan,yes,10.355,9.733,12.566,27.763,6,0.02,11.386 12.861 10.152 10.355 9.733,
+Point lookup: one order's line items,lance,DuckDB,lance,Lance,DuckDB,yes,23.402,22.984,23.981,42.479,6,0.01,24.107 23.186 22.984 23.476 23.402,
+Point lookup: one order's line items,clickhouse:orc,ClickHouse,orc,ORC · ClickHouse,ClickHouse file(),yes,46.678,45.194,48.426,55.486,6,0.0,48.629 47.613 46.678 46.13 45.194,
+Point lookup: one order's line items,spark:parquet,Spark,parquet,Parquet · Spark,Spark parquet,yes,85.576,75.072,113.733,215.965,6,0.0,115.742 75.072 105.694 85.576 75.547,
+Point lookup: one order's line items,spark:orc,Spark,orc,ORC · Spark,Spark orc,yes,90.849,78.637,115.416,144.76,6,0.0,101.28 118.951 90.849 78.637 80.919,
+Point lookup: one order's line items,arrow,DuckDB,arrow,Arrow IPC / Feather,DuckDB via pyarrow,yes,96.509,96.269,103.508,122.224,6,0.0,96.509 96.337 96.269 104.91 97.9,
+Point lookup: one order's line items,spark:iceberg,Spark,iceberg,Iceberg (Parquet) · Spark,Spark iceberg,yes,165.957,113.106,230.534,619.036,6,0.0,209.244 235.857 150.012 165.957 113.106,
+Point lookup: one order's line items,spark:delta,Spark,delta,Delta Lake (Parquet) · Spark,Spark delta,yes,208.668,156.042,316.911,827.795,6,0.0,336.248 208.668 239.563 156.042 164.953,
+Point lookup: one order's line items,clickhouse:arrow,ClickHouse,arrow,Arrow IPC / Feather · ClickHouse,ClickHouse file(),yes,348.976,348.312,350.751,355.532,6,0.0,350.932 348.859 348.976 348.312 350.028,
+Point lookup: one order's line items,orc,DuckDB,orc,ORC,DuckDB via pyarrow,yes,759.604,757.31,815.609,870.726,6,0.0,763.244 759.604 828.7 757.31 758.456,
+Point lookup: one order's line items,spark:avro,Spark,avro,Avro · Spark,Spark avro,yes,774.108,639.722,804.913,728.628,6,0.0,802.202 805.591 774.108 694.162 639.722,
+Point lookup: one order's line items,avro,DuckDB,avro,Avro,DuckDB,yes,1411.066,1357.825,1471.811,1490.364,6,0.0,1357.83 1424.84 1483.55 1411.07 1409.41,
+Point lookup: one order's line items,clickhouse:avro,ClickHouse,avro,Avro · ClickHouse,ClickHouse file(),yes,5259.749,5246.779,5285.715,5233.366,6,0.0,5268.79 5259.75 5289.95 5246.78 5256.04,
+Point lookup: one order's line items,clickhouse:delta,ClickHouse,delta,Delta Lake (Parquet) · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: this chDB build has no deltaLake table function
+Point lookup: one order's line items,clickhouse:lance,ClickHouse,lance,Lance · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Lance input format
+Point lookup: one order's line items,clickhouse:vortex,ClickHouse,vortex,Vortex · ClickHouse,ClickHouse file(),not supported,,,,,0,,,not supported: ClickHouse has no Vortex input format
+Point lookup: one order's line items,spark:arrow,Spark,arrow,Arrow IPC / Feather · Spark,Spark arrow,not supported,,,,,0,,,not supported: Spark has no Arrow IPC file reader
+Point lookup: one order's line items,spark:lance,Spark,lance,Lance · Spark,Spark lance,not supported,,,,,0,,,not supported: needs the lance-spark connector (not installed)
+Point lookup: one order's line items,spark:vortex,Spark,vortex,Vortex · Spark,Spark vortex,not supported,,,,,0,,,not supported: Spark has no Vortex reader

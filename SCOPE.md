@@ -68,7 +68,8 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
    Lance/Vortex/Delta reported as not supported.
 5. **Spark adapter** ✓ Done: Spark 4.1 in Docker (docker-compose.yml) over Spark Connect, so the host needs no Java.
    Parquet, ORC, Avro, Iceberg, Delta; Arrow IPC, Lance (lance-spark not installed), Vortex not supported.
-6. **Compare tab** and benchmark export; TPC-H SF 1 numbers in the README.
+6. **Compare tab** and benchmark export; TPC-H SF 1 numbers in the README. ✓ Done: `pg2lake bench` and the Compare tab;
+   runs saved in the catalog, exported as report.md / queries.csv / storage.csv / benchmark.json.
 7. Back to the doctor: scoring fix, `--apply` compaction (Iceberg, Delta `optimize`) with before/after numbers.
 
 ## Open questions

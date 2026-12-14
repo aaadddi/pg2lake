@@ -90,7 +90,30 @@ For each engine × target (and for Postgres):
 | `test_spark.py` | the same for Spark (skipped when it isn't running) |
 | `test_compare.py` | exact integers and decimals, the computed-decimal rule, float tolerance |
 | `test_query_cli.py` | `pg2lake query` options, output formats and exit codes |
+| `test_benchmark.py` | a benchmark runs every pair, saves and reloads unchanged, and exports correct markdown / CSV / JSON; mismatches are reported |
 | `test_doctor.py` | doctor checks and score on hand-made table facts |
 
 The engine tests write one small table to every format with `tests/lake_fixture.py`. The
 expected answer is DuckDB's result on the source table, so no Postgres is needed.
+
+## Benchmarks
+
+`pg2lake bench` (or Compare tab → Run a new benchmark) repeats the query comparison for every
+preset and saves everything as one record (`benchmark.Benchmark`):
+
+- **environment:** OS, CPU count, Python, DuckDB / chDB / pyarrow / PyIceberg / delta-rs / Spark versions,
+  Postgres version, and the pg2lake git commit, so numbers can be compared fairly later;
+- **storage:** per table × format: rows, data files and bytes, average file size, metadata
+  files and bytes, write time (register time for Iceberg/Delta), and size vs Postgres;
+- **queries:** per query × engine × target: the same row as `pg2lake query --format json`
+  (median / min / p95 / first run, every run, match, error).
+
+Records are stored as JSON in `warehouse/pg2lake.db` (table `benchmarks`), so the Compare tab and
+`pg2lake bench --history` / `--export ID` can reopen any run. Exports:
+
+| File | Contents |
+|---|---|
+| `report.md` | environment, storage per table, then a format × engine median table per query (fastest in bold, ✗ for mismatches), and the not-supported reasons |
+| `queries.csv` | one line per query × engine × target; `runs_ms` holds every timed run |
+| `storage.csv` | one line per table × format |
+| `benchmark.json` | the whole record |

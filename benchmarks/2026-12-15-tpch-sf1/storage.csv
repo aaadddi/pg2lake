@@ -1,0 +1,25 @@
+table,format,label,kind,rows,data_files,data_bytes,avg_file_bytes,metadata_files,metadata_bytes,write_seconds,smaller_than_postgres,options
+customer,arrow,Arrow IPC / Feather,file format,150000,1,9663210,9663210,0,0,0.057,3.48,
+customer,avro,Avro,file format,150000,1,10613372,10613372,0,0,1.016,3.17,
+customer,lance,Lance,file format,150000,1,14001545,14001545,3,1432,0.193,2.4,
+customer,orc,ORC,file format,150000,1,7538309,7538309,0,0,0.101,4.46,
+customer,parquet,Parquet,file format,150000,1,8014874,8014874,0,0,0.139,4.19,
+customer,iceberg,Iceberg (Parquet),table format,150000,1,8014874,8014874,4,10120,0.009,4.19,same files as Parquet; write time = register time
+customer,delta,Delta Lake (Parquet),table format,150000,1,8014874,8014874,1,1674,0.019,4.19,same files as Parquet; write time = register time
+customer,vortex,Vortex,file format,150000,1,9842904,9842904,0,0,0.169,3.41,
+lineitem,arrow,Arrow IPC / Feather,file format,6001215,1,240053906,240053906,0,0,4.378,4.1,sorted by l_shipdate
+lineitem,avro,Avro,file format,6001215,1,237228153,237228153,0,0,90.242,4.15,sorted by l_shipdate
+lineitem,lance,Lance,file format,6001215,1,281438790,281438790,3,2602,4.651,3.5,sorted by l_shipdate
+lineitem,orc,ORC,file format,6001215,1,158744576,158744576,0,0,5.012,6.2,sorted by l_shipdate
+lineitem,parquet,Parquet,file format,6001215,7,148393086,21199012,0,0,2.829,6.63,"sorted by l_shipdate, year(l_shipdate)"
+lineitem,iceberg,Iceberg (Parquet),table format,6001215,7,148393086,21199012,5,17668,0.325,6.63,same files as Parquet; write time = register time
+lineitem,delta,Delta Lake (Parquet),table format,6001215,7,148393086,21199012,1,9194,0.086,6.63,same files as Parquet; write time = register time
+lineitem,vortex,Vortex,file format,6001215,1,168459884,168459884,0,0,7.289,5.84,sorted by l_shipdate
+orders,arrow,Arrow IPC / Feather,file format,1500000,1,54505602,54505602,0,0,0.271,4.87,
+orders,avro,Avro,file format,1500000,1,54666270,54666270,0,0,10.833,4.86,
+orders,lance,Lance,file format,1500000,1,73254934,73254934,3,1618,0.487,3.63,
+orders,orc,ORC,file format,1500000,1,37634388,37634388,0,0,0.538,7.06,
+orders,parquet,Parquet,file format,1500000,1,36589883,36589883,0,0,0.32,7.26,
+orders,iceberg,Iceberg (Parquet),table format,1500000,1,36589883,36589883,4,10418,0.01,7.26,same files as Parquet; write time = register time
+orders,delta,Delta Lake (Parquet),table format,1500000,1,36589883,36589883,1,1923,0.017,7.26,same files as Parquet; write time = register time
+orders,vortex,Vortex,file format,1500000,1,44620132,44620132,0,0,0.397,5.95,

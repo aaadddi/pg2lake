@@ -43,6 +43,9 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   reached over Spark Connect (`pyspark-client`, no Java on host). Offered only when port 15002 answers. Reads
   Parquet/ORC/Avro/Iceberg (metadata.json path)/Delta; temp views with the plain table names are re-pointed per target.
   Tests in `tests/test_spark.py` skip when the container is down.
+- Phase 6 done: `benchmark.py` runs every preset × engine × target (`runner.run_all` per query) and collects storage
+  (catalog conversions + Iceberg/Delta metadata) and environment; saved as JSON in `pg2lake.db` table `benchmarks`.
+  `pg2lake bench` exports to `benchmarks/<timestamp>/`; the UI Compare tab shows storage charts, a heatmap, and downloads.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.

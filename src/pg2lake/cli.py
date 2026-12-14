@@ -255,32 +255,10 @@ def _query_sql(args) -> str:
 
 
 def query_rows(results) -> list[dict]:
-    """One summary row per target, fastest first (Postgres included), times in ms."""
-    from .runner import read_via
+    """One summary row per target, fastest first: see runner.summary_rows."""
+    from .runner import summary_rows
 
-    pg_res = results[0].result
-    rows = []
-    for r in results:
-        x = r.result
-        ms = lambda v: round(v * 1000, 3) if v is not None else None
-        if not r.supported:
-            match = "not supported"
-        elif x.error:
-            match = "error"
-        else:
-            match = "reference" if r.target == "postgres" else ("yes" if r.match else "no")
-        rows.append({
-            "target": r.label,
-            "engine": r.engine,
-            "read_via": read_via(r.target),
-            "match": match,
-            "median_ms": ms(x.median), "min_ms": ms(x.best), "p95_ms": ms(x.p95), "first_ms": ms(x.first),
-            "rows": len(x.rows),
-            "vs_postgres": round(pg_res.median / x.median, 2) if x.median and not pg_res.error else None,
-            "runs_ms": [ms(t) for t in x.times],
-            "error": x.error or ("" if r.match is True or r.target == "postgres" else r.match_msg),
-        })
-    return sorted(rows, key=lambda d: (d["match"] == "not supported", d["median_ms"] is None, d["median_ms"] or 0))
+    return summary_rows(results)
 
 
 def cmd_query(args) -> None:
@@ -368,6 +346,78 @@ def cmd_query(args) -> None:
         sys.exit(1)
 
 
+def _preset_names(text: str) -> list[str]:
+    """--queries value: "all", or comma-separated preset names (exact or unique partial match)."""
+    from .presets import PRESETS
+
+    if text == "all":
+        return list(PRESETS)
+    names = []
+    for part in (p.strip() for p in text.split(",") if p.strip()):
+        matches = [n for n in PRESETS if n.lower() == part.lower()] or \
+                  [n for n in PRESETS if part.lower() in n.lower()]
+        if len(matches) != 1:
+            raise ValueError(f"--queries {part!r} matches {len(matches)} presets; see `pg2lake query --list-presets`")
+        names.append(matches[0])
+    return names
+
+
+def cmd_bench(args) -> None:
+    """`pg2lake bench`: preset queries on every engine x target, saved and exported.
+
+    Writes report.md, queries.csv, storage.csv and benchmark.json to --out (default
+    benchmarks/<timestamp>/) and keeps the run in the pg2lake catalog for the Compare tab.
+    --history lists saved runs; --export ID re-exports one. Exits 1 on any mismatch.
+    """
+    import time as _time
+
+    from . import benchmark
+    from .presets import PRESETS
+    from .runner import all_keys, split_key
+
+    s = get_settings()
+    if args.history:
+        for bid, created, label in benchmark.history(s.warehouse):
+            b = benchmark.load(s.warehouse, bid)
+            pairs = {q["key"] for q in b.queries if q["key"] != "postgres" and q["match"] != "not supported"}
+            print(f"{bid:>4}  {_time.strftime('%Y-%m-%d %H:%M', _time.localtime(created))}  {label[:30]:<32}"
+                  f"{len(b.sql)} queries, {len(pairs)} engine × target pairs, {b.runs} runs, "
+                  f"{len(b.mismatches)} mismatches")
+        return
+    if args.export is not None:
+        b = benchmark.load(s.warehouse, args.export)
+        if b is None:
+            raise ValueError(f"No saved benchmark {args.export}; see `pg2lake bench --history`")
+    else:
+        if args.runs < 1:
+            raise ValueError("--runs must be at least 1")
+        engines = _engines(args.engines)
+        wanted = _parse_targets(args.targets)
+        keys = [k for k in all_keys(engines) if wanted is None or split_key(k)[1] in wanted]
+        queries = {n: PRESETS[n]["sql"] for n in _preset_names(args.queries)}
+
+        def progress(i, n, what):
+            if not args.quiet and what != "done":
+                print(f"[{i + 1}/{n}] {what}…", file=sys.stderr, flush=True)
+
+        b = benchmark.run(s, engines, queries, keys, runs=args.runs, warmup=not args.no_warmup,
+                          label=args.label or "", on_progress=progress)
+        benchmark.save(s.warehouse, b)
+    out = Path(args.out) if args.out else s.home / "benchmarks" / _time.strftime(
+        "%Y%m%d-%H%M%S", _time.localtime(b.created_at))
+    paths = benchmark.export(b, out)
+    ran = {q["key"] for q in b.queries if q["key"] != "postgres" and q["match"] != "not supported"}
+    skipped = {q["key"] for q in b.queries if q["match"] == "not supported"}
+    print(f"✓ benchmark {b.id} ({b.label}): {len(b.sql)} queries × {len(ran)} engine × target pairs"
+          f"{f' ({len(skipped)} not supported)' if skipped else ''}, {b.runs} runs, {b.seconds:,.0f} s")
+    for name, p in paths.items():
+        print(f"   {p}")
+    for q in b.mismatches:
+        print(f"✗ {q['query']} · {q['target']}: {q['error']}")
+    if b.mismatches:
+        sys.exit(1)
+
+
 def cmd_ui(args) -> None:
     """`pg2lake ui`: start the Streamlit interface; extra arguments go to `streamlit run`."""
     app = Path(__file__).with_name("app.py")
@@ -440,6 +490,20 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--list-presets", action="store_true")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress on stderr")
     p.set_defaults(func=cmd_query)
+
+    p = sub.add_parser("bench", help="preset queries on every engine × target; saved, exported as md/csv/json")
+    p.add_argument("--queries", default="all", help="preset names, comma-separated (partial names work), or all")
+    p.add_argument("--targets", default="all", help="formats / table formats to include (default all)")
+    p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
+    p.add_argument("--runs", type=int, default=5, help="timed runs per query and target (default 5)")
+    p.add_argument("--no-warmup", action="store_true", help="no separate first run")
+    p.add_argument("--label", help="name for this run (default: date and time)")
+    p.add_argument("--out", help="folder for report.md, queries.csv, storage.csv, benchmark.json "
+                                 "(default benchmarks/<timestamp>)")
+    p.add_argument("--history", action="store_true", help="list saved benchmark runs")
+    p.add_argument("--export", type=int, metavar="ID", help="export a saved run instead of running")
+    p.add_argument("-q", "--quiet", action="store_true", help="no progress on stderr")
+    p.set_defaults(func=cmd_bench)
 
     p = sub.add_parser("ui",help="open the comparison interface in your browser (extra options go to streamlit)")
     p.set_defaults(func=cmd_ui)
