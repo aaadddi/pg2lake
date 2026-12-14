@@ -37,12 +37,21 @@ class RunResult:
     columns: list[str] = field(default_factory=list)
     rows: list[tuple] = field(default_factory=list)
     truncated: bool = False
-    times: list[float] = field(default_factory=list)  # seconds, one per run
+    times: list[float] = field(default_factory=list)  # seconds, one per timed run
     error: str | None = None
+    cold: float | None = None  # seconds for the warm-up run, when there was one (not in `times`)
 
     @property
     def first(self) -> float | None:
+        if self.cold is not None:
+            return self.cold
         return self.times[0] if self.times else None
+
+    @property
+    def p95(self) -> float | None:
+        if len(self.times) < 2:
+            return self.times[0] if self.times else None
+        return statistics.quantiles(self.times, n=20, method="inclusive")[18]
 
     @property
     def best(self) -> float | None:
@@ -53,16 +62,21 @@ class RunResult:
         return statistics.median(self.times) if self.times else None
 
 
-def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120) -> RunResult:
+def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120, warmup: bool = False) -> RunResult:
+    """Run `sql` on Postgres `runs` times. With `warmup`, one extra first run is timed as `cold`."""
     res = RunResult(engine="Postgres")
     try:
         sql = check_sql(sql)
         with pg.connect(settings, read_only=True, timeout_s=timeout_s) as conn, conn.cursor() as cur:
-            for _ in range(runs):
+            for i in range(runs + warmup):
                 start = time.perf_counter()
                 cur.execute(sql)
                 rows = cur.fetchmany(MAX_ROWS + 1)
-                res.times.append(time.perf_counter() - start)
+                elapsed = time.perf_counter() - start
+                if warmup and i == 0:
+                    res.cold = elapsed
+                else:
+                    res.times.append(elapsed)
             res.columns = [d.name for d in cur.description]
             res.truncated = len(rows) > MAX_ROWS
             res.rows = rows[:MAX_ROWS]
@@ -71,7 +85,8 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
     return res
 
 
-def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engine: str | None = None) -> RunResult:
+def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engine: str | None = None,
+                  warmup: bool = False) -> RunResult:
     """Run on DuckDB. With `target` (a schema from lakehouse.connect_all, e.g. 'orc'), unqualified
     table names resolve to that target's views, and the query runs on `con` itself."""
     res = RunResult(engine=engine or ("Lakehouse (DuckDB + Iceberg)" if target is None else f"DuckDB · {target}"))
@@ -82,11 +97,15 @@ def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engin
         else:
             cur = con
             cur.execute(f"SET search_path = '{target}'")
-        for _ in range(runs):
+        for i in range(runs + warmup):
             start = time.perf_counter()
             result = cur.execute(sql)
             rows = result.fetchmany(MAX_ROWS + 1)
-            res.times.append(time.perf_counter() - start)
+            elapsed = time.perf_counter() - start
+            if warmup and i == 0:
+                res.cold = elapsed
+            else:
+                res.times.append(elapsed)
             # DuckDB 2: an unfinished result blocks the next statement on this connection.
             if len(rows) > MAX_ROWS:
                 result.abort()

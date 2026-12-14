@@ -142,3 +142,13 @@ def test_catalog_current_and_connect_all(con, tmp_path):
     import shutil
     shutil.rmtree(formats.location(s.out_dir, "avro", "src"))
     assert "avro" not in {c.format for c in catalog.current(s.warehouse)}
+
+
+def test_failed_write_keeps_previous_copy(con, tmp_path):
+    dest = tmp_path / "keep"
+    formats.write(con, "SELECT * FROM src", "parquet", dest, target_bytes=1024**3)
+    before = sorted(p.name for p in dest.rglob("*"))
+    with pytest.raises(duckdb.Error):
+        formats.write(con, "SELECT no_such_column FROM src", "parquet", dest, target_bytes=1024**3)
+    assert sorted(p.name for p in dest.rglob("*")) == before
+    assert [p.name for p in tmp_path.iterdir()] == ["keep"]  # no temporary folder left behind

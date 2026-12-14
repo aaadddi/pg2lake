@@ -96,16 +96,27 @@ def write(
 ) -> int:
     """Write the result of `query` (run on `con`) into `dest` in format `fmt`. Returns rows written.
 
-    `dest` is replaced. `partition_col` names a column of the query whose value becomes a
-    hive-style folder (Parquet only); that column is not written into the files.
+    `dest` is replaced only once the new copy is complete: files go to a temporary folder next
+    to it first, so a failed or interrupted write leaves the previous copy in place.
+    `partition_col` names a column of the query whose value becomes a hive-style folder
+    (Parquet only); that column is not written into the files.
     """
     f = get_format(fmt)
     if partition_col and not f.supports_partitioning:
         raise ValueError(f"Partitioning is only supported for parquet, not {fmt}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.writing-{os.getpid()}")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        rows = WRITERS[fmt](con, query, tmp, target_bytes, partition_col)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     if dest.exists():
         shutil.rmtree(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    return WRITERS[fmt](con, query, dest, target_bytes, partition_col)
+    tmp.rename(dest)
+    return rows
 
 
 def _batches(con, query: str) -> pa.RecordBatchReader:

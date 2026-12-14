@@ -1,30 +1,38 @@
-"""pg2lake comparison interface: the same SQL on Postgres and on the lakehouse.
+"""pg2lake interface: the same SQL on Postgres and on every converted copy.
 
 Run with:  uv run pg2lake ui
 """
 
 import re
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import lakehouse, pg
+from pg2lake import catalog, lakehouse, pg
 from pg2lake.cli import human
-from pg2lake.compare import compare, run_lakehouse, run_postgres
 from pg2lake.config import get_settings
+from pg2lake.formats import FORMATS, TYPE_CHANGES, dir_size
 from pg2lake.presets import PRESETS
+from pg2lake.runner import read_via, run_all, target_label, verify_all
 
-st.set_page_config(page_title="pg2lake: Postgres vs Lakehouse", page_icon="🦆", layout="wide")
+st.set_page_config(page_title="pg2lake: Postgres vs every format", page_icon="🦆", layout="wide")
 settings = get_settings()
 
 if "lake_generation" not in st.session_state:
     st.session_state.lake_generation = 0
 
+TARGET_ORDER = ["iceberg", *FORMATS]
+
 
 @st.cache_resource
 def lake_connection(generation: int):
-    return lakehouse.connect(settings)
+    return lakehouse.connect_all(settings)
+
+
+def reload_lake():
+    st.session_state.lake_generation += 1
 
 
 def ms(seconds: float | None) -> str:
@@ -38,7 +46,7 @@ with st.sidebar:
     st.header("Setup")
     safe_dsn = re.sub(r"password=\S+", "password=•••", settings.pg_dsn)
     st.caption(f"**Postgres:** `{safe_dsn}` · schema `{settings.pg_schema}`")
-    st.caption(f"**Lakehouse:** `{settings.warehouse}` · namespace `{settings.namespace}`")
+    st.caption(f"**Warehouse:** `{settings.warehouse}`")
 
     try:
         pg_tables = pg.list_tables(settings)
@@ -48,31 +56,33 @@ with st.sidebar:
         st.error(f"Postgres not reachable: {e}")
 
     try:
-        con, reader = lake_connection(st.session_state.lake_generation)
-        lake_tables = lakehouse.list_tables(settings)
-        if lake_tables:
-            st.success(f"Lakehouse ready · {len(lake_tables)} tables")
+        con, targets = lake_connection(st.session_state.lake_generation)
+        targets = {t: targets[t] for t in TARGET_ORDER if t in targets}
+        if targets:
+            st.success(f"{len(targets)} lakehouse targets ready")
+            st.caption(" · ".join(target_label(t) for t in targets))
         else:
-            st.warning("Lakehouse is empty. Run `uv run pg2lake sync lineitem orders customer`.")
-        st.caption(f"Reader: `{reader}`")
+            st.warning("Nothing converted yet. Use the Formats tab, or `uv run pg2lake convert lineitem --formats all`.")
     except Exception as e:
-        con, lake_tables = None, []
+        con, targets = None, {}
         st.error(f"Lakehouse not available: {e}")
 
-    if st.button("Reload lakehouse tables", help="After running pg2lake sync / register"):
-        st.session_state.lake_generation += 1
-        st.rerun()
+    st.button("Reload datasets", on_click=reload_lake, help="After converting or registering from the command line")
 
-    runs = st.slider("Runs per engine", 1, 10, 3, help="The median is used. Run 1 is often slower (cold cache).")
+    st.divider()
+    runs = st.slider("Timed runs per target", 1, 20, 3, help="Median, min and p95 come from these runs.")
+    warmup = st.checkbox("Separate first run", value=True,
+                         help="Run once before the timed runs and show it as 'first run' (cold caches).")
 
 
-st.title("Postgres vs Lakehouse")
+st.title("Postgres vs every format")
 st.caption(
-    "The same SQL, run by Postgres on its own tables and by DuckDB on the Iceberg copy "
-    "in Parquet files. Read-only: only SELECT queries are allowed."
+    "The same SQL, run by Postgres on its own tables and by DuckDB on each converted copy: "
+    "Iceberg, Parquet, ORC, Avro, Vortex, Lance and Arrow IPC. Every result is checked against Postgres. "
+    "Read-only: only SELECT queries are allowed."
 )
 
-query_tab, storage_tab = st.tabs(["Query", "Storage"])
+query_tab, formats_tab, storage_tab = st.tabs(["Query", "Formats", "Iceberg layout"])
 
 # ---- query tab ---------------------------------------------------------------
 with query_tab:
@@ -90,127 +100,265 @@ with query_tab:
     st.selectbox("Example query", names, key="preset", on_change=_load_preset)
     if st.session_state.preset in PRESETS:
         st.caption(PRESETS[st.session_state.preset]["why"])
-    st.text_area("SQL", key="sql", height=240)
+    st.text_area("SQL", key="sql", height=220)
 
-    if st.button("Run on both", type="primary", disabled=con is None or not pg_tables):
-        with st.spinner("Running on Postgres…"):
-            a = run_postgres(settings, st.session_state.sql, runs=runs)
-        with st.spinner("Running on the lakehouse…"):
-            b = run_lakehouse(con, st.session_state.sql, runs=runs)
-        st.session_state.result = (a, b)
+    chosen = st.multiselect(
+        "Run on (Postgres always runs, as the reference)",
+        list(targets), default=list(targets), format_func=target_label,
+    )
+    n_total = (len(chosen) + 1) * (runs + warmup)
+    if st.button(f"Run on Postgres + {len(chosen)} targets ({n_total} executions)", type="primary",
+                 disabled=con is None or not pg_tables):
+        bar = st.progress(0.0, text="Starting…")
 
-    if "result" in st.session_state:
-        a, b = st.session_state.result
+        def progress(i, n, what):
+            bar.progress(i / n, text=f"Running on {what}…" if what != "done" else "Done")
 
-        if not a.error and not b.error:
-            fast, slow = (a, b) if a.median <= b.median else (b, a)
-            factor = slow.median / fast.median if fast.median else float("inf")
-            st.subheader(f"{fast.engine.split(' (')[0]} was {factor:,.1f}× faster")
-            ok, msg = compare(a, b)
-            (st.success if ok else st.error)(("✓ " if ok else "✗ ") + msg)
+        st.session_state.multi = {
+            "sql": st.session_state.sql, "runs": runs,
+            "results": run_all(settings, con, st.session_state.sql, chosen, runs=runs, warmup=warmup,
+                               on_progress=progress),
+        }
+        bar.empty()
 
-        left, right = st.columns(2)
-        for col, r in ((left, a), (right, b)):
-            with col:
-                st.markdown(f"#### {r.engine}")
-                if r.error:
-                    st.error(r.error)
-                    continue
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Median", ms(r.median))
-                m2.metric("First run", ms(r.first))
-                m3.metric("Rows", f"{len(r.rows):,}{'+' if r.truncated else ''}")
-                st.dataframe(pd.DataFrame(r.rows, columns=r.columns), width="stretch", height=300, hide_index=True)
+    if "multi" in st.session_state:
+        res = st.session_state.multi["results"]
+        pg_run = res[0].result
+        others = res[1:]
+        if pg_run.error:
+            st.error(f"Postgres: {pg_run.error}")
 
-        if not a.error and not b.error:
-            times = pd.DataFrame(
-                {"Postgres": [t * 1000 for t in a.times], "Lakehouse": [t * 1000 for t in b.times]},
-                index=[f"run {i + 1}" for i in range(len(a.times))],
-            )
-            st.markdown("**Time per run (ms)**")
-            st.bar_chart(times, stack=False, height=220)
+        matched = sum(r.match is True for r in others)
+        ok_runs = [r for r in res if not r.result.error]
+        if ok_runs:
+            fastest = min(ok_runs, key=lambda r: r.result.median)
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Match Postgres", f"{matched} / {len(others)}")
+            c2.metric(f"Fastest (median {ms(fastest.result.median)})", fastest.label)
+            if not pg_run.error and fastest.target != "postgres":
+                c3.metric("vs Postgres", f"{pg_run.median / fastest.result.median:,.1f}× faster")
+            elif not pg_run.error:
+                runner_up = min((r for r in ok_runs if r.target != "postgres"), key=lambda r: r.result.median,
+                                default=None)
+                if runner_up:
+                    c3.metric(f"Next best: {runner_up.label}",
+                              f"{runner_up.result.median / pg_run.median:,.1f}× slower than Postgres")
+
+        rows = []
+        for r in res:
+            x = r.result
+            vs = None
+            if not x.error and not pg_run.error and x.median:
+                vs = pg_run.median / x.median
+            rows.append({
+                "target": r.label,
+                "read via": read_via(r.target),
+                "match": "reference" if r.target == "postgres" else ("✓" if r.match else "✗"),
+                "median ms": x.median * 1000 if x.median is not None else None,
+                "min ms": x.best * 1000 if x.best is not None else None,
+                "p95 ms": x.p95 * 1000 if x.p95 is not None else None,
+                "first run ms": x.first * 1000 if x.first is not None else None,
+                "rows": len(x.rows),
+                "speed vs Postgres": vs,
+                "error": x.error or ("" if r.match in (True, None) else r.match_msg),
+            })
+        df = pd.DataFrame(rows).sort_values("median ms", na_position="last")
+        st.dataframe(
+            df, hide_index=True, width="stretch",
+            column_config={
+                "median ms": st.column_config.NumberColumn(format="%.1f"),
+                "min ms": st.column_config.NumberColumn(format="%.1f"),
+                "p95 ms": st.column_config.NumberColumn(format="%.1f"),
+                "first run ms": st.column_config.NumberColumn(format="%.1f"),
+                "speed vs Postgres": st.column_config.NumberColumn(format="%.2f×",
+                                                                   help="Postgres median ÷ this target's median"),
+            },
+        )
+
+        # Median as a bar, every timed run as a dot.
+        runs_df = pd.DataFrame([
+            {"target": r.label, "run": i + 1, "ms": t * 1000, "read via": read_via(r.target)}
+            for r in res if not r.result.error for i, t in enumerate(r.result.times)
+        ])
+        if not runs_df.empty:
+            order = list(df.dropna(subset=["median ms"])["target"])
+            log = st.toggle("Log scale", value=True, help="Timings can differ by 1000×")
+            x = alt.X("ms:Q", title="milliseconds", scale=alt.Scale(type="log") if log else alt.Scale())
+            med = runs_df.groupby(["target", "read via"], as_index=False)["ms"].median()
+            # A log axis has no zero, so bars start just below the fastest run instead.
+            med["base"] = runs_df["ms"].min() / 2 if log else 0
+            bars = alt.Chart(med).mark_bar(opacity=0.75).encode(
+                y=alt.Y("target:N", sort=order, title=None), x=x, x2="base:Q", color="read via:N",
+                tooltip=["target", "read via", alt.Tooltip("ms:Q", title="median ms", format=",.1f")])
+            dots = alt.Chart(runs_df).mark_circle(color="#9e9e9e", size=30, opacity=0.9).encode(
+                y=alt.Y("target:N", sort=order), x=x, tooltip=["target", "run", alt.Tooltip("ms:Q", format=",.1f")])
+            st.altair_chart((bars + dots).properties(height=36 * len(order) + 40), width="stretch")
+
+        mismatches = [r for r in others if r.match is False or r.result.error]
+        for r in mismatches:
+            st.error(f"**{r.label}:** {r.result.error or r.match_msg}")
+
+        show = st.selectbox("Show result from", [r.label for r in res])
+        picked = next(r for r in res if r.label == show)
+        if not picked.result.error:
+            st.dataframe(pd.DataFrame(picked.result.rows, columns=picked.result.columns),
+                         width="stretch", height=300, hide_index=True)
 
         with st.expander("How fair is this comparison?"):
             st.markdown(
-                "- Both engines run on this machine. Postgres uses its default settings; "
-                "DuckDB uses all CPU cores by default.\n"
-                "- Run 1 can be slower on both sides while data is read into memory; the median hides that.\n"
+                "- Everything runs on this machine, from local disk. DuckDB reads every lakehouse format, so "
+                "differences between formats come from the format and its reader, not from the engine.\n"
+                "- **ORC and Arrow IPC** have no DuckDB reader: they're scanned through pyarrow, which is "
+                "included in their times.\n"
+                "- **Avro** is row-based: every query decodes whole rows, like Postgres without an index.\n"
+                "- The first run is shown separately: it includes cold caches and, for some readers, "
+                "loading metadata. Median, min and p95 come from the timed runs after it.\n"
                 "- Postgres is built for single-row lookups and writes. With an index "
-                "(`sql/03_postgres_indexes.sql`), it should win the point-lookup example.\n"
-                "- The lakehouse wins on scans and aggregations because Parquet is columnar and compressed, "
-                "and Iceberg metadata lets DuckDB skip files that can't match."
+                "(`sql/03_postgres_indexes.sql`), it should win the point-lookup example."
             )
 
-# ---- storage tab -------------------------------------------------------------
-with storage_tab:
-    if not pg_tables:
-        st.info("Connect Postgres to see storage numbers.")
+# ---- formats tab -------------------------------------------------------------
+with formats_tab:
+    with st.expander("Convert a Postgres table", expanded=not targets):
+        with st.form("convert"):
+            c1, c2 = st.columns(2)
+            conv_tables = c1.multiselect("Tables", pg_tables, default=pg_tables[:1])
+            conv_formats = c2.multiselect("Formats", list(FORMATS), default=list(FORMATS),
+                                          format_func=lambda f: FORMATS[f].label)
+            c3, c4 = st.columns(2)
+            size = c3.text_input("Target file size", "256MB")
+            sort_by = c4.text_input("Sort by (comma-separated columns, optional)", "")
+            submitted = st.form_submit_button("Convert", type="primary", disabled=not pg_tables)
+        if submitted:
+            from pg2lake.export import export_table
+
+            jobs = [(t, f) for t in conv_tables for f in conv_formats]
+            bar = st.progress(0.0)
+            for i, (t, f) in enumerate(jobs):
+                bar.progress(i / len(jobs), text=f"{t} → {FORMATS[f].label}…")
+                try:
+                    cols = {c for c, _ in pg.columns(settings, t)}
+                    sort_cols = [c.strip() for c in sort_by.split(",") if c.strip() in cols] or None
+                    r = export_table(settings, t, fmt=f, target_file_size=size, sort_by=sort_cols)
+                    st.write(f"✓ {t} → {FORMATS[f].label}: {r.rows:,} rows, {r.files} files, "
+                             f"{human(r.bytes)} in {r.seconds:.1f}s")
+                except Exception as e:
+                    st.error(f"{t} → {f}: {e}")
+            bar.empty()
+            reload_lake()
+            st.button("Show the new datasets")
+
+    conversions = catalog.current(settings.warehouse)
+    tables = sorted({c.source_table for c in conversions} | set(targets.get("iceberg", [])))
+    if not tables:
+        st.info("Nothing converted yet.")
     else:
+        biggest = max(conversions, key=lambda c: c.rows).source_table if conversions else tables[0]
+        table = st.selectbox("Table", tables, index=tables.index(biggest))
+        pg_stats = pg.table_stats(settings, table) if table in pg_tables else None
+
         rows = []
-        for t in pg_tables:
-            p = pg.table_stats(settings, t)
-            row = {
-                "table": t,
-                "Postgres total": p["total_bytes"],
-                "Postgres indexes": p["index_bytes"],
-                "Lakehouse": None,
-                "files": None,
-                "avg file": None,
-                "smaller by": None,
-                "partitioning": "not in lakehouse",
-            }
-            if t in lake_tables:
-                l = lakehouse.table_stats(settings, t)
-                row.update({
-                    "Lakehouse": l["bytes"],
-                    "files": l["files"],
-                    "avg file": l["bytes"] / l["files"] if l["files"] else 0,
-                    "smaller by": p["total_bytes"] / l["bytes"] if l["bytes"] else None,
-                    "partitioning": l["partitioning"],
-                })
-            rows.append(row)
-        df = pd.DataFrame(rows)
+        if pg_stats:
+            rows.append({"format": "Postgres (heap + indexes)", "layout": "row-based", "read via": "Postgres",
+                         "rows": pg_stats["rows_estimate"], "data files": None, "data": pg_stats["total_bytes"],
+                         "avg file": None, "metadata files": None, "metadata": None, "write s": None,
+                         "smaller than Postgres": 1.0, "options": ""})
+        if table in targets.get("iceberg", []):
+            st_ice = lakehouse.table_stats(settings, table)
+            meta_dir = Path(st_ice["metadata_location"].removeprefix("file://")).parent
+            meta_files = [p for p in meta_dir.iterdir() if p.is_file()]
+            rows.append({"format": "Iceberg (Parquet)", "layout": "columnar + table format",
+                         "read via": read_via("iceberg"), "rows": st_ice["rows"], "data files": st_ice["files"],
+                         "data": st_ice["bytes"], "avg file": st_ice["bytes"] / max(st_ice["files"], 1),
+                         "metadata files": len(meta_files), "metadata": dir_size(meta_dir), "write s": None,
+                         "smaller than Postgres": pg_stats["total_bytes"] / st_ice["bytes"] if pg_stats else None,
+                         "options": st_ice["partitioning"]})
+        for c in conversions:
+            if c.source_table != table:
+                continue
+            f = FORMATS[c.format]
+            opts = [f"target {c.options.get('target_file_size')}"]
+            if c.options.get("sort_by"):
+                opts.append("sorted by " + ", ".join(c.options["sort_by"]))
+            if c.options.get("partition_by"):
+                opts.append(f"{c.options['transform']}({c.options['partition_by']})")
+            rows.append({"format": f.label, "layout": f.layout, "read via": read_via(c.format), "rows": c.rows,
+                         "data files": c.data_files, "data": c.data_bytes,
+                         "avg file": c.data_bytes / max(c.data_files, 1),
+                         "metadata files": c.metadata_files, "metadata": c.metadata_bytes,
+                         "write s": c.write_seconds,
+                         "smaller than Postgres": pg_stats["total_bytes"] / c.data_bytes if pg_stats else None,
+                         "options": ", ".join(opts)})
+        fdf = pd.DataFrame(rows)
+        shown = fdf.copy()
+        for col in ["data", "avg file", "metadata"]:
+            shown[col] = shown[col].map(lambda v: human(v) if pd.notna(v) else "—")
+        for col in ["data files", "metadata files"]:
+            shown[col] = shown[col].astype("Int64")  # blank instead of "None" for Postgres
+        st.dataframe(shown, hide_index=True, width="stretch", column_config={
+            "rows": st.column_config.NumberColumn(format="localized",
+                                                  help="Postgres: planner estimate (reltuples)"),
+            "write s": st.column_config.NumberColumn(format="%.1f"),
+            "smaller than Postgres": st.column_config.NumberColumn(format="%.1f×"),
+        })
 
-        total_pg = df["Postgres total"].sum()
-        total_lake = df["Lakehouse"].dropna().sum()
-        in_lake = df[df["Lakehouse"].notna()]
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Postgres (all tables)", human(total_pg))
-        c2.metric("Lakehouse (synced tables)", human(total_lake))
-        if len(in_lake):
-            c3.metric("Synced tables are", f"{in_lake['Postgres total'].sum() / in_lake['Lakehouse'].sum():.1f}× smaller")
-
-        shown = df.copy()
-        for c in ["Postgres total", "Postgres indexes", "Lakehouse", "avg file"]:
-            shown[c] = shown[c].map(lambda v: human(v) if pd.notna(v) else "—")
-        shown["smaller by"] = shown["smaller by"].map(lambda v: f"{v:.1f}×" if pd.notna(v) else "—")
-        shown["files"] = shown["files"].map(lambda v: f"{int(v):,}" if pd.notna(v) else "—")
-        st.dataframe(shown, width="stretch", hide_index=True)
-
-        if len(in_lake):
+        chart_df = fdf.assign(MB=fdf["data"] / (1024 * 1024), meta_KB=fdf["metadata"] / 1024)
+        a, b = st.columns(2)
+        with a:
             st.markdown("**Size on disk (MB)**")
-            chart = in_lake.set_index("table")[["Postgres total", "Lakehouse"]] / (1024 * 1024)
-            st.bar_chart(chart, stack=False, height=260)
+            st.altair_chart(alt.Chart(chart_df).mark_bar().encode(
+                y=alt.Y("format:N", sort="x", title=None), x=alt.X("MB:Q"),
+                tooltip=["format", alt.Tooltip("MB:Q", format=",.1f")]).properties(height=260), width="stretch")
+        with b:
+            st.markdown("**Write time from Postgres (s)**")
+            wt = chart_df.dropna(subset=["write s"])
+            st.altair_chart(alt.Chart(wt).mark_bar().encode(
+                y=alt.Y("format:N", sort="x", title=None), x=alt.X("write s:Q"),
+                tooltip=["format", alt.Tooltip("write s:Q", format=",.1f")]).properties(height=260), width="stretch")
+            st.caption("Avro is written by fastavro one row at a time in Python, so its time measures that writer.")
 
-            st.markdown("#### File layout")
-            st.caption("How each lakehouse table is split into files. Many small files slow queries down; the doctor will analyze this.")
-            t = st.selectbox("Table", list(in_lake["table"]))
-            l = lakehouse.table_stats(settings, t)
-            sizes_mb = pd.Series(l["file_sizes"]) / (1024 * 1024)
-            small = int((sizes_mb < 16).sum())
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Files", f"{l['files']:,}")
-            k2.metric("Smallest / largest", f"{sizes_mb.min():.1f} / {sizes_mb.max():.1f} MB")
-            k3.metric("Files under 16 MB", f"{small:,}")
-            k4.metric("Snapshots", l["snapshots"])
-            bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
-            labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
-            hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
-            hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
-            st.altair_chart(
-                alt.Chart(hist_df)
-                .mark_bar()
-                .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
-                .properties(height=220),
-                width="stretch",
-            )
+        st.markdown("#### Does every copy match Postgres?")
+        st.caption("Row count, plus per column: sum (exact for integers and decimals), min/max, "
+                   "total text length and non-null count.")
+        verify_targets = [t for t in targets if table in targets[t]]
+        if st.button(f"Verify {len(verify_targets)} copies of {table}", disabled=con is None or not pg_stats):
+            with st.spinner("Fingerprinting Postgres and every copy…"):
+                st.session_state.verify = (table, verify_all(settings, con, table, verify_targets))
+        if st.session_state.get("verify", (None,))[0] == table:
+            vdf = pd.DataFrame([{"copy": target_label(t), "match": "✓" if ok else "✗", "details": msg}
+                                for t, ok, msg in st.session_state.verify[1]])
+            st.dataframe(vdf, hide_index=True, width="stretch")
+
+        with st.expander("Type changes on the way back"):
+            st.markdown("Values are identical in every format, but some types come back different:")
+            for fmt, changes in TYPE_CHANGES.items():
+                st.markdown(f"- **{FORMATS[fmt].label}:** " + "; ".join(f"`{a}` → `{b}`" for a, b in changes.items()))
+
+# ---- iceberg layout tab ------------------------------------------------------
+with storage_tab:
+    lake_tables = targets.get("iceberg", [])
+    if not lake_tables:
+        st.info("No Iceberg tables yet. Run `uv run pg2lake sync lineitem`.")
+    else:
+        st.caption("How each Iceberg table is split into files. Many small files slow queries down; "
+                   "`pg2lake doctor` scores this.")
+        t = st.selectbox("Iceberg table", lake_tables)
+        l = lakehouse.table_stats(settings, t)
+        sizes_mb = pd.Series(l["file_sizes"]) / (1024 * 1024)
+        small = int((sizes_mb < 16).sum())
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("Files", f"{l['files']:,}")
+        k2.metric("Smallest / largest", f"{sizes_mb.min():.1f} / {sizes_mb.max():.1f} MB")
+        k3.metric("Files under 16 MB", f"{small:,}")
+        k4.metric("Snapshots", l["snapshots"])
+        k5.metric("Partitioning", l["partitioning"])
+        bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
+        labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
+        hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
+        hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
+        st.altair_chart(
+            alt.Chart(hist_df).mark_bar()
+            .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
+            .properties(height=220),
+            width="stretch",
+        )

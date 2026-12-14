@@ -20,7 +20,6 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - query: DuckDB views named like the Postgres tables over `iceberg_scan(metadata.json)`, so identical SQL runs on both
 - verify: count + per-column sum/min/max/length/non-null; integers & decimals compared **exactly**
   (a float tolerance once hid a +1 change in a 22-billion sum)
-- UI: Streamlit (`src/pg2lake/app.py`), Query tab (side-by-side, timings, result match) and Storage tab (sizes, file layout)
 - doctor (`src/pg2lake/doctor.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
   (small files 30, deletes 20, sort 20, partitions 15, snapshots 10, manifests 5) → 0–100 + recommendations.
   Tests in `tests/test_doctor.py` (`uv run pytest`); bounds cross-checked against Parquet footers via DuckDB.
@@ -28,6 +27,10 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   (Parquet moved from `out/<table>`), recorded in `warehouse/pg2lake.db` (`catalog.py`); `lakehouse.connect_all()` gives one
   DuckDB connection with a schema per target (`orc.lineitem`, `iceberg.lineitem`, ...), switch with `SET search_path`.
   Known type changes live in `formats.TYPE_CHANGES`; `tests/test_formats.py` round-trips every format exactly.
+- Phase 2 (UI part) done: `runner.run_all()` runs a query on Postgres + chosen targets (warm-up run kept apart as
+  `RunResult.cold`, then N runs → median/min/p95, match vs Postgres). UI tabs: Query (all targets), Formats (convert,
+  catalog, verify), Iceberg layout. Writes are atomic (temp folder, swapped in on success). Still to do in phase 2:
+  `pg2lake query` CLI.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned

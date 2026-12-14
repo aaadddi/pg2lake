@@ -90,8 +90,14 @@ lineitem: 90/100   6,001,215 rows, 84 files, 135.7 MB, partitioning month(l_ship
 
 ## The comparison interface
 
-- **Query:** run the same SQL on Postgres and on the lakehouse. Shows median and first-run time, results from both sides, and whether the results are identical. Includes TPC-H examples and a point lookup, where Postgres (with an index) should win.
-- **Storage:** Postgres size vs lakehouse size per table, and how each lakehouse table is split into files.
+- **Query:** run the same SQL on Postgres and on every converted copy (Iceberg, Parquet, ORC, Avro, Vortex, Lance,
+  Arrow IPC). Each target runs once as a separate first run, then N timed runs (sidebar) give median, min and p95.
+  Every result is compared with Postgres. A table and a chart (median bar, one dot per run, log scale) show the
+  timings, and you can view any target's result rows.
+- **Formats:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
+  files, size, metadata files and size, write time and size compared with Postgres, with charts. A button checks
+  every copy against Postgres.
+- **Iceberg layout:** how each Iceberg table is split into files.
 
 Only single `SELECT` / `WITH` statements are accepted, and the Postgres session is read-only.
 
@@ -131,6 +137,7 @@ src/pg2lake/
   compare.py    run SQL on both engines, compare results, verify
   formats.py    writers per file format, how DuckDB reads each one, data vs metadata sizes
   catalog.py    the pg2lake catalog (SQLite): every conversion and what it cost
+  runner.py     one query on Postgres + every target: warm-up, N runs, median/min/p95, match
   doctor.py     table health checks and score (Iceberg metadata only)
   pg.py         Postgres helpers (psycopg)
   presets.py    example queries
