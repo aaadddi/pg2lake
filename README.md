@@ -39,7 +39,30 @@ uv run pg2lake ui
 | `pg2lake sync TABLE... [options]` | `export` + `register` + `verify`. |
 | `pg2lake verify [TABLE...]` | Checks the lakehouse copy matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
+| `pg2lake doctor [TABLE...] [--sort-key COL] [--json]` | Health score 0–100 for each lakehouse table, from Iceberg metadata only, with recommended fixes (see below). |
 | `pg2lake ui` | The comparison interface (Streamlit). |
+
+## The doctor
+
+`pg2lake doctor` reads only Iceberg metadata (manifests, snapshots, per-file min/max) and scores six things. The weights add up to 100:
+
+| Check | Weight | What it measures |
+|---|---|---|
+| Small files | 30 | Files under 16 MB that compaction could merge, per partition |
+| Delete files | 20 | Delete files and deleted rows every reader has to merge |
+| Sort quality | 20 | Min/max overlap between files on the sort key: how many files a point lookup reads |
+| Partitioning | 15 | Partitions too small to ever hold a healthy file (suggests a coarser transform), and skew |
+| Snapshots | 10 | Snapshots past retention (default 5 days) that expiry would remove |
+| Manifests | 5 | Many small manifests that slow down planning |
+
+The sort key is `--sort-key`, else the table's Iceberg sort order, else its partition column. If none is known, that check is shown but not scored.
+
+```
+lineitem: 90/100   6,001,215 rows, 84 files, 135.7 MB, partitioning month(l_shipdate), sort order none
+  ✗ Partitioning  -10.5/15  84 partitions of month(l_shipdate), median 1.7 MB, 100% under 16.0 MB
+  recommendations:
+    1. Over-partitioned: most partitions are under 16.0 MB. Use a coarser transform: month(l_shipdate) → year.
+```
 
 ## The comparison interface
 
@@ -82,9 +105,11 @@ src/pg2lake/
   export.py     Postgres → Parquet (DuckDB postgres extension)
   lakehouse.py  Iceberg catalog, register (PyIceberg add_files), DuckDB views over Iceberg
   compare.py    run SQL on both engines, compare results, verify
+  doctor.py     table health checks and score (Iceberg metadata only)
   pg.py         Postgres helpers (psycopg)
   presets.py    example queries
   app.py        Streamlit interface
+tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
 ```
 
@@ -94,7 +119,8 @@ sql/            setup scripts (sample data, Postgres indexes)
 - [x] Register into Iceberg without copying data
 - [x] Verify the copy against Postgres
 - [x] Comparison interface
-- [ ] **Doctor:** table health score (small files, snapshots, delete files, partition skew, sort quality) with recommended fixes
+- [x] **Doctor:** table health score (small files, snapshots, delete files, partition skew, sort quality) with recommended fixes
+- [ ] Doctor `--apply` (compact, expire snapshots) and a Doctor tab in the UI
 - [ ] Naive vs smart export benchmark
 - [ ] Incremental sync with an `updated_at` watermark
 - [ ] Type-mapping report (`numeric`, `jsonb`, arrays, `timestamptz`)

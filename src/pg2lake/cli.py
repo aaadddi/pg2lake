@@ -94,6 +94,42 @@ def cmd_tables(args) -> None:
             print(f"{table:<16}{human(p['total_bytes']):>12}{'—':>12}{'':>7}{'':>8}  (not in lakehouse)")
 
 
+def cmd_doctor(args) -> None:
+    import json
+
+    from . import doctor, lakehouse
+
+    s = get_settings()
+    catalog = lakehouse.get_catalog(s)
+    tables = args.tables or lakehouse.list_tables(s)
+    reports = []
+    for table in tables:
+        facts = doctor.gather(catalog.load_table((s.namespace, table)), name=table)
+        reports.append(doctor.diagnose(
+            facts,
+            sort_key=args.sort_key,
+            small_file_size=doctor.parse_size(args.small_file_size),
+            retention_s=doctor.parse_duration(args.retention),
+        ))
+    if args.json:
+        print(json.dumps([r.to_dict() for r in reports], indent=2, default=str))
+        return
+
+    marks = {"ok": "✓", "warn": "!", "bad": "✗"}
+    for r in reports:
+        o = r.overview
+        print(f"{r.table}: {r.score}/100   {o['rows']:,} rows, {o['data_files']} files, {human(o['bytes'])}, "
+              f"partitioning {o['partitioning']}, sort order {o['sort_order']}")
+        for c in r.checks:
+            pts = f"-{c.penalty:4.1f}/{c.weight:<2}" if c.weight else "   n/a  "
+            print(f"  {marks[c.status]} {c.title:<14}{pts}  {c.summary}")
+        if r.recommendations:
+            print("  recommendations:")
+            for i, rec in enumerate(r.recommendations, 1):
+                print(f"    {i}. {rec}")
+        print()
+
+
 def cmd_ui(args) -> None:
     app = Path(__file__).with_name("app.py")
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra]))
@@ -130,7 +166,15 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("tables", help="sizes in Postgres vs the lakehouse")
     p.set_defaults(func=cmd_tables)
 
-    p = sub.add_parser("ui", help="open the comparison interface in your browser (extra options go to streamlit)")
+    p = sub.add_parser("doctor", help="health score (0-100) and recommended fixes for lakehouse tables")
+    p.add_argument("tables", nargs="*", help="default: all lakehouse tables")
+    p.add_argument("--sort-key", metavar="COLUMN", help="column to judge clustering on (default: sort order, else partition column)")
+    p.add_argument("--small-file-size", default="16MB", help="files under this are small (default 16MB)")
+    p.add_argument("--retention", default="5d", help="snapshots older than this can be expired (default 5d)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("ui",help="open the comparison interface in your browser (extra options go to streamlit)")
     p.set_defaults(func=cmd_ui)
 
     args, extra = parser.parse_known_args(argv)

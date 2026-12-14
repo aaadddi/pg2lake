@@ -21,6 +21,9 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - verify: count + per-column sum/min/max/length/non-null; integers & decimals compared **exactly**
   (a float tolerance once hid a +1 change in a 22-billion sum)
 - UI: Streamlit (`src/pg2lake/app.py`), Query tab (side-by-side, timings, result match) and Storage tab (sizes, file layout)
+- doctor (`src/pg2lake/doctor.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
+  (small files 30, deletes 20, sort 20, partitions 15, snapshots 10, manifests 5) → 0–100 + recommendations.
+  Tests in `tests/test_doctor.py` (`uv run pytest`); bounds cross-checked against Parquet footers via DuckDB.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 ## Gotchas learned
@@ -35,9 +38,7 @@ Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transf
 `uv run pg2lake sync orders customer`, `uv run pg2lake ui`.
 
 ## Next (in order)
-1. **Doctor** `pg2lake doctor <table>`: file count & size distribution (share < 16 MB), snapshots, manifests, delete files,
-   partition skew, sort quality (min/max overlap between files) → 0–100 score + recommendations; `--apply` to compact
-   and expire snapshots; Doctor tab in the UI.
+1. **Doctor** (report done): `--apply` to compact and expire snapshots; Doctor tab in the UI.
 2. Naive vs smart export benchmark (`--target-file-size 1MB` with no sort as the "naive" baseline), before/after query times.
 3. Incremental sync via `updated_at` watermark (new snapshot per batch).
 4. Type-mapping report (`numeric` without precision, `jsonb`, arrays, `timestamptz`, enums).
