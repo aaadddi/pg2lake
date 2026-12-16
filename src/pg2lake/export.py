@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import catalog, formats, pg
-from .config import Settings
+from .config import Settings, source_id
 from .doctor import parse_size
 from .duck import connect_with_postgres
 
@@ -45,6 +45,7 @@ class ExportResult:
     metadata_files: int = 0
     metadata_bytes: int = 0
     file_sizes: list[int] = field(default_factory=list)
+    conversions: dict[str, str] = field(default_factory=dict)   # column -> how its type was changed
 
 
 def _quote(name: str) -> str:
@@ -52,14 +53,43 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def source_query(src: str, partition_by: str | None, transform: str, sort_by: list[str] | None) -> str:
+# DuckDB types that at least one file or table format can't store. They are written as text in
+# every format, so all copies of a table have the same columns and answer the same SQL.
+_AS_TEXT = ("UUID", "ENUM", "INTERVAL", "TIME", "BIT", "HUGEINT", "UHUGEINT", "BIGNUM")
+_AS_JSON = ("STRUCT", "MAP", "UNION")
+
+
+def portable_columns(con, src: str, pg_types: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Which columns of `src` need converting, as ({column: SQL expression}, {column: note}).
+
+    uuid, enum, time and interval become text; arrays and composite types become JSON text.
+    A `numeric` without precision is read by DuckDB as DOUBLE (about 15 significant digits):
+    nothing to cast, but it is noted, because it is the one conversion that can lose digits.
+    """
+    exprs, notes = {}, {}
+    for name, typ, *_ in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall():
+        q, pg_type = _quote(name), pg_types.get(name, typ)
+        if typ.endswith("]") or typ.startswith(_AS_JSON):
+            exprs[name], notes[name] = f"CAST(to_json({q}) AS VARCHAR)", f"{pg_type} → JSON text"
+        elif typ.split("(")[0].split(" ")[0] in _AS_TEXT:
+            exprs[name], notes[name] = f"CAST({q} AS VARCHAR)", f"{pg_type} → text"
+        elif typ == "DOUBLE" and pg_type == "numeric":
+            notes[name] = "numeric without precision → double (about 15 digits)"
+    return exprs, notes
+
+
+def source_query(src: str, partition_by: str | None, transform: str, sort_by: list[str] | None,
+                 convert: dict[str, str] | None = None) -> str:
     """The SELECT that feeds a writer: the table, plus the partition helper column and ORDER BY.
 
     `src` is an already-quoted table reference (pg."schema"."table" for Postgres). With
     partition_by, an extra __pg2lake_part column holds the folder value (e.g. the year); the
     Parquet writer turns it into hive folders (__pg2lake_part=1995/) instead of a stored column.
+    `convert` replaces columns by an expression (portable_columns).
     """
     select = "SELECT *"
+    if convert:
+        select += " REPLACE (" + ", ".join(f"{e} AS {_quote(c)}" for c, e in convert.items()) + ")"
     if partition_by:
         # The helper column decides the folder; it is not written into the files.
         select += f", {TRANSFORMS[transform].format(col=_quote(partition_by))} AS {PART_COL}"
@@ -85,29 +115,38 @@ def export_table(
     written; the same numbers go into the pg2lake catalog.
     """
     formats.get_format(fmt)
-    cols = [c for c, _ in pg.columns(settings, table)]
+    if "/" in table or "\\" in table or '"' in table or table.startswith("."):
+        raise ValueError(f"Can't convert {table!r}: the table name becomes a folder name")
+    pg_types = dict(pg.columns(settings, table))
+    cols = list(pg_types)
     for c in [partition_by, *(sort_by or [])]:
         if c and c not in cols:
             raise ValueError(f"Column {c!r} not in {table}. Columns: {', '.join(cols)}")
     if transform not in TRANSFORMS:
         raise ValueError(f"transform must be one of {', '.join(TRANSFORMS)}")
 
+    catalog.claim(settings.warehouse, source_id(settings))
     dest = formats.location(settings.out_dir, fmt, table)
-    query = source_query(f"pg.{_quote(settings.pg_schema)}.{_quote(table)}", partition_by, transform, sort_by)
+    src = f"pg.{_quote(settings.pg_schema)}.{_quote(table)}"
 
     con = connect_with_postgres(settings.pg_dsn)
-    start = time.perf_counter()
-    rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
-                         partition_col=PART_COL if partition_by else None)
-    seconds = time.perf_counter() - start
-    con.close()
+    try:
+        convert, notes = portable_columns(con, src, pg_types)
+        query = source_query(src, partition_by, transform, sort_by, convert)
+        start = time.perf_counter()
+        rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
+                             partition_col=PART_COL if partition_by else None)
+        seconds = time.perf_counter() - start
+    finally:
+        con.close()
 
     m = formats.measure(fmt, dest)
     stats = pg.table_stats(settings, table)
     catalog.record(settings.warehouse, catalog.Conversion(
         source_table=table, format=fmt, location=str(dest),
         options={"target_file_size": target_file_size, "sort_by": sort_by,
-                 "partition_by": partition_by, "transform": transform if partition_by else None},
+                 "partition_by": partition_by, "transform": transform if partition_by else None,
+                 "conversions": notes},
         rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
         metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"],
         write_seconds=seconds, pg_total_bytes=stats["total_bytes"],
@@ -117,5 +156,5 @@ def export_table(
         files=m["data_files"], bytes=m["data_bytes"], seconds=seconds,
         pg_total_bytes=stats["total_bytes"], pg_table_bytes=stats["table_bytes"],
         metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"],
-        file_sizes=m["file_sizes"],
+        file_sizes=m["file_sizes"], conversions=notes,
     )

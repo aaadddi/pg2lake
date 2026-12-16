@@ -10,6 +10,9 @@ than left out.
 | **ClickHouse** (chDB, embedded) | ✓ | ✓ | ✓ | ✗ no reader | ✗ no reader | ✓ | ✓ | ✗ not in chDB |
 | **Spark 4.1** (Docker) | ✓ | ✓ | ✓ | ✗ no reader | ✗ needs lance-spark | ✗ no reader | ✓ | ✓ |
 
+Spark can't read an ORC copy with a `timestamptz` column (its ORC reader has no such type); that copy is left out
+with the reason, and the others still work.
+
 "via pyarrow" means DuckDB has no reader for the format, so the files are scanned by
 `pyarrow.dataset` and handed to DuckDB. The timing includes that, and the UI labels it.
 

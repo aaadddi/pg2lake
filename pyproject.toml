@@ -1,26 +1,38 @@
 [project]
 name = "pg2lake"
 version = "0.1.0"
-description = "Move Postgres tables into a healthy Iceberg lakehouse, and compare the two side by side."
+description = "Copy Postgres tables into Parquet, ORC, Avro, Vortex, Lance, Iceberg and Delta, prove the copies are identical, and compare size, file count and query speed."
 readme = "README.md"
 authors = [
     { name = "Aditya Kashyap", email = "kashyapadiaditya@gmail.com" }
 ]
 requires-python = ">=3.12"
+keywords = ["postgres", "iceberg", "delta-lake", "parquet", "lakehouse", "duckdb"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Database",
+]
+# The base install converts to Parquet, ORC, Avro, Vortex and Arrow IPC, registers Iceberg, and
+# queries with DuckDB. Everything large or optional is an extra.
 dependencies = [
-    "chdb>=4.5.1",
-    "deltalake>=1.7.0",
     "duckdb>=1.4",
     "fastavro>=1.14.0",
-    "pandas>=2.2",
     "psycopg[binary]>=3.2",
     "pyarrow>=26.0.1",
-    "pyiceberg[pyarrow,pyiceberg-core,sql-sqlite]==0.12.0",
-    "pylance>=15.0.0",
-    "pyspark-client==4.1.4",
+    # maintenance.py and tableformats.py rely on 0.12's metadata and transaction behaviour.
+    "pyiceberg[pyarrow,pyiceberg-core,sql-sqlite]>=0.12.0,<0.13",
     "sqlalchemy>=2.1.10",
-    "streamlit>=1.50",
 ]
+
+[project.optional-dependencies]
+delta = ["deltalake>=1.7.0"]
+lance = ["pylance>=15.0.0"]
+clickhouse = ["chdb>=4.5.1"]
+spark = ["pyspark-client==4.1.4"]          # must match the Spark server's version
+ui = ["streamlit>=1.50", "pandas>=2.2"]
+all = ["pg2lake[delta,lance,clickhouse,spark,ui]"]
 
 [project.scripts]
 pg2lake = "pg2lake:main"
@@ -31,5 +43,9 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "pg2lake[all]",
     "pytest>=9.2.0",
 ]
+
+[tool.uv.sources]
+pg2lake = { workspace = true }

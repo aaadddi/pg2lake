@@ -5,7 +5,7 @@ Take a Postgres table, **convert** it into several storage formats, **register**
 then **run the same query everywhere**: check that every format returns the same answer as Postgres, and measure
 what each one costs. Costs include files written, metadata produced, write time, and query time as a median of N runs.
 
-Parked for now: incremental sync, object storage.
+Parked for now: object storage. Direction since 2026-12-16: a pip-installable library for anyone's Postgres, then CDC.
 
 ## Two layers: file format and table format
 The formats in the request are **file formats**: how the bytes of one file are laid out. Iceberg and Delta are
@@ -74,6 +74,37 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
    ✓ Done for Iceberg: `pg2lake doctor --dry-run/--apply` and the Doctor tab; data fingerprinted before/after, rolled
    back on any difference. Delta `optimize` left out on purpose: it would rewrite the Parquet folder shared with the
    Parquet and Iceberg targets.
+8. **Library for any Postgres.** ✓ Done: `pg2lake.connect(url, password=...)`, `--url` / `-W` on every command, a
+   connection form in the UI, extras (`delta`, `lance`, `clickhouse`, `spark`, `ui`), portable types, storage and file
+   counts per format. Left: choose a licence and publish to PyPI.
+9. **CDC:** inserts, updates and deletes in Postgres become queryable in the copies. Design below, not started.
+
+## CDC design (phase 9, draft)
+**Source:** Postgres logical replication with the built-in `pgoutput` plugin: one publication, one replication slot.
+An `updated_at` watermark would be simpler, but it misses deletes and any update that forgets the column.
+
+**What it asks of the user's database**, checked up front by a `pg2lake cdc check`:
+- `wal_level = logical` (needs a restart; a setting on most managed services). The default is `replica`.
+- A role with `REPLICATION`, and permission to create the publication. This is pg2lake's first write to Postgres, so it
+  must be an explicit command, never a side effect.
+- A primary key (or `REPLICA IDENTITY FULL`) on each table, or updates and deletes can't be matched to rows.
+- An unread slot keeps WAL on the server until its disk fills. pg2lake must show the lag, and offer to drop the slot.
+
+**Flow:** create the slot → take the first copy from the slot's snapshot, so nothing is missed or applied twice → read
+changes in commit order → write them, then confirm the position to Postgres. If it crashes in between, changes come
+again, so applying them must be idempotent (latest change per key, by log position).
+
+**Making changes queryable:** the files can't be edited in place, so each table gets one small change log, shared by
+all formats: key, operation, log position, new values. Every copy is then read as *base rows whose key isn't in the log
++ the latest logged version of each key that wasn't deleted*. One mechanism covers all targets, and the same SQL keeps
+working. A periodic compaction folds the log into a new base. For Iceberg, commit the changes as real snapshots.
+
+**To measure:** delay from commit to queryable, query slow-down as the log grows, and when compaction pays for itself.
+
+**Proof:** random inserts, updates and deletes while CDC runs, then `verify` every copy at one log position.
+
+**Hard parts:** schema changes mid-stream, `TRUNCATE`, large unchanged (TOASTed) values that `pgoutput` leaves out,
+and very large transactions.
 
 ## Open questions
 - **Table formats:** Iceberg + Delta + Lance's own? Add DuckLake (DuckDB's catalog-in-SQL format)? Hudi is left out

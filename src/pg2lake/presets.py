@@ -1,5 +1,7 @@
 """Example queries, written so the same SQL runs on Postgres and DuckDB (TPC-H tables)."""
 
+import re
+
 PRESETS: dict[str, dict] = {
     "Revenue by ship mode": {
         "why": "Scans every line item and aggregates. Columnar storage reads only 3 of 16 columns.",
@@ -60,3 +62,57 @@ WHERE l_orderkey = 32
 ORDER BY l_linenumber""",
     },
 }
+
+
+def _tables_of(sql: str) -> set[str]:
+    """Table names after FROM / JOIN (enough for the presets above, which use plain names)."""
+    return set(re.findall(r"\b(?:from|join)\s+([a-z_]\w*)", sql, flags=re.I))
+
+
+def for_tables(settings, tables: list[str]) -> dict[str, dict]:
+    """Example queries that can run on `tables`: the TPC-H ones whose tables are all there, and for
+    every other table a few built from its own columns (count, group by, monthly trend)."""
+    have = set(tables)
+    out = {n: p for n, p in PRESETS.items() if _tables_of(p["sql"]) <= have}
+    covered = {t for p in out.values() for t in _tables_of(p["sql"])}
+    for t in tables:
+        if t not in covered:
+            out.update(_generated(settings, t))
+    return out
+
+
+def _generated(settings, table: str) -> dict[str, dict]:
+    """Examples for one table, from its column types and Postgres's own statistics (pg_stats)."""
+    from . import pg
+
+    def q(name):
+        return '"' + name.replace('"', '""') + '"'
+
+    cols = pg.columns(settings, table)
+    with pg.connect(settings) as conn, conn.cursor() as cur:
+        cur.execute("SELECT attname, n_distinct FROM pg_stats WHERE schemaname = %s AND tablename = %s",
+                    (settings.pg_schema, table))
+        distinct = dict(cur.fetchall())
+    # A measure: something to add up. Ids are numbers too, but their sum means nothing.
+    numbers = [c for c, t in cols if t in ("numeric", "double precision", "integer", "bigint", "smallint")
+               and not c.lower().endswith("id")]
+    groups = [c for c, t in cols if t in ("text", "character varying", "character", "boolean", "USER-DEFINED")
+              and 2 <= distinct.get(c, 0) <= 50]
+    times = [c for c, t in cols if t == "date" or t.startswith("timestamp")]
+    measure = f", SUM({q(numbers[0])}) AS total_{re.sub(r'[^A-Za-z0-9_]', '_', numbers[0])}" if numbers else ""
+
+    out = {f"{table}: count rows": {
+        "why": "The simplest scan. Columnar copies can answer it from metadata alone.",
+        "sql": f"SELECT COUNT(*) AS n\nFROM {q(table)}"}}
+    if groups:
+        g = groups[0]
+        out[f"{table}: by {g}"] = {
+            "why": f"Groups the whole table by {g}. Columnar copies read only the columns used.",
+            "sql": f"SELECT {q(g)}, COUNT(*) AS n{measure}\nFROM {q(table)}\nGROUP BY {q(g)}\nORDER BY n DESC"}
+    if times:
+        d = times[0]
+        out[f"{table}: per month"] = {
+            "why": f"A dashboard-style trend over {d} (months in UTC).",
+            "sql": f"SELECT CAST(DATE_TRUNC('month', {q(d)}) AS DATE) AS month, COUNT(*) AS n{measure}\n"
+                   f"FROM {q(table)}\nGROUP BY 1\nORDER BY 1"}
+    return out

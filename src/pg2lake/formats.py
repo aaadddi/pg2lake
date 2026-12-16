@@ -85,9 +85,16 @@ def location(out_dir: Path, fmt: str, table: str) -> Path:
     return out_dir / fmt / (f"{table}.lance" if fmt == "lance" else table)
 
 
+def writable() -> list[str]:
+    """Formats this install can write: all of them, except Lance without the `lance` extra."""
+    from importlib.util import find_spec
+
+    return [n for n in FORMATS if n != "lance" or find_spec("lance")]
+
+
 def parse_formats(text: str) -> list[str]:
-    """"orc,avro" or "all" -> a list of format names; rejects unknown names."""
-    names = list(FORMATS) if text.strip() == "all" else [n.strip() for n in text.split(",") if n.strip()]
+    """"orc,avro" or "all" (every format this install can write) -> format names; rejects unknown names."""
+    names = writable() if text.strip() == "all" else [n.strip() for n in text.split(",") if n.strip()]
     for n in names:
         get_format(n)
     return names
@@ -111,6 +118,8 @@ def write(
     (Parquet only); that column is not written into the files.
     """
     f = get_format(fmt)
+    if fmt not in writable():
+        raise ImportError('Writing Lance needs the lance extra: pip install "pg2lake[lance]"')
     if partition_col and not f.supports_partitioning:
         raise ValueError(f"Partitioning is only supported for parquet, not {fmt}")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -133,6 +142,16 @@ def write(
 def _batches(con, query: str) -> pa.RecordBatchReader:
     """Stream the query result as Arrow record batches of BATCH_ROWS rows (never the whole table)."""
     return con.sql(query).to_arrow_reader(BATCH_ROWS)
+
+
+def _at_least_one(reader: pa.RecordBatchReader):
+    """The reader's batches, or one empty batch if there are none: an empty table still gets one
+    file, which carries its schema, so the copy can be queried."""
+    n = 0
+    for n, batch in enumerate(reader, 1):
+        yield batch
+    if n == 0:
+        yield pa.RecordBatch.from_pylist([], schema=reader.schema)
 
 
 def _write_parquet(con, query, dest, target_bytes, partition_col) -> int:
@@ -175,7 +194,7 @@ def _write_orc(con, query, dest, target_bytes, _) -> int:
     reader = _batches(con, query)
     roller, rows, writer, path = _Roller(dest, ".orc"), 0, None, None
     stripe = int(min(64 * 1024 * 1024, max(target_bytes, 1024 * 1024)))
-    for batch in reader:
+    for batch in _at_least_one(reader):
         if writer is None:
             path = roller.next_path()
             writer = orc.ORCWriter(str(path), compression="zstd", stripe_size=stripe)
@@ -194,7 +213,7 @@ def _write_arrow(con, query, dest, target_bytes, _) -> int:
     reader = _batches(con, query)
     opts = pa.ipc.IpcWriteOptions(compression="zstd")
     roller, rows, writer, sink = _Roller(dest, ".arrow"), 0, None, None
-    for batch in reader:
+    for batch in _at_least_one(reader):
         if writer is None:
             sink = pa.OSFile(str(roller.next_path()), "wb")
             writer = pa.ipc.new_file(sink, reader.schema, options=opts)
@@ -262,7 +281,7 @@ def _write_avro(con, query, dest, target_bytes, _) -> int:
     reader = _batches(con, query)
     parsed = fastavro.parse_schema(avro_schema(reader.schema))
     roller, rows, fh, writer = _Roller(dest, ".avro"), 0, None, None
-    for batch in reader:
+    for batch in _at_least_one(reader):
         if writer is None:
             fh = open(roller.next_path(), "wb")
             writer = fastavro.write.Writer(fh, parsed, codec="deflate")
@@ -305,7 +324,7 @@ def _write_vortex(con, query, dest, target_bytes, _) -> int:
         rows_per_file = max(10_000, int(pending_rows * target_bytes / max(probe.stat().st_size, 1)))
         probe.unlink()
 
-    for batch in reader:
+    for batch in _at_least_one(reader):
         pending.append(batch)
         pending_rows += batch.num_rows
         rows += batch.num_rows
@@ -314,7 +333,7 @@ def _write_vortex(con, query, dest, target_bytes, _) -> int:
         if rows_per_file is not None and pending_rows >= rows_per_file:
             copy(pending, roller.next_path())
             pending, pending_rows = [], 0
-    if pending_rows:
+    if pending_rows or roller.n == 0:
         copy(pending, roller.next_path())
     out.close()
     return rows
@@ -396,7 +415,7 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
     import pyarrow.dataset as pads
 
     con.register(alias, pads.dataset(str(dest), format="ipc" if fmt == "arrow" else "orc"))
-    return alias
+    return '"' + alias.replace('"', '""') + '"'
 
 
 def parquet_files(dest: Path) -> list[str]:

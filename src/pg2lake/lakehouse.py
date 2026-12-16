@@ -21,6 +21,7 @@ from pyiceberg.transforms import DayTransform, IdentityTransform, MonthTransform
 
 from . import formats
 from .config import Settings
+from .duck import connect as connect_duckdb
 from .duck import load_extension
 
 # pg2lake's --transform names -> PyIceberg partition transforms (same meaning as export.TRANSFORMS).
@@ -165,7 +166,7 @@ def connect(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, str]:
     That lets the exact same SQL run against Postgres and against the lakehouse.
     Returns (connection, how) where `how` says which reader is in use.
     """
-    con = duckdb.connect()
+    con = connect_duckdb()
     catalog = get_catalog(settings)
     names = [name for _, name in catalog.list_tables(settings.namespace)]
     try:
@@ -231,7 +232,11 @@ def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckd
         targets.setdefault("delta", []).append(c.source_table)
     for c in catalog.current(settings.warehouse):
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
-        src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")
-        con.execute(f'CREATE OR REPLACE VIEW "{c.format}"."{c.source_table}" AS SELECT * FROM {src}')
+        try:
+            src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")
+            con.execute(f'CREATE OR REPLACE VIEW "{c.format}"."{c.source_table}" AS SELECT * FROM {src}')
+        except Exception as e:   # one unreadable copy must not hide the others
+            problems[f"{c.format}.{c.source_table}"] = f"{type(e).__name__}: {str(e).splitlines()[0]}"
+            continue
         targets.setdefault(c.format, []).append(c.source_table)
     return con, targets

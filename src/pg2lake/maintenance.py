@@ -31,12 +31,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import duckdb
 import pyarrow as pa
 
 from . import doctor
 from .compare import RunResult, compare
 from .config import Settings
+from .duck import connect as connect_duckdb
 from .duck import load_extension
 
 # Transform -> the next coarser one (None = unpartitioned), and roughly how many old
@@ -160,7 +160,7 @@ def _fingerprint_sql(schema: pa.Schema, source: str) -> str:
 
 def fingerprint(metadata_location: str, schema: pa.Schema) -> tuple[RunResult, float]:
     """Fingerprint an Iceberg table version with DuckDB; also returns the seconds the full scan took."""
-    con = duckdb.connect()
+    con = connect_duckdb()
     load_extension(con, "iceberg")
     sql = _fingerprint_sql(schema, f"iceberg_scan('{metadata_location.removeprefix('file://')}')")
     start = time.perf_counter()

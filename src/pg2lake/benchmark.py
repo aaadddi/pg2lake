@@ -25,11 +25,11 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import catalog
 from .config import Settings
 from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
-from .runner import all_keys, run_all, split_key, summary_rows, target_label, unsupported_keys
+from .runner import all_keys, run_all, split_key, summary_rows, unsupported_keys
+from .storage import rows as storage
 
 BENCH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS benchmarks (
@@ -105,55 +105,14 @@ def environment(settings: Settings, engines: dict[str, Engine]) -> dict:
     except Exception:
         env["postgres"] = None
     try:
-        env["git_commit"] = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
-                                           text=True, cwd=settings.home, timeout=5).stdout.strip() or None
+        # Only from a source checkout: an installed package may sit inside someone else's repository.
+        root = Path(__file__).resolve().parents[2]
+        if (root / ".git").exists() and (root / "src" / "pg2lake").exists():
+            env["git_commit"] = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                                               text=True, cwd=root, timeout=5).stdout.strip() or None
     except Exception:
         env["git_commit"] = None
     return env
-
-
-def storage(settings: Settings, pg_sizes: dict[str, int] | None = None) -> list[dict]:
-    """One row per table x format from the catalog, plus Iceberg/Delta metadata on top of Parquet.
-
-    `pg_sizes` ({table: bytes}) gives the Postgres size to compare with; by default the size
-    recorded with each conversion is used. Iceberg and Delta rows count only their metadata as
-    their own: their data files are the Parquet copy's.
-    """
-    from .tableformats import REGISTRABLE, status
-
-    rows = []
-    for c in catalog.current(settings.warehouse):
-        pg_bytes = (pg_sizes or {}).get(c.source_table, c.pg_total_bytes)
-        opts = []
-        if c.options.get("sort_by"):
-            opts.append("sorted by " + ", ".join(c.options["sort_by"]))
-        if c.options.get("partition_by"):
-            opts.append(f"{c.options['transform']}({c.options['partition_by']})")
-        rows.append({
-            "table": c.source_table, "format": c.format, "label": FORMATS[c.format].label, "kind": "file format",
-            "rows": c.rows, "data_files": c.data_files, "data_bytes": c.data_bytes,
-            "avg_file_bytes": round(c.data_bytes / max(c.data_files, 1)),
-            "metadata_files": c.metadata_files, "metadata_bytes": c.metadata_bytes,
-            "write_seconds": round(c.write_seconds, 3),
-            "smaller_than_postgres": round(pg_bytes / c.data_bytes, 2) if pg_bytes and c.data_bytes else None,
-            "options": ", ".join(opts),
-        })
-        if c.format != "parquet":
-            continue
-        for tf in REGISTRABLE:
-            st = status(settings, c.source_table, tf)
-            if not st.ok:
-                continue
-            rows.append({
-                "table": c.source_table, "format": tf, "label": target_label(tf), "kind": "table format",
-                "rows": c.rows, "data_files": st.data_files, "data_bytes": c.data_bytes,
-                "avg_file_bytes": round(c.data_bytes / max(st.data_files, 1)),
-                "metadata_files": st.metadata_files, "metadata_bytes": st.metadata_bytes,
-                "write_seconds": round(st.register_seconds, 3) if st.register_seconds is not None else None,
-                "smaller_than_postgres": round(pg_bytes / c.data_bytes, 2) if pg_bytes and c.data_bytes else None,
-                "options": "same files as Parquet; write time = register time",
-            })
-    return rows
 
 
 def run(settings: Settings, engines: dict[str, Engine], queries: dict[str, str], keys: list[str] | None = None,

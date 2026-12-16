@@ -19,10 +19,22 @@ def connect(settings: Settings, read_only: bool = True, timeout_s: int = 120):
         conn.read_only = read_only
         with conn.cursor() as cur:
             cur.execute(f"SET statement_timeout = {int(timeout_s * 1000)}")
+            cur.execute("SET TIME ZONE 'UTC'")   # like every other engine here (duck.connect)
+            # Unqualified table names mean the configured schema, as they do in every copy.
+            cur.execute("SELECT set_config('search_path', quote_ident(%s) || ', public', false)",
+                        (settings.pg_schema,))
         yield conn
     finally:
         conn.rollback()
         conn.close()
+
+
+def list_schemas(settings: Settings) -> list[str]:
+    """Schemas that hold at least one table this user can see (no system schemas), sorted."""
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT table_schema FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
+                    "AND table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1")
+        return [r[0] for r in cur.fetchall()]
 
 
 def list_tables(settings: Settings) -> list[str]:
@@ -54,10 +66,14 @@ def table_stats(settings: Settings, table: str) -> dict:
     """Row estimate and on-disk size (table + indexes + TOAST)."""
     with connect(settings) as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT c.reltuples::bigint, pg_total_relation_size(c.oid), "
-            "pg_relation_size(c.oid), pg_indexes_size(c.oid) "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = %s AND c.relname = %s",
+            # A partitioned table holds nothing itself: add up its leaf partitions.
+            "WITH t AS (SELECT c.oid, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "           WHERE n.nspname = %s AND c.relname = %s), "
+            "parts AS (SELECT oid FROM t WHERE relkind <> 'p' "
+            "          UNION ALL SELECT p.relid FROM t, pg_partition_tree(t.oid) p WHERE t.relkind = 'p' AND p.isleaf) "
+            "SELECT SUM(GREATEST(c.reltuples, 0))::bigint, SUM(pg_total_relation_size(c.oid))::bigint, "
+            "       SUM(pg_relation_size(c.oid))::bigint, SUM(pg_indexes_size(c.oid))::bigint "
+            "FROM parts JOIN pg_class c ON c.oid = parts.oid HAVING COUNT(*) > 0",
             (settings.pg_schema, table),
         )
         row = cur.fetchone()

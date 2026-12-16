@@ -65,7 +65,7 @@ share the same files:
 | Partitioning | reused from the Parquet conversion (`year(l_shipdate)`) | the `__pg2lake_part` hive folders | none |
 | Min/max for text columns | yes | no (delta-rs records none) | n/a |
 
-`pg2lake register TABLE --as iceberg,delta` (or the Formats tab) registers the latest Parquet
+`pg2lake register TABLE --as iceberg,delta` (or the Convert tab) registers the latest Parquet
 conversion and records the registration in the catalog.
 
 ### Status: when is a registered table safe to query?

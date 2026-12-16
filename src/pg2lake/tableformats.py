@@ -40,6 +40,18 @@ def _files_under(path: Path) -> tuple[int, int]:
     return len(files), sum(p.stat().st_size for p in files)
 
 
+def parse_registrable(text: str) -> list[str]:
+    """"iceberg,delta" or "all" -> table formats that can be registered; rejects other names."""
+    from importlib.util import find_spec
+
+    can = [n for n in REGISTRABLE if n != "delta" or find_spec("deltalake")]
+    names = can if text.strip() == "all" else [t.strip() for t in text.split(",") if t.strip()]
+    bad = [n for n in names if n not in REGISTRABLE]
+    if bad:
+        raise ValueError(f"Can register as {', '.join(REGISTRABLE)} or all, not {', '.join(bad)}")
+    return names
+
+
 def iceberg_metadata_refs(tbl) -> set[Path]:
     """Metadata files an Iceberg table still uses: the current metadata.json and those in its
     log, the manifest list of each snapshot, and every manifest they list."""
@@ -95,7 +107,10 @@ def register(settings: Settings, table: str, table_format: str) -> catalog.Regis
     else:
         # delta-rs logs a warning per text column per file: it collects no min/max for strings.
         os.environ.setdefault("RUST_LOG", "error")
-        from deltalake import DeltaTable, Field, Schema, convert_to_deltalake
+        try:
+            from deltalake import DeltaTable, Field, Schema, convert_to_deltalake
+        except ImportError:
+            raise ImportError('Delta needs the delta extra: pip install "pg2lake[delta]"') from None
 
         log = root / "_delta_log"
         if log.exists():
@@ -127,6 +142,8 @@ class Status:
     detail: str = ""
     location: str = ""
     data_files: int = 0
+    data_bytes: int = 0
+    shares_parquet: bool = False    # its data files are the Parquet copy's, not its own
     metadata_files: int = 0
     metadata_bytes: int = 0
     register_seconds: float | None = None
@@ -151,7 +168,23 @@ def _changed(files: list[tuple[str, int]]) -> tuple[int, int]:
 
 
 def status(settings: Settings, table: str, table_format: str) -> Status:
-    """Is `table` usable as `table_format`? Every data file it references must still exist."""
+    """Is `table` usable as `table_format`? Every data file it references must still exist.
+
+    Never raises for a damaged table: unreadable metadata is "broken", so one bad table can't stop
+    an engine from opening all the others.
+    """
+    if table_format not in TABLE_FORMATS:
+        raise ValueError(f"Unknown table format {table_format!r}")
+    try:
+        return _status(settings, table, table_format)
+    except ImportError as e:
+        return Status(table_format, "not installed", f"{e.name} is not installed: "
+                      f'pip install "pg2lake[{table_format}]"')
+    except Exception as e:
+        return Status(table_format, "broken", f"metadata can't be read ({type(e).__name__}: {e}); register again")
+
+
+def _status(settings: Settings, table: str, table_format: str) -> Status:
     reg = catalog.latest_registration(settings.warehouse, table, table_format) if table_format in REGISTRABLE else None
     s = Status(table_format, "not registered")
     orphans = 0
@@ -172,13 +205,12 @@ def status(settings: Settings, table: str, table_format: str) -> Status:
         s.metadata_files, s.metadata_bytes, orphans = iceberg_metadata(tbl)
         s.location, s.data_files, s.versions = tbl.metadata_location, len(files), len(tbl.metadata.snapshots)
     elif table_format == "delta":
-        from deltalake import DeltaTable
-
         conv = catalog.current(settings.warehouse, table, "parquet")
         root = Path(conv[0].location) if conv else None
         if root is None or not (root / "_delta_log").exists():
             return s
         import pyarrow as pa
+        from deltalake import DeltaTable
 
         dt = DeltaTable(str(root))
         adds = pa.table(dt.get_add_actions(flatten=True)).select(["path", "size_bytes"]).to_pylist()
@@ -187,11 +219,11 @@ def status(settings: Settings, table: str, table_format: str) -> Status:
         meta_dir = root / "_delta_log"
         s.location, s.data_files, s.versions = str(root), len(files), dt.version() + 1
     elif table_format == "lance":
-        import lance
-
         conv = catalog.current(settings.warehouse, table, "lance")
         if not conv:
             return Status("lance", "not converted")
+        import lance
+
         ds = lance.dataset(conv[0].location)
         root = Path(conv[0].location)
         s.location, s.versions = str(root), len(ds.versions())
@@ -208,6 +240,9 @@ def status(settings: Settings, table: str, table_format: str) -> Status:
         s.metadata_files, s.metadata_bytes = _files_under(meta_dir)
     missing, changed = _changed(files)
     current = catalog.current(settings.warehouse, table, "parquet")
+    s.data_bytes = sum(size for _, size in files)
+    s.shares_parquet = bool(current and files) and all(
+        Path(f.removeprefix("file://")).is_relative_to(current[0].location) for f, _ in files)
     if missing or changed:
         s.state = "broken"
         s.detail = (f"{missing} of {len(files)} data files gone, {changed} changed size since registering; "

@@ -1,0 +1,167 @@
+"""The Python API: everything the command line does, on one object.
+
+    import pg2lake
+
+    lake = pg2lake.connect("postgresql://me@db.example.com:5432/shop", password="...")
+    lake.tables()                                   # what is in Postgres
+    lake.convert("orders", formats="all")           # write every format
+    lake.register("orders")                         # Iceberg + Delta over the Parquet copy
+    lake.storage("orders")                          # bytes and files per format, vs Postgres
+    lake.verify("orders")                           # is every copy identical?
+    lake.query("SELECT count(*) FROM orders")       # same SQL everywhere, timed and checked
+
+Methods return plain lists of dicts, so `pandas.DataFrame(lake.storage())` just works.
+Postgres is only ever read: every connection is read-only.
+"""
+
+from pathlib import Path
+
+from . import pg
+from .config import Settings, describe, make_settings
+
+
+def connect(url: str | None = None, *, password: str | None = None, schema: str | None = None,
+            home: str | Path | None = None) -> "Lake":
+    """Connect to a Postgres database and return its Lake. Fails here if it can't be reached.
+
+    url       postgresql://user:password@host:5432/dbname?sslmode=require, or "host=... dbname=..."
+              (default: PG2LAKE_PG_DSN)
+    password  given separately, it needs no percent-encoding. PGPASSWORD and ~/.pgpass work too.
+    schema    Postgres schema to read (default "public")
+    home      folder for the copies and catalogs (default: pg2lake-data/<host>-<db>-<schema>-<id>/)
+    """
+    lake = Lake(make_settings(url, password, schema, home))
+    lake.tables()
+    return lake
+
+
+class Lake:
+    """One Postgres schema and the copies made from it. Create it with pg2lake.connect()."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._engines: dict = {}
+
+    def __repr__(self) -> str:
+        return f"<pg2lake.Lake {describe(self.settings)} schema={self.settings.pg_schema!r} home={str(self.settings.home)!r}>"
+
+    def __enter__(self) -> "Lake":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release the query engines. The copies stay on disk."""
+        for e in self._engines.values():
+            e.close()
+        self._engines = {}
+
+    def _open(self, engines) -> dict:
+        """The requested engines, opened on first use and again after the copies change."""
+        from .engines import pick, open_engines
+
+        for name in pick(engines):
+            if name not in self._engines:
+                self._engines.update(open_engines(self.settings, [name]))
+        return {n: self._engines[n] for n in pick(engines)}
+
+    def _targets(self, tables: str | list[str] | None) -> list[str]:
+        if tables is None:
+            return self.tables()
+        return [tables] if isinstance(tables, str) else list(tables)
+
+    # ---- Postgres
+
+    def schemas(self) -> list[str]:
+        """Schemas in this database that hold tables."""
+        return pg.list_schemas(self.settings)
+
+    def tables(self) -> list[str]:
+        """Tables in the connected schema."""
+        return pg.list_tables(self.settings)
+
+    # ---- copies
+
+    def convert(self, tables: str | list[str] | None = None, formats: str | list[str] = "parquet", *,
+                target_file_size: str = "256MB", partition_by: str | None = None, transform: str = "month",
+                sort_by: str | list[str] | None = None) -> list[dict]:
+        """Copy tables (default: all) into file formats ("all", "parquet,orc" or a list)."""
+        from dataclasses import asdict
+
+        from .export import export_table
+        from .formats import get_format, parse_formats
+
+        fmts = parse_formats(formats if isinstance(formats, str) else ",".join(formats))
+        sort = [sort_by] if isinstance(sort_by, str) else sort_by
+        out = []
+        for t in self._targets(tables):
+            for f in fmts:
+                part = partition_by if get_format(f).supports_partitioning else None
+                out.append(asdict(export_table(self.settings, t, fmt=f, target_file_size=target_file_size,
+                                               partition_by=part, transform=transform, sort_by=sort)))
+        self.close()   # engines hold views over the previous copies
+        return out
+
+    def register(self, tables: str | list[str] | None = None, table_formats: str | list[str] = "all") -> list[dict]:
+        """Make Iceberg and/or Delta tables over the Parquet copies (metadata only, no data copied)."""
+        from dataclasses import asdict
+
+        from .tableformats import parse_registrable, register
+
+        tfs = parse_registrable(table_formats if isinstance(table_formats, str) else ",".join(table_formats))
+        out = [asdict(register(self.settings, t, tf)) for t in self._targets(tables) for tf in tfs]
+        self.close()
+        return out
+
+    def storage(self, table: str | None = None) -> list[dict]:
+        """Bytes and number of files per format next to Postgres, per table (see storage.report)."""
+        from .storage import report
+
+        return report(self.settings, table)
+
+    # ---- checks and queries
+
+    def verify(self, tables: str | list[str] | None = None, engines: str | list[str] = "duckdb") -> list[dict]:
+        """Compare every copy with Postgres: one dict per table x engine x copy, with `ok` and `detail`."""
+        from .runner import all_keys, target_label, verify_all
+
+        eng = self._open(engines)
+        have = {t for e in eng.values() for ts in e.targets.values() for t in ts}
+        wanted = sorted(have) if tables is None else self._targets(tables)
+        out = [{"table": name.split(".", 1)[1], "target": f"{name.split('.', 1)[0]} ({e.label})", "ok": False,
+                "detail": why} for e in eng.values() for name, why in e.problems.items()
+               if name.split(".", 1)[1] in wanted or tables is None]
+        for t in wanted:
+            if t not in have and not any(r["table"] == t for r in out):
+                raise ValueError(f"No converted copies of {t}. Convert it first.")
+            out += [{"table": t, "target": target_label(k), "ok": ok, "detail": msg}
+                    for k, ok, msg in verify_all(self.settings, eng, t, all_keys(eng, t))]
+        return out
+
+    def query(self, sql: str, engines: str | list[str] = "duckdb", targets: list[str] | None = None,
+              runs: int = 3) -> list[dict]:
+        """Run one SELECT on Postgres and on every copy: timings and whether each result matches."""
+        from .compare import check_sql
+        from .runner import all_keys, run_all, split_key, summary_rows
+
+        eng = self._open(engines)
+        keys = [k for k in all_keys(eng) if targets is None or split_key(k)[1] in targets]
+        return summary_rows(run_all(self.settings, eng, check_sql(sql), keys, runs=runs))
+
+    def sql(self, sql: str, target: str = "parquet", engine: str = "duckdb") -> list[dict]:
+        """Run one SELECT on a single copy and return its rows (up to 10,000)."""
+        eng = self._open(engine)[engine]
+        if target not in eng.targets:
+            raise ValueError(f"No {target} copies readable by {engine}; available: {', '.join(eng.targets) or 'none'}")
+        r = eng.run(sql, target, runs=1)
+        if r.error:
+            raise RuntimeError(r.error)
+        return [dict(zip(r.columns, row)) for row in r.rows]
+
+    def doctor(self, table: str, **options) -> dict:
+        """Health score, checks and recommendations for an Iceberg table (see doctor.diagnose)."""
+        from . import doctor, lakehouse
+
+        tbl = lakehouse.get_catalog(self.settings).load_table((self.settings.namespace, table))
+        return doctor.diagnose(doctor.gather(tbl, name=table), **options).to_dict()

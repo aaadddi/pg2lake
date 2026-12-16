@@ -52,6 +52,11 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   `data/` and `metadata/` only. Fingerprint before/after; on difference, drop + `register_table(old metadata.json)`.
   Results in `pg2lake.db` table `maintenance`. Re-register deletes `data/`. UI Doctor tab (replaced Iceberg layout).
   SF1 result: 60 → 100, 84 → 7 files, but local queries not faster (honest; small files hurt on object storage).
+- Phase 8 done (2026-12-16, new direction: a pip library for anyone's Postgres): `api.py` (`pg2lake.connect()` → `Lake`),
+  `config.make_settings(url, password, schema, home)`, `--url/-W/--schema/--home` on every command, UI connection form
+  (session only). Each database gets `pg2lake-data/<slug>/`; the local Docker default keeps `./out` + `./warehouse`.
+  `catalog.claim` stops two databases sharing a folder. `storage.py` + Storage tab: size and file counts. UI tabs: Query,
+  Storage, Benchmark (was Compare), Convert (was Formats), Doctor. Optional packages are extras: import them lazily.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
@@ -85,6 +90,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   metadata only, never files, so orphan removal is ours.
 - Spark only sees `out/`/`warehouse/` of this repo: `SparkEngine` checks `docker inspect` mounts and lists copies
   elsewhere (e.g. a `PG2LAKE_OUT` scratch home) as problems instead of failing at query time.
+- Real schemas break what TPC-H doesn't: `export.portable_columns` casts uuid/enum/time/interval to text and arrays to
+  JSON; `numeric` without precision is DOUBLE in DuckDB. All sessions run in UTC. ClickHouse `LENGTH` counts bytes: use
+  `CHAR_LENGTH`. Postgres `SUM(real)` is single precision. Quote every identifier. Test with `PG2LAKE_TEST_PG` set.
+- DuckDB's Postgres connection errors contain the whole DSN with password: `config.redact`. Never print `pg_dsn`.
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup
@@ -96,8 +105,8 @@ Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transf
 Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables into six file formats (Parquet, ORC, Avro, Vortex,
 Lance, Arrow IPC), register them (one pg2lake catalog + Iceberg/Delta/Lance table formats), run the same query on every
 format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
-record files/metadata/time metrics. Phases 1–7 are done. Candidates next: naive-vs-smart export
-benchmark, MinIO/S3 storage (where layout fixes should show up in query time), incremental sync.
+record files/metadata/time metrics. Phases 1–8 are done. Next: publish to PyPI
+(licence needed), then CDC (SCOPE.md, phase 9). Later: MinIO/S3 storage, naive-vs-smart export benchmark.
 
 ## Working style
 - Validate claims with numbers; keep the honest counterexamples (Postgres wins point lookups).

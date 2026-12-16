@@ -22,7 +22,9 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 
 | Module | Role |
 |---|---|
-| `config.py` | `Settings` from `PG2LAKE_*` environment variables. All paths absolute. |
+| `api.py` | The Python API: `pg2lake.connect()` returns a `Lake`. |
+| `config.py` | `Settings` from a URL and password (API, `--url`, UI form) or `PG2LAKE_*` variables; one folder per database; password redaction. |
+| `storage.py` | Disk use and number of files per format, next to Postgres. |
 | `pg.py` | psycopg connections to Postgres: read-only, with a statement timeout. |
 | `duck.py` | DuckDB connections with the Postgres extension attached, and extension loading. |
 | `export.py` | Postgres → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |

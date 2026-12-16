@@ -151,7 +151,11 @@ def _norm(v):
     if isinstance(v, float):
         return v
     if isinstance(v, dt.datetime):
-        if v.tzinfo is None and v.time() == dt.time(0):
+        # A moment in time, whatever zone the engine labels it with. Some engines return zone-less
+        # values as UTC or drop the zone (Avro), so a value without a zone is read as UTC.
+        if v.tzinfo is not None:
+            v = v.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        if v.time() == dt.time(0):
             return v.date().isoformat()  # Postgres date_trunc gives a timestamp, DuckDB a date
         return v.isoformat()
     if isinstance(v, dt.date):
@@ -206,8 +210,15 @@ def _same(a, b) -> bool:
         return False
     if isinstance(a, (float, Decimal)) and isinstance(b, (float, Decimal)):
         # at least one side is floating point (e.g. AVG): allow rounding noise
-        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
+        fa, fb = float(a), float(b)
+        return (math.isnan(fa) and math.isnan(fb)) or math.isclose(fa, fb, rel_tol=1e-9, abs_tol=1e-9)
     return a == b
+
+
+def _empty_fingerprint(r: RunResult) -> bool:
+    """A table fingerprint (verify_sql) of zero rows. SUM / MIN of nothing is NULL in Postgres but
+    0 or 1970-01-01 in ClickHouse, so only the row count can be compared."""
+    return bool(r.columns) and r.columns[0] == "row_count" and len(r.rows) == 1 and r.rows[0][0] == 0
 
 
 def compare(a: RunResult, b: RunResult) -> tuple[bool, str]:
@@ -218,6 +229,8 @@ def compare(a: RunResult, b: RunResult) -> tuple[bool, str]:
         return False, f"Results over {MAX_ROWS:,} rows are not compared."
     if len(a.columns) != len(b.columns):
         return False, f"Different column counts: {len(a.columns)} vs {len(b.columns)}."
+    if _empty_fingerprint(a) and _empty_fingerprint(b):
+        return True, "Identical results (both tables are empty)."
     if len(a.rows) != len(b.rows):
         return False, f"Different row counts: {len(a.rows):,} vs {len(b.rows):,}."
     ra = sorted((tuple(_norm(v) for v in r) for r in a.rows), key=_sort_key)
@@ -234,21 +247,39 @@ def compare(a: RunResult, b: RunResult) -> tuple[bool, str]:
 NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "real", "double precision"}
 TIME_TYPES = {"date", "timestamp without time zone", "timestamp with time zone"}
 TEXT_TYPES = {"text", "character varying", "character"}
+# Everything else (uuid, json, arrays, enums, ...) is fingerprinted by its non-null count only.
+VALUE_CHECKED = NUMERIC_TYPES | TIME_TYPES | TEXT_TYPES | {"boolean"}
+
+
+def weak_note(settings: Settings, table: str) -> str:
+    """" (non-null count only for: a, b)" for columns whose values the fingerprint can't check."""
+    weak = [n for n, t in pg.columns(settings, table) if t not in VALUE_CHECKED]
+    return f" Non-null count only for: {', '.join(weak)}." if weak else ""
+
+
+def _quote(name: str) -> str:
+    """Quote an identifier (embedded quotes doubled)."""
+    return '"' + name.replace('"', '""') + '"'
 
 
 def verify_sql(settings: Settings, table: str) -> str:
     """One query, valid in both engines, that fingerprints a table's contents."""
     parts = ["COUNT(*) AS row_count"]
     for name, typ in pg.columns(settings, table):
-        q = '"' + name.replace('"', '""') + '"'
-        if typ in NUMERIC_TYPES:
-            parts.append(f"SUM({q}) AS sum_{name}")
+        q = _quote(name)
+        if typ == "real":
+            # Postgres sums `real` in single precision; * 1.0 makes every engine use double.
+            parts.append(f"SUM({q} * 1.0) AS {_quote('sum_' + name)}")
+        elif typ in NUMERIC_TYPES:
+            parts.append(f"SUM({q}) AS {_quote('sum_' + name)}")
         elif typ in TIME_TYPES:
-            parts += [f"MIN({q}) AS min_{name}", f"MAX({q}) AS max_{name}"]
+            parts += [f"MIN({q}) AS {_quote('min_' + name)}", f"MAX({q}) AS {_quote('max_' + name)}"]
         elif typ in TEXT_TYPES:
-            parts.append(f"SUM(LENGTH({q})) AS len_{name}")
-        parts.append(f"COUNT({q}) AS nonnull_{name}")
-    return f'SELECT {", ".join(parts)} FROM "{table}"'
+            parts.append(f"SUM(CHAR_LENGTH({q})) AS {_quote('len_' + name)}")
+        elif typ == "boolean":
+            parts.append(f"SUM(CASE WHEN {q} THEN 1 ELSE 0 END) AS {_quote('true_' + name)}")
+        parts.append(f"COUNT({q}) AS {_quote('nonnull_' + name)}")
+    return f"SELECT {', '.join(parts)} FROM {_quote(table)}"
 
 
 def verify_table(settings: Settings, table: str, con=None, target: str | None = None,

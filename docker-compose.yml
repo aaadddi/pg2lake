@@ -3,7 +3,7 @@
 #
 #   docker compose up -d spark      # run from the repository root (uses $PWD)
 #
-# out/ and warehouse/ are mounted read-only at the SAME absolute paths as on the host:
+# out/, warehouse/ and pg2lake-data/ (copies of other databases) are mounted read-only at the SAME absolute paths as on the host:
 # Iceberg metadata stores absolute file:// paths, so Spark must see the files where they are.
 # The first start downloads the Iceberg, Delta and Avro jars from Maven Central (kept in a volume).
 services:
@@ -36,6 +36,7 @@ services:
     volumes:
       - ${PWD}/out:${PWD}/out:ro
       - ${PWD}/warehouse:${PWD}/warehouse:ro
+      - ${PWD}/pg2lake-data:${PWD}/pg2lake-data:ro
       - pg2lake-spark-ivy:/ivy
 
 volumes:

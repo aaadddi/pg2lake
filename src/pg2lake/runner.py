@@ -121,8 +121,9 @@ def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list
 
 def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str]) -> list[tuple[str, bool, str]]:
     """Fingerprint `table` in Postgres once, then check each key's copy against it."""
-    from .compare import verify_sql
+    from .compare import verify_sql, weak_note
 
+    weak = weak_note(settings, table)
     sql = verify_sql(settings, table)
     pg_res = run_postgres(settings, sql, runs=1)
     out = []
@@ -135,7 +136,7 @@ def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys:
         ok, msg = compare(pg_res, r)
         if ok:
             msg = (f"{pg_res.rows[0][0]:,} rows match; {len(pg_res.columns)} column fingerprints "
-                   "(sums, min/max, lengths, null counts) match.")
+                   "(sums, min/max, lengths, null counts) match." + weak)
         out.append((key, ok, msg))
     return out
 

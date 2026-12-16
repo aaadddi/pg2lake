@@ -9,7 +9,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .config import get_settings
+from .config import Settings, make_settings
+
+# --url / --password / --schema / --home of the running command (set by main).
+_CONNECTION: dict = {}
+
+
+def get_settings() -> Settings:
+    """Settings for this command: its connection options, then the environment."""
+    return make_settings(**_CONNECTION)
 
 
 def human(n: float) -> str:
@@ -53,6 +61,8 @@ def cmd_export(args) -> None:
             note = " (partitioning skipped: parquet only)" if args.partition_by and not part else ""
             print(f"✓ {table} → {fmt} in {r.seconds:.1f}s → {r.dest}{note}")
             print(f"   rows          {r.rows:,}")
+            for col, note in r.conversions.items():
+                print(f"   converted     {col}: {note}")
             print(f"   Postgres size {human(r.pg_total_bytes)} (table {human(r.pg_table_bytes)})")
             print(f"   data          {human(r.bytes)} in {r.files} files (avg {human(avg)})  → {ratio:.1f}× smaller")
             if r.metadata_files:
@@ -61,13 +71,9 @@ def cmd_export(args) -> None:
 
 def _table_formats(text: str) -> list[str]:
     """--as value ("iceberg,delta" or "all") -> a list of registrable table formats."""
-    from .tableformats import REGISTRABLE
+    from .tableformats import parse_registrable
 
-    names = REGISTRABLE if text == "all" else [t.strip() for t in text.split(",") if t.strip()]
-    bad = [n for n in names if n not in REGISTRABLE]
-    if bad:
-        raise ValueError(f"--as takes {', '.join(REGISTRABLE)} or all, not {', '.join(bad)}")
-    return names
+    return parse_registrable(text)
 
 
 def cmd_register(args) -> None:
@@ -107,16 +113,9 @@ def _parse_targets(text: str | None) -> set[str] | None:
 
 def _engines(text: str | None):
     """--engines value -> opened engines. Fails clearly for unknown names or engines not running."""
-    from .engines import ENGINES, available, open_engines
+    from .engines import open_engines, pick
 
-    names = available() if not text or text == "all" else [n.strip() for n in text.split(",") if n.strip()]
-    bad = [n for n in names if n not in ENGINES]
-    if bad:
-        raise ValueError(f"Unknown engine(s) {', '.join(bad)}; choose from {', '.join(ENGINES)}")
-    missing = [n for n in names if n not in available()]
-    if missing:
-        raise ValueError(f"Engine(s) not installed: {', '.join(missing)} (clickhouse needs the chdb package; spark needs `docker compose up -d spark`)")
-    return open_engines(get_settings(), names)
+    return open_engines(get_settings(), pick(text))
 
 
 def cmd_verify(args) -> None:
@@ -177,6 +176,61 @@ def cmd_catalog(args) -> None:
             print(f"{table:<12}{TABLE_FORMATS[tf]:<14}{st.state:<16}{st.data_files or '':>11}"
                   f"{st.metadata_files or '':>11}{human(st.metadata_bytes) if st.metadata_bytes else '':>10}"
                   f"{reg:>11}  {st.detail}")
+
+
+def cmd_storage(args) -> None:
+    """`pg2lake storage`: bytes and number of files per format, next to Postgres."""
+    import csv
+    import json
+
+    from . import storage
+
+    s = get_settings()
+    rows, missing = storage.report(s, args.table), {}
+    if not rows:
+        print("Nothing converted yet. Run `pg2lake convert TABLE --formats all` first.")
+        return
+    if args.format == "json":
+        print(json.dumps(rows, indent=2))
+        return
+    if args.format == "csv":
+        w = csv.DictWriter(sys.stdout, fieldnames=storage.REPORT_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+        return
+    tables = list(dict.fromkeys(r["table"] for r in rows))
+    if len(tables) > 1:
+        tot, missing = storage.totals(s)
+        rows += tot
+        tables.append(tot[0]["table"]) if tot else None
+
+    head = ["format", "total size", "vs Postgres", "data files", "metadata files", "avg data file", "metadata", "write s"]
+    for t in tables:
+        cells = []
+        for r in (r for r in rows if r["table"] == t):
+            cells.append([
+                r["label"] + (" *" if r["shares_parquet_files"] else ""), human(r["total_bytes"]),
+                "" if r["format"] == "postgres" or not r["smaller_than_postgres"]
+                else f"{r['smaller_than_postgres']:.1f}× smaller",
+                *("—" if r[k] is None else f"{r[k]:,}" for k in ("data_files", "metadata_files")),
+                *("—" if r[k] is None else human(r[k]) for k in ("avg_file_bytes", "metadata_bytes")),
+                "—" if r["write_seconds"] is None else f"{r['write_seconds']:,.2f}"])
+        n = next(r["rows"] for r in rows if r["table"] == t)
+        if args.format == "markdown":
+            print(f"### {t} ({n:,} rows)\n\n| " + " | ".join(head) + " |")
+            print("|---|" + "---:|" * (len(head) - 1))
+            for c in cells:
+                print("| " + " | ".join(c) + " |")
+        else:
+            print(f"{t} ({n:,} rows)")
+            widths = [max(len(h), *(len(c[i]) for c in cells)) for i, h in enumerate(head)]
+            for c in [head, *cells]:
+                print("  " + "  ".join(v.ljust(w) if i == 0 else v.rjust(w) for i, (v, w) in enumerate(zip(c, widths))))
+        print()
+    if any(r["shares_parquet_files"] for r in rows):
+        print("* Uses the Parquet copy's data files: keeping it next to Parquet adds only its metadata.")
+    for label, lacks in missing.items():
+        print(f"Not in the total: {label} (no copy of {', '.join(lacks)})")
 
 
 def cmd_tables(args) -> None:
@@ -283,17 +337,29 @@ def _doctor_apply(s, report, args) -> None:
           "Restart `pg2lake ui` or press Reload datasets.")
 
 
+def _examples() -> dict[str, dict]:
+    """Example queries for the connected database; the TPC-H ones if it can't be reached."""
+    import psycopg
+
+    from . import pg, presets
+
+    try:
+        s = get_settings()
+        return presets.for_tables(s, pg.list_tables(s))
+    except psycopg.Error:
+        return presets.PRESETS
+
+
 def _query_sql(args) -> str:
     """The SQL to run: positional text, a --preset (exact or unique partial name), or a --file.
 
     `-` as the SQL or the file reads standard input.
     """
-    from .presets import PRESETS
-
     given = [x for x in (args.sql, args.preset, args.file) if x]
     if len(given) != 1:
         raise ValueError("Give exactly one of: SQL text, --preset NAME, --file PATH (use - for stdin)")
     if args.preset:
+        PRESETS = _examples()
         matches = [n for n in PRESETS if n.lower() == args.preset.lower()] or \
                   [n for n in PRESETS if args.preset.lower() in n.lower()]
         if len(matches) != 1:
@@ -318,11 +384,10 @@ def cmd_query(args) -> None:
     import csv
     import json
 
-    from .presets import PRESETS
     from .runner import all_keys, run_all, split_key, unsupported_keys
 
     if args.list_presets:
-        for name, p in PRESETS.items():
+        for name, p in _examples().items():
             print(f"{name}\n    {p['why']}")
         return
     if args.runs < 1:
@@ -396,10 +461,8 @@ def cmd_query(args) -> None:
         sys.exit(1)
 
 
-def _preset_names(text: str) -> list[str]:
+def _preset_names(text: str, PRESETS: dict) -> list[str]:
     """--queries value: "all", or comma-separated preset names (exact or unique partial match)."""
-    from .presets import PRESETS
-
     if text == "all":
         return list(PRESETS)
     names = []
@@ -422,7 +485,7 @@ def cmd_bench(args) -> None:
     import time as _time
 
     from . import benchmark
-    from .presets import PRESETS
+    from .presets import for_tables
     from .runner import all_keys, split_key
 
     s = get_settings()
@@ -444,7 +507,11 @@ def cmd_bench(args) -> None:
         engines = _engines(args.engines)
         wanted = _parse_targets(args.targets)
         keys = [k for k in all_keys(engines) if wanted is None or split_key(k)[1] in wanted]
-        queries = {n: PRESETS[n]["sql"] for n in _preset_names(args.queries)}
+        # Only tables that have copies: a query on anything else would fail on every target.
+        examples = for_tables(s, sorted({t for e in engines.values() for ts in e.targets.values() for t in ts}))
+        queries = {n: examples[n]["sql"] for n in _preset_names(args.queries, examples)}
+        if not queries:
+            raise ValueError("Nothing to benchmark: convert a table first")
 
         def progress(i, n, what):
             if not args.quiet and what != "done":
@@ -470,8 +537,17 @@ def cmd_bench(args) -> None:
 
 def cmd_ui(args) -> None:
     """`pg2lake ui`: start the Streamlit interface; extra arguments go to `streamlit run`."""
+    import importlib.util
+    import os
+
+    if importlib.util.find_spec("streamlit") is None:
+        raise ValueError('The interface needs the ui extra: pip install "pg2lake[ui]"')
     app = Path(__file__).with_name("app.py")
-    sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra]))
+    # The connection goes through the environment, not the arguments: those show up in `ps`.
+    s = get_settings()
+    env = {**os.environ, "PG2LAKE_PG_DSN": s.pg_dsn, "PG2LAKE_PG_SCHEMA": s.pg_schema, "PG2LAKE_HOME": str(s.home),
+           "PG2LAKE_OUT": str(s.out_dir), "PG2LAKE_WAREHOUSE": str(s.warehouse), "PG2LAKE_NAMESPACE": s.namespace}
+    sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra], env=env))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -514,6 +590,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("table", nargs="?")
     p.add_argument("--history", action="store_true", help="every conversion, not just the latest per format")
     p.set_defaults(func=cmd_catalog)
+
+    p = sub.add_parser("storage", help="disk use and number of files per format, next to Postgres")
+    p.add_argument("table", nargs="?", help="default: every converted table, plus the total")
+    p.add_argument("--format", default="table", choices=["table", "markdown", "json", "csv"])
+    p.set_defaults(func=cmd_storage)
 
     p = sub.add_parser("tables", help="sizes in Postgres vs the lakehouse")
     p.set_defaults(func=cmd_tables)
@@ -563,12 +644,38 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("ui",help="open the comparison interface in your browser (extra options go to streamlit)")
     p.set_defaults(func=cmd_ui)
 
+    for p in {id(p): p for p in sub.choices.values()}.values():
+        g = p.add_argument_group("connection")
+        g.add_argument("--url", metavar="URL", help="postgresql://user@host:5432/dbname, or \"host=... dbname=...\" "
+                                                   "(default: $PG2LAKE_PG_DSN, else the local Docker Postgres)")
+        g.add_argument("-W", "--password", action="store_true", dest="ask_password",
+                       help="ask for the password (keeps it out of your shell history; $PGPASSWORD works too)")
+        g.add_argument("--schema", help="Postgres schema (default: public)")
+        g.add_argument("--home", metavar="DIR", help="folder for copies and catalogs (default: one per database "
+                                                     "under pg2lake-data/)")
+
     args, extra = parser.parse_known_args(argv)
     if extra and args.command != "ui":
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     args.extra = extra
+    import psycopg
+
+    from .config import describe
+
+    _CONNECTION.clear()
     try:
+        if args.ask_password:
+            import getpass
+
+            _CONNECTION["password"] = getpass.getpass("Postgres password: ")
+        _CONNECTION.update(url=args.url, schema=args.schema, home=args.home)
         args.func(args)
-    except (ValueError, FileNotFoundError) as e:
+    except (ValueError, FileNotFoundError, ConnectionError, ImportError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
+    except psycopg.OperationalError as e:
+        print(f"error: can't reach Postgres at {describe(get_settings())}: {str(e).strip().splitlines()[0]}\n"
+              "Pass --url postgresql://user@host:5432/dbname (and -W to type the password).", file=sys.stderr)
+        sys.exit(2)
+    finally:
+        _CONNECTION.clear()

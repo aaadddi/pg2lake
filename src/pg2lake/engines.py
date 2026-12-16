@@ -61,6 +61,9 @@ class Engine:
         """
         raise NotImplementedError
 
+    def close(self) -> None:
+        """Release what the engine holds open. Nothing by default."""
+
 
 class DuckDBEngine(Engine):
     """Embedded DuckDB, reading every target: one schema per target (lakehouse.connect_all),
@@ -73,6 +76,10 @@ class DuckDBEngine(Engine):
         from .lakehouse import connect_all
 
         self.con, self.targets = connect_all(settings, self.problems)
+
+    def close(self):
+        """Close the DuckDB connection."""
+        self.con.close()
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
         """Run through compare.run_lakehouse with the search_path set to `target`."""
@@ -139,6 +146,7 @@ class ClickHouseEngine(Engine):
         self.unsupported = dict(CLICKHOUSE_UNSUPPORTED)
         with self.lock, _fs_root():
             self.session.query("USE default")
+            self.session.query("SET session_timezone = 'UTC'")
             for target in ["iceberg", "delta", *FORMATS]:   # views from an earlier engine on this session
                 self.session.query(f"DROP DATABASE IF EXISTS `{target}`")
 
@@ -174,9 +182,13 @@ class ClickHouseEngine(Engine):
 
     def _view(self, target: str, table: str, select: str) -> None:
         """Create (or replace) the view `<target>.<table>` and record the table as queryable."""
-        with self.lock, _fs_root():
-            self.session.query(f"CREATE DATABASE IF NOT EXISTS `{target}`")
-            self.session.query(f"CREATE OR REPLACE VIEW `{target}`.`{table}` AS {select}")
+        try:
+            with self.lock, _fs_root():
+                self.session.query(f"CREATE DATABASE IF NOT EXISTS `{target}`")
+                self.session.query(f"CREATE OR REPLACE VIEW `{target}`.`{table}` AS {select}")
+        except Exception as e:   # one unreadable copy must not hide the others
+            self.problems[f"{target}.{table}"] = f"{type(e).__name__}: {str(e).strip().splitlines()[0]}"
+            return
         self.targets.setdefault(target, []).append(table)
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
@@ -273,6 +285,7 @@ class SparkEngine(Engine):
         self.spark = SparkSession.builder.remote(SPARK_URL).getOrCreate()
         # Postgres semantics for "quoted" identifiers (verify_sql and user SQL quote that way).
         self.spark.conf.set("spark.sql.ansi.doubleQuotedIdentifiers", "true")
+        self.spark.conf.set("spark.sql.session.timeZone", "UTC")
         self.unsupported = dict(SPARK_UNSUPPORTED)
         self._mounts = spark_mounts() if SPARK_URL == "sc://localhost:15002" else None
         self._sources: dict[str, dict[str, callable]] = {}
@@ -317,6 +330,14 @@ class SparkEngine(Engine):
             self.problems[f"{target}.{table}"] = (f"{path} is not visible to the Spark container "
                                                  f"(it mounts {', '.join(self._mounts) or 'nothing'})")
             return
+        try:
+            load().columns   # resolves the schema now: one unreadable copy must not stop the target's others
+        except Exception as e:
+            why = str(e).strip().splitlines()[0]
+            if target == "orc" and "at or near 'with'" in why:
+                why = "Spark's ORC reader has no time-zone timestamps (a timestamptz column)"
+            self.problems[f"{target}.{table}"] = why
+            return
         self._sources.setdefault(target, {})[table] = load
         self.targets.setdefault(target, []).append(table)
 
@@ -330,7 +351,7 @@ class SparkEngine(Engine):
             df = load()
             if PART_COL in df.columns:       # hive folders (Parquet) / Delta partition column
                 df = df.drop(PART_COL)
-            df.createOrReplaceTempView(table)
+            df.createOrReplaceTempView(f"`{table}`")   # backquoted: names may contain spaces
         self._active = target
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
@@ -383,6 +404,23 @@ def available() -> list[str]:
     except ImportError:
         pass
     return out
+
+
+def pick(engines: str | list[str] | None) -> list[str]:
+    """"all", "duckdb,spark" or a list -> engine names that can run now; says what is missing."""
+    ready = available()
+    if not engines or engines == "all":
+        return ready
+    names = [n.strip() for n in engines.split(",") if n.strip()] if isinstance(engines, str) else list(engines)
+    bad = [n for n in names if n not in ENGINES]
+    if bad:
+        raise ValueError(f"Unknown engine(s) {', '.join(bad)}; choose from {', '.join(ENGINES)}")
+    missing = [n for n in names if n not in ready]
+    if missing:
+        raise ValueError(f"Engine(s) not available: {', '.join(missing)} (clickhouse needs "
+                         'pip install "pg2lake[clickhouse]"; spark needs "pg2lake[spark]" and a running '
+                         "Spark Connect server)")
+    return names
 
 
 def open_engines(settings: Settings, names: list[str] | None = None) -> dict[str, Engine]:

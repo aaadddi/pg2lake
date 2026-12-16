@@ -1,20 +1,21 @@
 """pg2lake interface: the same SQL on Postgres and on every engine x converted copy.
 
-Run with:  uv run pg2lake ui
+Run with:  pg2lake ui
 
 Streamlit reruns this whole script on every click, top to bottom. Expensive objects (the
 engines, with their views over every copy) are built once by the cached lake_engines() and
 rebuilt only when "Reload datasets" bumps the generation number. Results of the last run are
 kept in st.session_state so they survive reruns.
 
-Layout: sidebar (Postgres status, engines, runs settings), then three tabs:
+Layout: sidebar (Postgres connection, engines, runs settings), then the tabs:
   Query           run SQL on every engine x target, compare timings and results
-  Formats         convert, see per-format files and sizes, register Iceberg/Delta, verify
+  Storage         disk use and number of files per format, next to Postgres
+  Benchmark       every example query on every engine x target, saved runs
+  Convert         convert, see per-format details, register Iceberg/Delta, verify
   Doctor          Iceberg table health score, the fix plan, Apply with before/after, file sizes
 """
 
 import json
-import re
 import time
 from dataclasses import asdict
 
@@ -22,16 +23,17 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import benchmark, catalog, doctor, lakehouse, maintenance, pg
+from pg2lake import benchmark, catalog, doctor, lakehouse, maintenance, pg, presets, storage
 from pg2lake.cli import human
-from pg2lake.config import get_settings
-from pg2lake.formats import FORMATS, TYPE_CHANGES
-from pg2lake.presets import PRESETS
+from pg2lake.config import default_home, describe, get_settings, make_settings, source_id
+from pg2lake.formats import FORMATS, TYPE_CHANGES, writable
 from pg2lake.engines import ENGINE_LABELS, available, open_engines
 from pg2lake.runner import all_keys, read_via, run_all, split_key, target_label, unsupported_keys, verify_all
 
 st.set_page_config(page_title="pg2lake: Postgres vs every format", page_icon="🦆", layout="wide")
-settings = get_settings()
+# The connection made in the sidebar (this browser session only, never written to disk), else the
+# one pg2lake was started with.
+settings = st.session_state.get("settings") or get_settings()
 
 if "lake_generation" not in st.session_state:
     st.session_state.lake_generation = 0
@@ -40,10 +42,18 @@ if "lake_generation" not in st.session_state:
 TARGET_ORDER = ["iceberg", "delta", *FORMATS]
 
 
-@st.cache_resource
-def lake_engines(generation: int):
-    """Every installed engine (DuckDB, ClickHouse via chDB), each with views over every copy it can read."""
-    return open_engines(settings, available())
+# One entry: all ClickHouse engines share one embedded server, so views for a second database would
+# replace the first one's. Switching database rebuilds the engines instead.
+@st.cache_resource(max_entries=1)
+def lake_engines(generation: int, warehouse: str, _settings):
+    """Every installed engine, each with views over every copy it can read."""
+    return open_engines(_settings, available())
+
+
+@st.cache_data(ttl=300, max_entries=8, show_spinner=False)
+def example_queries(source: str, tables: tuple[str, ...], _settings) -> dict:
+    """Example queries for these tables (presets.for_tables)."""
+    return presets.for_tables(_settings, list(tables))
 
 
 def reload_lake():
@@ -61,19 +71,51 @@ def ms(seconds: float | None) -> str:
 # ---- sidebar -----------------------------------------------------------------
 with st.sidebar:
     st.header("Setup")
-    safe_dsn = re.sub(r"password=\S+", "password=•••", settings.pg_dsn)
-    st.caption(f"**Postgres:** `{safe_dsn}` · schema `{settings.pg_schema}`")
-    st.caption(f"**Warehouse:** `{settings.warehouse}`")
-
     try:
         pg_tables = pg.list_tables(settings)
-        st.success(f"Postgres connected · {len(pg_tables)} tables")
+        pg_error = None
     except Exception as e:
-        pg_tables = []
-        st.error(f"Postgres not reachable: {e}")
+        pg_tables, pg_error = [], e
+
+    with st.expander("Connect to your Postgres", expanded=bool(pg_error)):
+        with st.form("connect"):
+            url = st.text_input("URL", placeholder="postgresql://user@host:5432/dbname",
+                                help="Add ?sslmode=require for most hosted databases. "
+                                     "key=value strings (host=... dbname=...) work too.")
+            password = st.text_input("Password", type="password",
+                                     help="Kept in this browser session only. Leave empty if it's in the URL.")
+            schema = st.text_input("Schema", "public")
+            connect_now = st.form_submit_button("Connect", type="primary")
+        if connect_now:
+            try:
+                new = make_settings(url, password or None, schema.strip() or "public") if url.strip() else None
+                if new is None:
+                    raise ValueError("Enter a URL, e.g. postgresql://user@host:5432/dbname")
+                start = get_settings()
+                if source_id(new) != source_id(start):
+                    # Another database: its own folder, whatever folder pg2lake was started with.
+                    new = make_settings(url, password or None, new.pg_schema,
+                                        home=default_home(new.pg_dsn, new.pg_schema))
+                if not pg.list_tables(new):
+                    found = ", ".join(pg.list_schemas(new)) or "none"
+                    raise ValueError(f"Connected, but schema {new.pg_schema!r} has no tables. Schemas with tables: {found}")
+                for k in ("multi", "verify", "applied", "bench_id", "sql", "preset"):   # about the old database
+                    st.session_state.pop(k, None)
+                st.session_state.settings = new
+                reload_lake()
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+
+    if pg_error:
+        st.error(f"Postgres not reachable: {pg_error}")
+    else:
+        st.success(f"Postgres connected · {len(pg_tables)} tables")
+    st.caption(f"**Postgres:** `{describe(settings)}` · schema `{settings.pg_schema}`")
+    st.caption(f"**Copies in:** `{settings.home}`")
 
     try:
-        engines = lake_engines(st.session_state.lake_generation)
+        engines = lake_engines(st.session_state.lake_generation, str(settings.warehouse), settings)
         # DuckDB reads every target, so its view of the lakehouse is the reference list.
         targets = {t: engines["duckdb"].targets[t] for t in TARGET_ORDER if t in engines["duckdb"].targets}
         if targets:
@@ -82,9 +124,9 @@ with st.sidebar:
             st.caption("**Engines:** " + " · ".join(
                 f"{e.label} ({len(e.targets)} targets)" for e in engines.values()))
         else:
-            st.warning("Nothing converted yet. Use the Formats tab, or `uv run pg2lake convert lineitem --formats all`.")
+            st.warning("Nothing converted yet. Pick tables in the Convert tab.")
         if "spark" not in engines:
-            st.caption("Spark is off: start it with `docker compose up -d spark`, then Reload datasets.")
+            st.caption("Spark is off (optional): see docs/engines.md to start it, then Reload datasets.")
         problems = {f"{name} [{e.label}]": why for e in engines.values() for name, why in e.problems.items()}
         for name, why in problems.items():
             st.warning(f"**{name}** left out: {why}")
@@ -107,25 +149,34 @@ st.caption(
     "Read-only: only SELECT queries are allowed."
 )
 
-query_tab, compare_tab, formats_tab, storage_tab = st.tabs(["Query", "Compare", "Formats", "Doctor"])
+# Examples for the tables that have copies; before the first conversion, for everything in Postgres.
+try:
+    converted = {t for ts in targets.values() for t in ts}
+    examples = example_queries(source_id(settings), tuple(t for t in pg_tables if t in converted or not converted),
+                               settings)
+except Exception:
+    examples = {}
+
+query_tab, storage_tab, compare_tab, formats_tab, doctor_tab = st.tabs(
+    ["Query", "Storage", "Benchmark", "Convert", "Doctor"])
 
 # ---- query tab ---------------------------------------------------------------
 with query_tab:
-    names = list(PRESETS) + ["Custom query"]
+    names = list(examples) + ["Custom query"]
 
     def _load_preset():
         """When a preset is picked, put its SQL in the editor."""
         choice = st.session_state.preset
-        if choice in PRESETS:
-            st.session_state.sql = PRESETS[choice]["sql"]
+        if choice in examples:
+            st.session_state.sql = examples[choice]["sql"]
 
     if "sql" not in st.session_state:
         st.session_state.preset = names[0]
-        st.session_state.sql = PRESETS[names[0]]["sql"]
+        st.session_state.sql = examples[names[0]]["sql"] if names[0] in examples else "SELECT 1 AS one"
 
     st.selectbox("Example query", names, key="preset", on_change=_load_preset)
-    if st.session_state.preset in PRESETS:
-        st.caption(PRESETS[st.session_state.preset]["why"])
+    if st.session_state.preset in examples:
+        st.caption(examples[st.session_state.preset]["why"])
     st.text_area("SQL", key="sql", height=220)
 
     c_eng, c_tgt = st.columns([1, 3])
@@ -266,49 +317,96 @@ with query_tab:
                 "(`sql/03_postgres_indexes.sql`), it should win the point-lookup example."
             )
 
+# ---- storage tab --------------------------------------------------------------
+with storage_tab:
+    per_table = storage.report(settings)
+    if not per_table:
+        st.info("Nothing converted yet. Pick tables and formats in the Convert tab.")
+    else:
+        names_ = list(dict.fromkeys(r["table"] for r in per_table))
+        ALL = "All tables together"
+        pick_t = st.selectbox("Table", [ALL, *names_] if len(names_) > 1 else names_, key="storage_table")
+        missing = {}
+        if pick_t == ALL:
+            shown_rows, missing = storage.totals(settings)
+        else:
+            shown_rows = [r for r in per_table if r["table"] == pick_t]
+        sdf = pd.DataFrame(shown_rows)
+        copies = sdf[sdf["format"] != "postgres"]
+        if copies.empty:
+            st.info("No format holds every table yet. Pick one table above.")
+        else:
+            own = copies[~copies["shares_parquet_files"]]
+            own = own if not own.empty else copies
+            small, big = own.loc[own["total_bytes"].idxmin()], own.loc[own["total_bytes"].idxmax()]
+            most = copies.loc[copies["total_files"].idxmax()]
+            pg_row = sdf[sdf["format"] == "postgres"]
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Postgres", human(pg_row["total_bytes"].iloc[0]) if len(pg_row) else "—",
+                      help="Table, indexes and TOAST")
+            vs = small["smaller_than_postgres"]
+            k2.metric(f"Smallest: {small['label']}", human(small["total_bytes"]),
+                      f"{vs:.1f}× smaller than Postgres" if pd.notna(vs) else None, delta_color="off",
+                      delta_arrow="off")
+            k3.metric(f"Largest: {big['label']}", human(big["total_bytes"]))
+            k4.metric(f"Most files: {most['label']}", f"{int(most['total_files']):,}")
+
+            order = sdf.sort_values("total_bytes")["label"].tolist()
+            left, right = st.columns(2)
+            with left:
+                st.markdown("**Storage used (MB)**")
+                size_df = sdf.assign(MB=sdf["total_bytes"] / 2**20, size=sdf["total_bytes"].map(human))
+                bars = alt.Chart(size_df).encode(
+                    y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=220)),
+                    x=alt.X("MB:Q", title=None), tooltip=["label", "size"])
+                st.altair_chart((bars.mark_bar() + bars.mark_text(align="left", dx=4, color="#888").encode(
+                    text="size:N")).properties(height=32 * len(order) + 30), width="stretch")
+            with right:
+                st.markdown("**Files generated**")
+                files = copies.melt(id_vars=["label"], value_vars=["data_files", "metadata_files"],
+                                    var_name="kind", value_name="files")
+                files["kind"] = files["kind"].map({"data_files": "data", "metadata_files": "metadata"})
+                st.altair_chart(alt.Chart(files).mark_bar().encode(
+                    y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=220)),
+                    x=alt.X("files:Q", title=None, axis=alt.Axis(tickMinStep=1)),
+                    color=alt.Color("kind:N", title=None, legend=alt.Legend(orient="bottom")),
+                    tooltip=["label", "kind", "files"]).properties(height=32 * len(copies) + 60), width="stretch")
+
+            table_df = pd.DataFrame({
+                "format": sdf["label"] + sdf["shares_parquet_files"].map({True: " *", False: ""}),
+                "total size": sdf["total_bytes"].map(human),
+                "× smaller than Postgres": sdf["smaller_than_postgres"],
+                "data files": sdf["data_files"].astype("Int64"),
+                "metadata files": sdf["metadata_files"].astype("Int64"),
+                "avg data file": sdf["avg_file_bytes"].map(lambda v: human(v) if pd.notna(v) else "—"),
+                "metadata size": sdf["metadata_bytes"].map(lambda v: human(v) if pd.notna(v) else "—"),
+                "write s": sdf["write_seconds"], "layout": sdf["options"]})
+            st.dataframe(table_df, hide_index=True, width="stretch", column_config={
+                "× smaller than Postgres": st.column_config.NumberColumn(format="%.1f×"),
+                "write s": st.column_config.NumberColumn(format="%.2f")})
+            if sdf["shares_parquet_files"].any():
+                st.caption("\\* Iceberg and Delta use the Parquet copy's data files. Keeping them next to Parquet "
+                           "adds only their metadata, not another full copy.")
+            for label, lacks in missing.items():
+                st.caption(f"Not in the total: {label} (no copy of {', '.join(lacks)}).")
+            st.caption("Files roll over at the target size (256 MB by default), and partitioning adds at least one "
+                       "file per partition. Postgres has no file count: its files don't map to open-format files. "
+                       "CLI: `pg2lake storage`.")
+            st.download_button("storage.csv", pd.DataFrame(per_table).to_csv(index=False), "storage.csv", "text/csv")
+
 # ---- compare tab -------------------------------------------------------------
 def short_query(name: str) -> str:
     """\"TPC-H Q6: one year of discounted sales\" -> \"TPC-H Q6\", for chart axes."""
-    return name.split(":")[0]
+    return name.split(":")[0] if name.startswith(("TPC-H", "Point lookup")) else name
 
 
 with compare_tab:
-    st.markdown("### Storage across formats")
-    st.caption("From the pg2lake catalog: the latest conversion of each table to each format. Iceberg and Delta "
-               "reuse the Parquet files, so their own cost is the metadata and the register time.")
-    store = pd.DataFrame(benchmark.storage(settings))
-    if store.empty:
-        st.info("Nothing converted yet. Use the Formats tab, or `uv run pg2lake convert lineitem --formats all`.")
-    else:
-        metrics = {
-            "Size on disk (MB)": ("data_bytes", 1 / (1024 * 1024)),
-            "Data files": ("data_files", 1),
-            "Metadata (KB)": ("metadata_bytes", 1 / 1024),
-            "Write / register time (s)": ("write_seconds", 1),
-            "Smaller than Postgres (×)": ("smaller_than_postgres", 1),
-        }
-        c1, c2 = st.columns([2, 3])
-        metric = c1.radio("Metric", list(metrics), horizontal=False)
-        tables_shown = c2.multiselect("Tables", sorted(store["table"].unique()),
-                                      default=sorted(store["table"].unique()))
-        col, scale = metrics[metric]
-        sd = store[store["table"].isin(tables_shown)].assign(value=lambda d: d[col] * scale)
-        st.altair_chart(alt.Chart(sd).mark_bar().encode(
-            y=alt.Y("label:N", title=None, sort=alt.EncodingSortField("value", op="max", order="ascending")),
-            yOffset="table:N", x=alt.X("value:Q", title=metric), color=alt.Color("table:N"),
-            tooltip=["table", "label", "kind", alt.Tooltip("value:Q", title=metric, format=",.2f"), "options"],
-        ).properties(height=48 * sd["label"].nunique() + 40), width="stretch")
-        if metric.startswith("Metadata"):
-            st.caption("Plain files keep their metadata (footers, headers) inside the data files, so they show 0. "
-                       "Iceberg writes metadata.json + a manifest list + manifests; Delta one log entry; Lance "
-                       "its version and transaction files.")
-
     st.markdown("### Query benchmark")
     st.caption("Every preset query on Postgres and on every engine × format, N timed runs each after a "
-               "separate first run. Runs are saved, so you can come back to them. CLI: `uv run pg2lake bench`.")
+               "separate first run. Runs are saved, so you can come back to them. CLI: `pg2lake bench`.")
     with st.expander("Run a new benchmark", expanded=not benchmark.history(settings.warehouse)):
         with st.form("bench"):
-            picked_q = st.multiselect("Queries", list(PRESETS), default=list(PRESETS), format_func=short_query)
+            picked_q = st.multiselect("Queries", list(examples), default=list(examples), format_func=short_query)
             b1, b2, b3 = st.columns(3)
             picked_e = b1.multiselect("Engines", list(engines), default=list(engines),
                                       format_func=lambda e: ENGINE_LABELS[e])
@@ -323,7 +421,7 @@ with compare_tab:
                 """Advance the bar as each query x target starts."""
                 bar.progress(min(i / n, 1.0), text=f"{what}…" if what != "done" else "Done")
 
-            b = benchmark.run(settings, sel, {n: PRESETS[n]["sql"] for n in picked_q}, runs=int(bench_runs),
+            b = benchmark.run(settings, sel, {n: examples[n]["sql"] for n in picked_q}, runs=int(bench_runs),
                               label=bench_label, on_progress=bench_progress)
             benchmark.save(settings.warehouse, b)
             st.session_state.bench_id = b.id
@@ -417,7 +515,7 @@ with formats_tab:
         with st.form("convert"):
             c1, c2 = st.columns(2)
             conv_tables = c1.multiselect("Tables", pg_tables, default=pg_tables[:1])
-            conv_formats = c2.multiselect("Formats", list(FORMATS), default=list(FORMATS),
+            conv_formats = c2.multiselect("Formats", writable(), default=writable(),
                                           format_func=lambda f: FORMATS[f].label)
             c3, c4 = st.columns(2)
             size = c3.text_input("Target file size", "256MB")
@@ -442,6 +540,8 @@ with formats_tab:
             reload_lake()
             st.button("Show the new datasets")
 
+    changed = {c.source_table: c.options["conversions"] for c in catalog.current(settings.warehouse)
+               if c.options.get("conversions")}
     conversions = catalog.current(settings.warehouse)
     tables = sorted({c.source_table for c in conversions} | set(targets.get("iceberg", [])))
     if not tables:
@@ -485,6 +585,10 @@ with formats_tab:
             "write s": st.column_config.NumberColumn(format="%.1f"),
             "smaller than Postgres": st.column_config.NumberColumn(format="%.1f×"),
         })
+
+        if changed.get(table):
+            st.info("Stored differently from Postgres, because not every format has the type: "
+                    + "; ".join(f"`{c}` {note}" for c, note in changed[table].items()))
 
         chart_df = fdf.assign(MB=fdf["data"] / (1024 * 1024), meta_KB=fdf["metadata"] / 1024)
         a, b = st.columns(2)
@@ -559,13 +663,13 @@ with formats_tab:
                 st.markdown(f"- **{FORMATS[fmt].label}:** " + "; ".join(f"`{a}` → `{b}`" for a, b in changes.items()))
 
 # ---- doctor tab --------------------------------------------------------------
-with storage_tab:
+with doctor_tab:
     lake_tables = lakehouse.list_tables(settings)
     if not lake_tables:
-        st.info("No Iceberg tables yet. Run `uv run pg2lake sync lineitem`.")
+        st.info("No Iceberg tables yet. Run `pg2lake sync lineitem`.")
     else:
         st.caption("Health of each Iceberg table, from its metadata only, and a one-click fix. "
-                   "CLI: `uv run pg2lake doctor TABLE [--dry-run | --apply]`.")
+                   "CLI: `pg2lake doctor TABLE [--dry-run | --apply]`.")
         t = st.selectbox("Iceberg table", lake_tables)
         d1, d2, d3 = st.columns(3)
         retention = d1.text_input("Snapshot retention", "5d", help="snapshots older than this can be expired "

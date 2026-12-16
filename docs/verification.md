@@ -80,7 +80,7 @@ For each engine × target (and for Postgres):
 
 ## Tests
 
-`uv run pytest` runs the following. None of it needs Postgres; the Spark tests need the container.
+`uv run pytest` runs the following. Only `test_byo_postgres.py` needs Postgres; the Spark tests need the container.
 
 | File | What it proves |
 |---|---|
@@ -91,6 +91,9 @@ For each engine × target (and for Postgres):
 | `test_compare.py` | exact integers and decimals, the computed-decimal rule, float tolerance |
 | `test_query_cli.py` | `pg2lake query` options, output formats and exit codes |
 | `test_benchmark.py` | a benchmark runs every pair, saves and reloads unchanged, and exports correct markdown / CSV / JSON; mismatches are reported |
+| `test_connection.py` | URLs and separate passwords; passwords never shown; one folder per database; unreachable servers |
+| `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
+| `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
 | `test_doctor.py` | doctor checks and score on hand-made table facts |
 | `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
 
@@ -99,7 +102,7 @@ expected answer is DuckDB's result on the source table, so no Postgres is needed
 
 ## Benchmarks
 
-`pg2lake bench` (or Compare tab → Run a new benchmark) repeats the query comparison for every
+`pg2lake bench` (or Benchmark tab → Run a new benchmark) repeats the query comparison for every
 preset and saves everything as one record (`benchmark.Benchmark`):
 
 - **environment:** OS, CPU count, Python, DuckDB / chDB / pyarrow / PyIceberg / delta-rs / Spark versions,
@@ -109,7 +112,7 @@ preset and saves everything as one record (`benchmark.Benchmark`):
 - **queries:** per query × engine × target: the same row as `pg2lake query --format json`
   (median / min / p95 / first run, every run, match, error).
 
-Records are stored as JSON in `warehouse/pg2lake.db` (table `benchmarks`), so the Compare tab and
+Records are stored as JSON in `warehouse/pg2lake.db` (table `benchmarks`), so the Benchmark tab and
 `pg2lake bench --history` / `--export ID` can reopen any run. Exports:
 
 | File | Contents |
@@ -135,3 +138,8 @@ shared Parquet copy in `out/`; PyIceberg's `expire_snapshots` removes metadata o
 `warehouse/<schema>/<table>/data/` and `metadata/`. `test_maintenance.py` checks the Parquet copy's files (size and
 mtime) are identical after `--apply`, and that Delta on the same files still reads correctly.
 
+## Time zones
+
+Every session (Postgres, DuckDB, ClickHouse, Spark) runs in UTC, because `date_trunc` or a cast to `date` on a
+`timestamptz` depends on the session's time zone. Results are compared as moments in time: `06:30+05:30` equals
+`01:00Z`, and a value that an engine returns without a zone (Avro does) is read as UTC.

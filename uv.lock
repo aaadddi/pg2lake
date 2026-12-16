@@ -1004,43 +1004,69 @@ name = "pg2lake"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "chdb" },
-    { name = "deltalake" },
     { name = "duckdb" },
     { name = "fastavro" },
-    { name = "pandas" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pyarrow" },
     { name = "pyiceberg", extra = ["pyarrow", "pyiceberg-core", "sql-sqlite"] },
+    { name = "sqlalchemy" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "chdb" },
+    { name = "deltalake" },
+    { name = "pandas" },
     { name = "pylance" },
     { name = "pyspark-client" },
-    { name = "sqlalchemy" },
+    { name = "streamlit" },
+]
+clickhouse = [
+    { name = "chdb" },
+]
+delta = [
+    { name = "deltalake" },
+]
+lance = [
+    { name = "pylance" },
+]
+spark = [
+    { name = "pyspark-client" },
+]
+ui = [
+    { name = "pandas" },
     { name = "streamlit" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "pg2lake", extra = ["all"] },
     { name = "pytest" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "chdb", specifier = ">=4.5.1" },
-    { name = "deltalake", specifier = ">=1.7.0" },
+    { name = "chdb", marker = "extra == 'clickhouse'", specifier = ">=4.5.1" },
+    { name = "deltalake", marker = "extra == 'delta'", specifier = ">=1.7.0" },
     { name = "duckdb", specifier = ">=1.4" },
     { name = "fastavro", specifier = ">=1.14.0" },
-    { name = "pandas", specifier = ">=2.2" },
+    { name = "pandas", marker = "extra == 'ui'", specifier = ">=2.2" },
+    { name = "pg2lake", extras = ["delta", "lance", "clickhouse", "spark", "ui"], marker = "extra == 'all'", editable = "." },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pyarrow", specifier = ">=26.0.1" },
-    { name = "pyiceberg", extras = ["pyarrow", "pyiceberg-core", "sql-sqlite"], specifier = "==0.12.0" },
-    { name = "pylance", specifier = ">=15.0.0" },
-    { name = "pyspark-client", specifier = "==4.1.4" },
+    { name = "pyiceberg", extras = ["pyarrow", "pyiceberg-core", "sql-sqlite"], specifier = ">=0.12.0,<0.13" },
+    { name = "pylance", marker = "extra == 'lance'", specifier = ">=15.0.0" },
+    { name = "pyspark-client", marker = "extra == 'spark'", specifier = "==4.1.4" },
     { name = "sqlalchemy", specifier = ">=2.1.10" },
-    { name = "streamlit", specifier = ">=1.50" },
+    { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.50" },
 ]
+provides-extras = ["delta", "lance", "clickhouse", "spark", "ui", "all"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+dev = [
+    { name = "pg2lake", extras = ["all"], editable = "." },
+    { name = "pytest", specifier = ">=9.2.0" },
+]
 
 [[package]]
 name = "pillow"
