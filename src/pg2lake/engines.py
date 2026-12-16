@@ -246,8 +246,9 @@ def spark_mounts(container: str = "pg2lake-spark") -> list[str] | None:
                              capture_output=True, text=True, timeout=5)
         if out.returncode != 0:
             return None
-        return [m["Source"] for m in json.loads(out.stdout)
-                if m.get("Type") == "bind" and m.get("Source") == m.get("Destination")]
+        # Docker Desktop sometimes reports the host path as seen from its VM: /host_mnt/Users/...
+        return [m["Destination"] for m in json.loads(out.stdout) if m.get("Type") == "bind"
+                and m.get("Source", "").removeprefix("/host_mnt") == m.get("Destination")]
     except Exception:
         return None
 

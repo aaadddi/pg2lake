@@ -98,3 +98,17 @@ def test_clickhouse_leaves_cwd_alone(lake):
     engines["clickhouse"].run("SELECT count(*) FROM t", "iceberg", runs=1)
     engines["clickhouse"].run("SELECT nope FROM t", "iceberg", runs=1)   # errors restore it too
     assert os.getcwd() == before
+
+
+def test_spark_mounts_understands_docker_desktop_paths(monkeypatch):
+    import json
+    import subprocess
+
+    from pg2lake import engines
+
+    mounts = [{"Type": "bind", "Source": "/host_mnt/Users/me/out", "Destination": "/Users/me/out"},
+              {"Type": "bind", "Source": "/Users/me/warehouse", "Destination": "/Users/me/warehouse"},
+              {"Type": "bind", "Source": "/Users/me/x", "Destination": "/other"},
+              {"Type": "volume", "Source": "/var/v", "Destination": "/var/v"}]
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(mounts), ""))
+    assert engines.spark_mounts() == ["/Users/me/out", "/Users/me/warehouse"]
