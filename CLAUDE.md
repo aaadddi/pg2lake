@@ -1,9 +1,9 @@
 # pg2lake: project context
 
 ## Why this exists
-Portfolio project for applying to data-infrastructure companies, first target **e6data** (Bengaluru; lakehouse
-compute engine that runs SQL on open tables: Iceberg/Delta/Hudi). Also relevant to Onehouse, ClickHouse (PeerDB),
-Databricks. Plan: build something close to their work, then send repo + numbers + short demo directly to their engineers.
+Analytics on a production Postgres is slow and loads the database the app depends on. Copying tables into open lakehouse
+formats fixes that, but only if the copy is provably identical and its files are laid out well. pg2lake does the copy,
+proves it matches, keeps the table healthy, and measures what each format and engine costs.
 
 ## What it is
 Postgres → Parquet → Iceberg, with layout done right, a proof the copy is identical, and a comparison UI.
@@ -57,11 +57,37 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   (session only). Each database gets `pg2lake-data/<slug>/`; the local Docker default keeps `./out` + `./warehouse`.
   `catalog.claim` stops two databases sharing a folder. `storage.py` + Storage tab: size and file counts. UI tabs: Query,
   Storage, Benchmark (was Compare), Convert (was Formats), Doctor. Optional packages are extras: import them lazily.
+- UI (2026-12-18): sidebar navigation (`st.navigation`/`st.Page`, position sidebar) replaced the top `st.tabs`; the
+  connection form moved out of a sidebar expander into its own full-page **Connectors** tab (status + reload stay as
+  a condensed line in the sidebar, visible on every page). Connectors also shows placeholder cards for sources not
+  built yet (Snowflake, BigQuery, Oracle, MongoDB). Branding: a GTA6-style gradient wordmark ("Dr. Lake") via
+  `st.logo` (`assets/logo.svg`, `assets/logo_icon.svg`; its `size="large"` preset is only 32px, pass pixel ints).
+- MySQL connector (2026-12-18): `sources/` package (`postgres.py` moved from the old `pg.py`, `mysql.py` new) -
+  one module per kind, dispatched by the new `Settings.kind`; `export.py`/`presets.py`/the CLI/UI go through
+  `sources.*`, never a kind directly. `Settings.pg_dsn`/`pg_schema` renamed to `dsn`/`schema` (generic across
+  kinds) in the same pass. MySQL needs **no new pip dependency**: DuckDB's `mysql_scanner`, once attached with
+  no database named in the DSN, exposes every MySQL database as a schema (`src.<db>.<table>`, same shape as
+  Postgres's `src.<schema>.<table>`) and its own `information_schema` through the attachment, so introspection
+  (list_tables/columns/table_stats) runs through DuckDB too, not a second native client. Scope boundary, and it's
+  real: Convert/Storage/the catalog work identically for either kind; Query/Benchmark/Verify (`compare.py`) still
+  only run live SQL against Postgres (`compare._LIVE_QUERY_KINDS`) - running arbitrary user SQL against a
+  different dialect isn't a connector problem, it's a much bigger one. Oracle (no DuckDB scanner; would need
+  python-oracledb + Instant Client) and MongoDB (schemaless; needs document-sampling schema inference) are
+  genuinely different pipelines, not more `sources/*.py` modules - left as "coming soon" on Connectors.
+  `src/pg2lake/*.py` is otherwise still flat (formats/engines/tableformats/etc.): reorganizing the rest the same
+  way is a reasonable separate follow-up, not bundled into this change.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
 
 ## Gotchas learned
+- MySQL/MariaDB binaries renamed `mysql`→`mariadb`, `mysqladmin`→`mariadb-admin` in newer MariaDB images (11+):
+  `docker exec` with the old names fails with "executable file not found".
+- DuckDB `mysql_scanner`: `ATTACH '...' AS src (TYPE mysql)` with **no database in the DSN** attaches the whole
+  server, so every MySQL database shows up as a DuckDB schema (`src.<db>.<table>`) - verified against a live
+  MariaDB container, not assumed. `src.information_schema.tables/columns` works through the attachment (no
+  separate native client needed), but a nested path like `src.shop.information_schema` doesn't: DuckDB catalogs
+  don't support nested schemas, query `src.information_schema` directly instead.
 - Iceberg file paths: use `f"file://{path}"`, not `Path.as_uri()` (`=` gets encoded to `%3D` and PyIceberg can't open it).
 - Postgres `DATE_TRUNC` on a date returns timestamptz; presets cast to `DATE` so results match DuckDB.
 - Monthly partitioning on small data → many sub-MB files. Prefer `--transform year` at SF ≤ 1.
