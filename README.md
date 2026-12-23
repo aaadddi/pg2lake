@@ -23,19 +23,27 @@ pip install ".[all]"
 The base install converts to Parquet, ORC, Avro, Vortex and Arrow IPC, registers Iceberg, and queries with DuckDB.
 Extras add the rest: `delta`, `lance`, `clickhouse`, `spark`, `ui`, or `all`.
 
-## Use your own Postgres
+## Use your own database
 
-From the command line (`-W` asks for the password, so it stays out of your shell history):
+Postgres and MySQL both work, local or cloud. From the command line (`-W` asks for the password, so it stays
+out of your shell history):
 
 ```bash
 pg2lake tables  --url "postgresql://me@db.example.com:5432/shop?sslmode=require" -W
 pg2lake convert orders --formats all --url "postgresql://me@db.example.com:5432/shop" -W
 pg2lake storage orders --url "postgresql://me@db.example.com:5432/shop"
-pg2lake ui      # connect from the sidebar
+pg2lake ui      # connect from the sidebar's Connectors page
+
+# MySQL (or MariaDB): --kind picks the source, --schema is the database name
+pg2lake tables --kind mysql --url "mysql://me@db.example.com:3306" --schema shop -W
 ```
 
-To avoid repeating `--url`, set `PG2LAKE_PG_DSN`. `PGPASSWORD` and `~/.pgpass` work as they do for `psql`, and
-`--schema` picks a schema other than `public`.
+To avoid repeating `--url`, set `PG2LAKE_PG_DSN` (and `PG2LAKE_KIND=mysql` if it isn't Postgres). `PGPASSWORD`
+and `~/.pgpass` work as they do for `psql` (Postgres only). `--schema` picks a schema (Postgres) or database
+(MySQL) other than `public`.
+
+Live SQL (the Query, Benchmark and Verify features) still only runs against Postgres today; Convert, Storage
+and the pg2lake catalog work the same for either kind.
 
 From Python:
 
@@ -104,7 +112,7 @@ uv run pg2lake ui
 
 ## Commands
 
-Every command also takes `--url`, `-W`, `--schema` and `--home` (see above). Inside this repository, prefix with `uv run`.
+Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see above). Inside this repository, prefix with `uv run`.
 
 | Command | What it does |
 |---|---|
@@ -324,12 +332,13 @@ Environment variables (defaults in brackets):
 
 | Variable | |
 |---|---|
-| `PG2LAKE_PG_DSN` | Postgres URL or connection string, when there is no `--url` [`host=localhost port=5432 user=postgres password=pg dbname=postgres`] |
-| `PG2LAKE_PG_SCHEMA` | Postgres schema [`public`] |
+| `PG2LAKE_KIND` | `postgres` or `mysql`, when there is no `--kind` [`postgres`] |
+| `PG2LAKE_PG_DSN` | URL or connection string, when there is no `--url` [`host=localhost port=5432 user=postgres password=pg dbname=postgres`] |
+| `PG2LAKE_PG_SCHEMA` | schema (Postgres) or database (MySQL) [`public`] |
 | `PG2LAKE_HOME` | project folder that `out/` and `warehouse/` default to [the current directory for the default database, else `pg2lake-data/<database>/`] |
 | `PG2LAKE_OUT` | where converted copies are written, one folder per format [`./out`] |
 | `PG2LAKE_WAREHOUSE` | Iceberg warehouse, Iceberg SQLite catalog and the pg2lake catalog [`./warehouse`] |
-| `PG2LAKE_NAMESPACE` | Iceberg namespace [same as the Postgres schema] |
+| `PG2LAKE_NAMESPACE` | Iceberg namespace [same as the schema] |
 | `PG2LAKE_SPARK_URL` | Spark Connect server [`sc://localhost:15002`] |
 
 ## Documentation

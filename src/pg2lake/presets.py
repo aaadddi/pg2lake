@@ -81,24 +81,30 @@ def for_tables(settings, tables: list[str]) -> dict[str, dict]:
     return out
 
 
+# Classified by substring, not exact match, so the same rules read Postgres's information_schema
+# type names ("character varying", "double precision", "USER-DEFINED") and MySQL's ("varchar",
+# "double", "enum") without a separate list per source kind.
+_NUMBER_WORDS = ("int", "numeric", "decimal", "double", "real", "float")
+_CATEGORY_WORDS = ("char", "text", "enum", "bool", "user-defined")
+
+
 def _generated(settings, table: str) -> dict[str, dict]:
-    """Examples for one table, from its column types and Postgres's own statistics (pg_stats)."""
-    from . import pg
+    """Examples for one table, from its column types and (where the source supports it) a hint
+    at how many distinct values each column has (sources.distinct_hint)."""
+    from . import sources
 
     def q(name):
         return '"' + name.replace('"', '""') + '"'
 
-    cols = pg.columns(settings, table)
-    with pg.connect(settings) as conn, conn.cursor() as cur:
-        cur.execute("SELECT attname, n_distinct FROM pg_stats WHERE schemaname = %s AND tablename = %s",
-                    (settings.pg_schema, table))
-        distinct = dict(cur.fetchall())
+    cols = sources.columns(settings, table)
+    distinct = sources.distinct_hint(settings, table)   # {} where the source can't give one (e.g. MySQL)
     # A measure: something to add up. Ids are numbers too, but their sum means nothing.
-    numbers = [c for c, t in cols if t in ("numeric", "double precision", "integer", "bigint", "smallint")
-               and not c.lower().endswith("id")]
-    groups = [c for c, t in cols if t in ("text", "character varying", "character", "boolean", "USER-DEFINED")
-              and 2 <= distinct.get(c, 0) <= 50]
-    times = [c for c, t in cols if t == "date" or t.startswith("timestamp")]
+    numbers = [c for c, t in cols if any(w in t.lower() for w in _NUMBER_WORDS) and not c.lower().endswith("id")]
+    # With a distinct-count hint, prefer a column with a handful of values (not an id). Without
+    # one, best-effort: any categorical column, so MySQL tables still get a GROUP BY example.
+    groups = [c for c, t in cols if any(w in t.lower() for w in _CATEGORY_WORDS)
+              and (not distinct or 2 <= distinct.get(c, 0) <= 50)]
+    times = [c for c, t in cols if "date" in t.lower() or "time" in t.lower()]
     measure = f", SUM({q(numbers[0])}) AS total_{re.sub(r'[^A-Za-z0-9_]', '_', numbers[0])}" if numbers else ""
 
     out = {f"{table}: count rows": {

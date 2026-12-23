@@ -1,14 +1,18 @@
-"""How much disk each format uses and how many files it makes, next to Postgres.
+"""How much disk each format uses and how many files it makes, next to the source database.
 
   rows()     one row per table x format, from the pg2lake catalog (what was measured when writing)
   totals()   the same, added up over tables: one row per format
-  report()   rows or totals with Postgres first, ready to print or plot
+  report()   rows or totals with the source database first, ready to print or plot
 
 Iceberg and Delta reuse the Parquet copy's data files, so registering them costs only metadata.
 `shares_parquet_files` marks those rows: adding their data to Parquet's would count it twice.
+
+Internally the source's own row still keys as `"postgres"` (REPORT_FIELDS, sorting, the
+`smaller_than_postgres` ratio): that's an id, not something shown to a user. Its display `label`
+is picked from `settings.kind` (_source_row), so a MySQL source reads "MySQL", not "Postgres".
 """
 
-from . import catalog
+from . import catalog, sources
 from .config import Settings
 from .formats import FORMATS
 from .runner import target_label
@@ -75,16 +79,17 @@ def _finish(r: dict) -> dict:
             "smaller_than_postgres": _ratio(r["postgres_bytes"], total)}
 
 
-def _postgres(table: str, n_rows: int, size: int) -> dict:
-    """The Postgres row: no file counts, because its files don't map to tables the same way."""
-    return {"table": table, "format": "postgres", "label": "Postgres (table + indexes)", "rows": n_rows,
-            "data_files": None, "metadata_files": None, "total_files": None, "data_bytes": size,
+def _source_row(table: str, n_rows: int, size: int, kind: str) -> dict:
+    """The source database's own row: no file counts, because its files don't map to tables
+    the same way. Kept under the "postgres" id for sorting/filtering; `label` names the real kind."""
+    return {"table": table, "format": "postgres", "label": f"{sources.LABELS[kind]} (table + indexes)",
+            "rows": n_rows, "data_files": None, "metadata_files": None, "total_files": None, "data_bytes": size,
             "metadata_bytes": None, "total_bytes": size, "avg_file_bytes": None, "smaller_than_postgres": 1.0,
             "write_seconds": None, "shares_parquet_files": False, "options": "", "postgres_bytes": size}
 
 
 def report(settings: Settings, table: str | None = None) -> list[dict]:
-    """Every format's copy of each table (or of `table`), smallest first, after a Postgres row."""
+    """Every format's copy of each table (or of `table`), smallest first, after the source's own row."""
     by_table: dict[str, list[dict]] = {}
     for r in rows(settings):
         if table in (None, r["table"]):
@@ -95,7 +100,7 @@ def report(settings: Settings, table: str | None = None) -> list[dict]:
     for name, copies in by_table.items():
         size = next((r["postgres_bytes"] for r in copies if r["postgres_bytes"]), None)
         if size:
-            out.append(_postgres(name, copies[0]["rows"], size))
+            out.append(_source_row(name, copies[0]["rows"], size, settings.kind))
         out += sorted(copies, key=lambda r: r["total_bytes"])
     return [{k: r[k] for k in REPORT_FIELDS} for r in out]
 

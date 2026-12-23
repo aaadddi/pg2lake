@@ -1,4 +1,5 @@
-"""Postgres -> any supported file format, using DuckDB's Postgres extension as the reader.
+"""Source database -> any supported file format, using DuckDB's attach as the reader
+(sources.attach: postgres_scanner or mysql_scanner, depending on Settings.kind).
 
 The interesting decisions are about layout, not about moving bytes:
   * target file size   -> avoid thousands of tiny files
@@ -13,10 +14,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import catalog, formats, pg
+from . import catalog, formats, sources
 from .config import Settings, source_id
 from .doctor import parse_size
-from .duck import connect_with_postgres
+from .duck import connect_with_source
 
 TRANSFORMS = {
     "year": "strftime({col}, '%Y')",
@@ -59,21 +60,22 @@ _AS_TEXT = ("UUID", "ENUM", "INTERVAL", "TIME", "BIT", "HUGEINT", "UHUGEINT", "B
 _AS_JSON = ("STRUCT", "MAP", "UNION")
 
 
-def portable_columns(con, src: str, pg_types: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+def portable_columns(con, src: str, src_types: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     """Which columns of `src` need converting, as ({column: SQL expression}, {column: note}).
 
     uuid, enum, time and interval become text; arrays and composite types become JSON text.
-    A `numeric` without precision is read by DuckDB as DOUBLE (about 15 significant digits):
-    nothing to cast, but it is noted, because it is the one conversion that can lose digits.
+    A Postgres `numeric` without precision is read by DuckDB as DOUBLE (about 15 significant
+    digits): nothing to cast, but it is noted, because it is the one conversion that can lose
+    digits. MySQL's DECIMAL always carries a precision, so this doesn't apply there.
     """
     exprs, notes = {}, {}
     for name, typ, *_ in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall():
-        q, pg_type = _quote(name), pg_types.get(name, typ)
+        q, src_type = _quote(name), src_types.get(name, typ)
         if typ.endswith("]") or typ.startswith(_AS_JSON):
-            exprs[name], notes[name] = f"CAST(to_json({q}) AS VARCHAR)", f"{pg_type} → JSON text"
+            exprs[name], notes[name] = f"CAST(to_json({q}) AS VARCHAR)", f"{src_type} → JSON text"
         elif typ.split("(")[0].split(" ")[0] in _AS_TEXT:
-            exprs[name], notes[name] = f"CAST({q} AS VARCHAR)", f"{pg_type} → text"
-        elif typ == "DOUBLE" and pg_type == "numeric":
+            exprs[name], notes[name] = f"CAST({q} AS VARCHAR)", f"{src_type} → text"
+        elif typ == "DOUBLE" and src_type == "numeric":
             notes[name] = "numeric without precision → double (about 15 digits)"
     return exprs, notes
 
@@ -108,7 +110,7 @@ def export_table(
     transform: str = "month",
     sort_by: list[str] | None = None,
 ) -> ExportResult:
-    """Convert one Postgres table to `fmt` and record it in the catalog.
+    """Convert one source table to `fmt` and record it in the catalog.
 
     Checks the column names first, so a typo fails before any data is read. The write is
     atomic (formats.write): if it fails, the previous copy stays in place. Returns what was
@@ -117,8 +119,8 @@ def export_table(
     formats.get_format(fmt)
     if "/" in table or "\\" in table or '"' in table or table.startswith("."):
         raise ValueError(f"Can't convert {table!r}: the table name becomes a folder name")
-    pg_types = dict(pg.columns(settings, table))
-    cols = list(pg_types)
+    src_types = dict(sources.columns(settings, table))
+    cols = list(src_types)
     for c in [partition_by, *(sort_by or [])]:
         if c and c not in cols:
             raise ValueError(f"Column {c!r} not in {table}. Columns: {', '.join(cols)}")
@@ -127,11 +129,12 @@ def export_table(
 
     catalog.claim(settings.warehouse, source_id(settings))
     dest = formats.location(settings.out_dir, fmt, table)
-    src = f"pg.{_quote(settings.pg_schema)}.{_quote(table)}"
+    # Every source attaches as `src`, with its schema (Postgres) or database (MySQL) one level down.
+    src = f"src.{_quote(settings.schema)}.{_quote(table)}"
 
-    con = connect_with_postgres(settings.pg_dsn)
+    con = connect_with_source(settings)
     try:
-        convert, notes = portable_columns(con, src, pg_types)
+        convert, notes = portable_columns(con, src, src_types)
         query = source_query(src, partition_by, transform, sort_by, convert)
         start = time.perf_counter()
         rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
@@ -141,7 +144,7 @@ def export_table(
         con.close()
 
     m = formats.measure(fmt, dest)
-    stats = pg.table_stats(settings, table)
+    stats = sources.table_stats(settings, table)
     catalog.record(settings.warehouse, catalog.Conversion(
         source_table=table, format=fmt, location=str(dest),
         options={"target_file_size": target_file_size, "sort_by": sort_by,

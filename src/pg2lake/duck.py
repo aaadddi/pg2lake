@@ -1,8 +1,10 @@
-"""DuckDB connection helpers."""
+"""DuckDB connection helpers.
+
+Kept free of any import of `sources` or `config`: those modules depend on this one (to attach a
+source, or to install the icu/mysql/postgres extensions), not the other way round.
+"""
 
 import duckdb
-
-from .config import redact
 
 
 def load_extension(con: duckdb.DuckDBPyConnection, name: str) -> None:
@@ -26,7 +28,7 @@ def load_extension(con: duckdb.DuckDBPyConnection, name: str) -> None:
 
 
 def connect() -> duckdb.DuckDBPyConnection:
-    """An in-memory DuckDB connection in UTC, the time zone every engine and Postgres session here
+    """An in-memory DuckDB connection in UTC, the time zone every engine and source session here
     uses: date_trunc or a cast to date on a timestamptz depends on the session's time zone."""
     con = duckdb.connect()
     load_extension(con, "icu")
@@ -34,14 +36,11 @@ def connect() -> duckdb.DuckDBPyConnection:
     return con
 
 
-def connect_with_postgres(pg_dsn: str, read_only: bool = True) -> duckdb.DuckDBPyConnection:
-    """An in-memory DuckDB connection with Postgres attached as `pg`."""
+def connect_with_source(settings, read_only: bool = True) -> duckdb.DuckDBPyConnection:
+    """An in-memory DuckDB connection with the configured source attached as `src`
+    (sources.attach picks the right extension and ATTACH ... TYPE for settings.kind)."""
+    from . import sources
+
     con = connect()
-    load_extension(con, "postgres")
-    mode = ", READ_ONLY" if read_only else ""
-    try:
-        con.execute("ATTACH '" + pg_dsn.replace("'", "''") + f"' AS pg (TYPE postgres{mode})")
-    except duckdb.Error as e:
-        # DuckDB quotes the whole connection string, password included, in its error.
-        raise ConnectionError(redact(str(e), pg_dsn)) from None
+    sources.attach(con, settings, read_only=read_only)
     return con

@@ -79,7 +79,7 @@ def _version(module: str) -> str | None:
 
 def environment(settings: Settings, engines: dict[str, Engine]) -> dict:
     """Where and with what the numbers were measured, so a reader can judge them."""
-    from . import pg
+    from .sources import postgres as pg
 
     env = {
         "machine": platform.machine(),

@@ -1,7 +1,11 @@
-"""Settings: which Postgres to read, and where the copies go.
+"""Settings: which source database to read, and where the copies go.
 
 make_settings() builds them from explicit values (the Python API, --url, the UI's connection
 form); get_settings() fills whatever is missing from PG2LAKE_* environment variables.
+
+The source-specific work (parsing a URL, describing a connection, redacting a password) is
+dispatched to `sources.get(kind)`: this module only holds the parts that are the same for every
+kind - the Settings shape itself, and where a source's copies live on disk.
 """
 
 import hashlib
@@ -10,27 +14,31 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# The local Docker Postgres from the README, used when no connection is given.
-DEFAULT_DSN = "host=localhost port=5432 user=postgres password=pg dbname=postgres"
+from . import sources
+from .sources.postgres import DEFAULT_DSN  # the local Docker Postgres from the README
+
+DEFAULT_KIND = "postgres"
 
 
 @dataclass(frozen=True)
 class Settings:
     """Where pg2lake reads from and writes to. Frozen so it can be shared.
 
-    pg_dsn      libpq connection string for the source Postgres (left out of repr: it may hold a password)
-    pg_schema   Postgres schema whose tables are converted
+    kind        which source database this is ("postgres", "mysql"); picks the sources.* module
+    dsn         connection string for the source database (left out of repr: it may hold a password)
+    schema      the schema (Postgres) or database (MySQL) whose tables are converted
     home        project folder; out/ and warehouse/ default to folders inside it
     out_dir     converted copies, one folder per format: out/<format>/<table>
     warehouse   the Iceberg SQLite catalog (catalog.db) and the pg2lake catalog (pg2lake.db)
-    namespace   Iceberg namespace the tables are registered in (defaults to pg_schema)
+    namespace   Iceberg namespace the tables are registered in (defaults to schema)
     """
-    pg_dsn: str = field(repr=False)
-    pg_schema: str
+    dsn: str = field(repr=False)
+    schema: str
     home: Path
     out_dir: Path
     warehouse: Path
     namespace: str
+    kind: str = DEFAULT_KIND
 
     @property
     def catalog_uri(self) -> str:
@@ -43,101 +51,68 @@ class Settings:
 _START_DIR = os.getcwd()
 
 
-def build_dsn(url: str, password: str | None = None) -> str:
-    """Any libpq connection (postgresql://user:pw@host/db?sslmode=require, or "host=... dbname=...")
-    as one normalised key=value string. `password`, when given, replaces the one in the URL, so it
-    can be passed separately and needs no percent-encoding."""
-    import psycopg
-    from psycopg.conninfo import conninfo_to_dict, make_conninfo
-
-    url = url.strip()
-    if not url:
-        raise ValueError("Empty Postgres URL. Expected e.g. postgresql://user@host:5432/dbname")
-    try:
-        parts = conninfo_to_dict(url)
-    except psycopg.ProgrammingError:
-        # libpq's message can quote part of the URL, which may be the password: don't repeat it.
-        raise ValueError("Not a valid Postgres URL. Expected postgresql://user:password@host:5432/dbname; "
-                         "special characters in the password must be percent-encoded, or pass the "
-                         "password separately.") from None
-    if password:
-        parts["password"] = password
-    return make_conninfo("", **parts)
-
-
-def _source(dsn: str) -> tuple[str, str, str]:
-    """(host, port, dbname) a DSN points at, with libpq's defaults filled in."""
-    from psycopg.conninfo import conninfo_to_dict
-
-    d = conninfo_to_dict(dsn)
-    host = d.get("host") or d.get("hostaddr") or os.environ.get("PGHOST", "localhost")
-    host = "localhost" if host in ("127.0.0.1", "::1") else host
-    user = d.get("user") or os.environ.get("PGUSER", "")
-    return str(host), str(d.get("port") or os.environ.get("PGPORT", "5432")), \
-        str(d.get("dbname") or os.environ.get("PGDATABASE") or user or "postgres")
+def build_dsn(url: str, password: str | None = None, kind: str = DEFAULT_KIND) -> str:
+    """Any URL or key=value connection string for `kind`, as one normalised DSN. `password`, when
+    given, replaces the one in the URL, so it can be passed separately with no percent-encoding."""
+    return sources.get(kind).build_dsn(url, password)
 
 
 def describe(settings: Settings) -> str:
-    """The connection for display: user@host:port/dbname, never the password."""
-    from psycopg.conninfo import conninfo_to_dict
-
-    host, port, db = _source(settings.pg_dsn)
-    user = conninfo_to_dict(settings.pg_dsn).get("user")
-    return f"{f'{user}@' if user else ''}{host}:{port}/{db}"
+    """The connection for display: user@host:port/database, never the password."""
+    return sources.get(settings.kind).describe(settings.dsn, settings.schema)
 
 
 def source_id(settings: Settings) -> str:
     """Which database and schema the copies come from, without user or password."""
-    host, port, db = _source(settings.pg_dsn)
-    return f"{host}:{port}/{db} schema {settings.pg_schema}"
+    host, port, db = sources.get(settings.kind).identity(settings.dsn, settings.schema)
+    return f"{host}:{port}/{db} schema {settings.schema}"
 
 
-def redact(text: str, dsn: str) -> str:
+def redact(text: str, dsn: str, kind: str = DEFAULT_KIND) -> str:
     """Remove the DSN's password from a message (DuckDB's connection errors quote the whole DSN)."""
-    from psycopg.conninfo import conninfo_to_dict
-
-    text = re.sub(r"password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)", "password=•••", text)
-    pw = conninfo_to_dict(dsn).get("password")
-    return text.replace(str(pw), "•••") if pw and len(str(pw)) >= 4 else text
+    return sources.get(kind).redact(text, dsn)
 
 
-def default_home(dsn: str, schema: str) -> Path:
+def default_home(dsn: str, schema: str, kind: str = DEFAULT_KIND) -> Path:
     """Where a source's copies go when no home is given.
 
     Each database + schema gets its own folder, pg2lake-data/<host>-<db>-<schema>-<hash>, because
     copies are named after tables: two databases that both have `orders` must not overwrite each
-    other. The local default database keeps using the start folder itself (out/, warehouse/).
+    other. The local default (Postgres, the Docker default DSN) keeps using the start folder
+    itself (out/, warehouse/).
     """
     start = Path(_START_DIR)
-    src = (*_source(dsn), schema)
-    if src == (*_source(DEFAULT_DSN), "public"):
+    ident = (*sources.get(kind).identity(dsn, schema), schema)
+    if kind == DEFAULT_KIND and ident == (*sources.get(kind).identity(DEFAULT_DSN, "public"), "public"):
         return start
-    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{src[0]}-{src[2]}-{schema}").strip("._")[:80]
-    return start / "pg2lake-data" / f"{slug}-{hashlib.sha256(repr(src).encode()).hexdigest()[:6]}"
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{ident[0]}-{ident[2]}-{schema}").strip("._")[:80]
+    return start / "pg2lake-data" / f"{slug}-{hashlib.sha256(repr((kind, *ident)).encode()).hexdigest()[:6]}"
 
 
 def make_settings(url: str | None = None, password: str | None = None, schema: str | None = None,
-                  home: str | Path | None = None) -> Settings:
+                  home: str | Path | None = None, kind: str | None = None) -> Settings:
     """Settings from explicit values; anything left out comes from the environment, then defaults.
 
-    PG2LAKE_PG_DSN (URL or key=value), PG2LAKE_PG_SCHEMA, PG2LAKE_HOME, PG2LAKE_OUT,
-    PG2LAKE_WAREHOUSE, PG2LAKE_NAMESPACE. A password may also come from PGPASSWORD or ~/.pgpass,
-    which libpq reads itself. Paths are made absolute: Iceberg metadata and Spark need them.
-    An explicit `home` wins over PG2LAKE_OUT / PG2LAKE_WAREHOUSE.
+    PG2LAKE_KIND (postgres or mysql), PG2LAKE_PG_DSN (URL or key=value), PG2LAKE_PG_SCHEMA,
+    PG2LAKE_HOME, PG2LAKE_OUT, PG2LAKE_WAREHOUSE, PG2LAKE_NAMESPACE. A Postgres password may also
+    come from PGPASSWORD or ~/.pgpass, which libpq reads itself. Paths are made absolute: Iceberg
+    metadata and Spark need them. An explicit `home` wins over PG2LAKE_OUT / PG2LAKE_WAREHOUSE.
     """
     env = os.environ
-    dsn = build_dsn(url or env.get("PG2LAKE_PG_DSN") or DEFAULT_DSN, password)
+    kind = kind or env.get("PG2LAKE_KIND") or DEFAULT_KIND
+    dsn = build_dsn(url or env.get("PG2LAKE_PG_DSN") or (DEFAULT_DSN if kind == DEFAULT_KIND else ""), password, kind)
     schema = schema or env.get("PG2LAKE_PG_SCHEMA") or "public"
     given = home or env.get("PG2LAKE_HOME")
-    base = (Path(_START_DIR) / Path(given).expanduser() if given else default_home(dsn, schema)).resolve()
+    base = (Path(_START_DIR) / Path(given).expanduser() if given else default_home(dsn, schema, kind)).resolve()
     out = None if home else env.get("PG2LAKE_OUT")
     warehouse = None if home else env.get("PG2LAKE_WAREHOUSE")
     return Settings(
-        pg_dsn=dsn, pg_schema=schema, home=base,
+        dsn=dsn, schema=schema, home=base,
         out_dir=Path(out or base / "out").resolve(),
         warehouse=Path(warehouse or base / "warehouse").resolve(),
-        # The Iceberg namespace mirrors the Postgres schema name by default.
+        # The Iceberg namespace mirrors the source schema/database name by default.
         namespace=env.get("PG2LAKE_NAMESPACE") or schema,
+        kind=kind,
     )
 
 

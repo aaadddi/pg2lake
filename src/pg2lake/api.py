@@ -3,47 +3,49 @@
     import pg2lake
 
     lake = pg2lake.connect("postgresql://me@db.example.com:5432/shop", password="...")
-    lake.tables()                                   # what is in Postgres
+    lake.tables()                                   # what is in the source database
     lake.convert("orders", formats="all")           # write every format
     lake.register("orders")                         # Iceberg + Delta over the Parquet copy
-    lake.storage("orders")                          # bytes and files per format, vs Postgres
+    lake.storage("orders")                          # bytes and files per format, vs the source
     lake.verify("orders")                           # is every copy identical?
     lake.query("SELECT count(*) FROM orders")       # same SQL everywhere, timed and checked
 
 Methods return plain lists of dicts, so `pandas.DataFrame(lake.storage())` just works.
-Postgres is only ever read: every connection is read-only.
+The source database is only ever read: every connection is read-only.
 """
 
 from pathlib import Path
 
-from . import pg
+from . import sources
 from .config import Settings, describe, make_settings
 
 
 def connect(url: str | None = None, *, password: str | None = None, schema: str | None = None,
-            home: str | Path | None = None) -> "Lake":
-    """Connect to a Postgres database and return its Lake. Fails here if it can't be reached.
+            home: str | Path | None = None, kind: str | None = None) -> "Lake":
+    """Connect to a source database and return its Lake. Fails here if it can't be reached.
 
-    url       postgresql://user:password@host:5432/dbname?sslmode=require, or "host=... dbname=..."
-              (default: PG2LAKE_PG_DSN)
-    password  given separately, it needs no percent-encoding. PGPASSWORD and ~/.pgpass work too.
-    schema    Postgres schema to read (default "public")
+    url       postgresql://user:password@host:5432/dbname?sslmode=require, or mysql://user@host:3306,
+              or a "host=... dbname=..." key=value string (default: PG2LAKE_PG_DSN)
+    password  given separately, it needs no percent-encoding. PGPASSWORD and ~/.pgpass work too
+              (Postgres only).
+    schema    schema (Postgres) or database (MySQL) to read (default "public")
     home      folder for the copies and catalogs (default: pg2lake-data/<host>-<db>-<schema>-<id>/)
+    kind      "postgres" (default) or "mysql"
     """
-    lake = Lake(make_settings(url, password, schema, home))
+    lake = Lake(make_settings(url, password, schema, home, kind))
     lake.tables()
     return lake
 
 
 class Lake:
-    """One Postgres schema and the copies made from it. Create it with pg2lake.connect()."""
+    """One source schema and the copies made from it. Create it with pg2lake.connect()."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
         self._engines: dict = {}
 
     def __repr__(self) -> str:
-        return f"<pg2lake.Lake {describe(self.settings)} schema={self.settings.pg_schema!r} home={str(self.settings.home)!r}>"
+        return f"<pg2lake.Lake {describe(self.settings)} schema={self.settings.schema!r} home={str(self.settings.home)!r}>"
 
     def __enter__(self) -> "Lake":
         return self
@@ -71,15 +73,15 @@ class Lake:
             return self.tables()
         return [tables] if isinstance(tables, str) else list(tables)
 
-    # ---- Postgres
+    # ---- source
 
     def schemas(self) -> list[str]:
-        """Schemas in this database that hold tables."""
-        return pg.list_schemas(self.settings)
+        """Schemas (or, for MySQL, databases) in this source that hold tables."""
+        return sources.list_schemas(self.settings)
 
     def tables(self) -> list[str]:
         """Tables in the connected schema."""
-        return pg.list_tables(self.settings)
+        return sources.list_tables(self.settings)
 
     # ---- copies
 

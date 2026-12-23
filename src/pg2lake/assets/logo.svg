@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 160" width="560" height="160">
+  <defs>
+    <linearGradient id="sunset" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="35%" stop-color="#ff2e9a"/>
+      <stop offset="65%" stop-color="#ff7a00"/>
+      <stop offset="100%" stop-color="#8b2fff"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.2" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <g transform="skewX(-9)">
+    <!-- chromatic-aberration echoes, GTA6-trailer style -->
+    <text x="34" y="92" font-family="Futura, 'Arial Black', 'Helvetica Neue', sans-serif"
+          font-weight="900" font-size="74" letter-spacing="1" fill="#00e5ff" opacity="0.65">DR. LAKE</text>
+    <text x="42" y="96" font-family="Futura, 'Arial Black', 'Helvetica Neue', sans-serif"
+          font-weight="900" font-size="74" letter-spacing="1" fill="#ff2e9a" opacity="0.65">DR. LAKE</text>
+
+    <!-- main gradient pass -->
+    <text x="38" y="94" font-family="Futura, 'Arial Black', 'Helvetica Neue', sans-serif"
+          font-weight="900" font-size="74" letter-spacing="1"
+          fill="url(#sunset)" stroke="#1a0a2e" stroke-width="1.5" filter="url(#soft)">DR. LAKE</text>
+  </g>
+
+  <!-- tagline -->
+  <text x="40" y="128" font-family="Futura, 'Trebuchet MS', sans-serif" font-weight="700"
+        font-size="20" letter-spacing="8" fill="#00e5ff">PG2LAKE</text>
+
+  <!-- horizon accent: sun + wave, palm-tree sunset vibe -->
+  <g transform="translate(466,30)">
+    <circle cx="30" cy="30" r="26" fill="url(#sunset)" opacity="0.9"/>
+    <path d="M2 40 Q 16 30 30 40 T 58 40" stroke="#1a0a2e" stroke-width="3" fill="none" opacity="0.55"/>
+    <path d="M2 48 Q 16 38 30 48 T 58 48" stroke="#1a0a2e" stroke-width="3" fill="none" opacity="0.35"/>
+  </g>
+</svg>

@@ -15,8 +15,14 @@ import time
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
-from . import lakehouse, pg
+from . import lakehouse, sources
 from .config import Settings
+from .sources import postgres as pg
+
+# Running arbitrary user SQL against the source needs that source's own SQL dialect, so today
+# this only works for Postgres; a MySQL source still converts and verifies file-level stats fine
+# (Convert/Storage tabs), it just can't be the live reference for Query/Verify/Benchmark yet.
+_LIVE_QUERY_KINDS = ("postgres",)
 
 # Results are fetched up to this many rows (+1 to detect more). Bigger results are timed but
 # not compared: keeping millions of rows from every engine in memory is not the point.
@@ -87,6 +93,10 @@ class RunResult:
 def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120, warmup: bool = False) -> RunResult:
     """Run `sql` on Postgres `runs` times. With `warmup`, one extra first run is timed as `cold`."""
     res = RunResult(engine="Postgres")
+    if settings.kind not in _LIVE_QUERY_KINDS:
+        res.error = (f"Live queries against {sources.LABELS[settings.kind]} aren't supported yet (only "
+                     "Postgres); Convert and Storage still work for any source.")
+        return res
     try:
         sql = check_sql(sql)
         with pg.connect(settings, read_only=True, timeout_s=timeout_s) as conn, conn.cursor() as cur:
@@ -285,6 +295,8 @@ def verify_sql(settings: Settings, table: str) -> str:
 def verify_table(settings: Settings, table: str, con=None, target: str | None = None,
                  pg_result: RunResult | None = None) -> tuple[bool, str]:
     """Fingerprint `table` in Postgres and in the lakehouse copy; pass `pg_result` to reuse a Postgres run."""
+    if settings.kind not in _LIVE_QUERY_KINDS:
+        return False, f"Verify against {sources.LABELS[settings.kind]} isn't supported yet (only Postgres)."
     con = con or lakehouse.connect(settings)[0]
     sql = verify_sql(settings, table)
     a = pg_result or run_postgres(settings, sql, runs=1)

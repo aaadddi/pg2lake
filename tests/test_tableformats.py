@@ -29,7 +29,7 @@ FROM range({ROWS})
 
 @pytest.fixture
 def env(tmp_path):
-    s = Settings(pg_dsn="", pg_schema="public", home=tmp_path, out_dir=tmp_path / "out",
+    s = Settings(dsn="", schema="public", home=tmp_path, out_dir=tmp_path / "out",
                  warehouse=tmp_path / "warehouse", namespace="public")
     con = duckdb.connect()
     con.execute(SOURCE)

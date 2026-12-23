@@ -234,14 +234,14 @@ def cmd_storage(args) -> None:
 
 
 def cmd_tables(args) -> None:
-    """`pg2lake tables`: Postgres size vs the Iceberg copy, file count and partitioning."""
-    from . import lakehouse, pg
+    """`pg2lake tables`: source size vs the Iceberg copy, file count and partitioning."""
+    from . import lakehouse, sources
 
     s = get_settings()
     lake = set(lakehouse.list_tables(s))
-    print(f"{'table':<16}{'postgres':>12}{'lakehouse':>12}{'files':>7}{'ratio':>8}  partitioning")
-    for table in pg.list_tables(s):
-        p = pg.table_stats(s, table)
+    print(f"{'table':<16}{'source':>12}{'lakehouse':>12}{'files':>7}{'ratio':>8}  partitioning")
+    for table in sources.list_tables(s):
+        p = sources.table_stats(s, table)
         if table in lake:
             l = lakehouse.table_stats(s, table)
             ratio = p["total_bytes"] / l["bytes"] if l["bytes"] else 0
@@ -341,12 +341,12 @@ def _examples() -> dict[str, dict]:
     """Example queries for the connected database; the TPC-H ones if it can't be reached."""
     import psycopg
 
-    from . import pg, presets
+    from . import presets, sources
 
     try:
         s = get_settings()
-        return presets.for_tables(s, pg.list_tables(s))
-    except psycopg.Error:
+        return presets.for_tables(s, sources.list_tables(s))
+    except (psycopg.Error, ConnectionError):
         return presets.PRESETS
 
 
@@ -545,8 +545,9 @@ def cmd_ui(args) -> None:
     app = Path(__file__).with_name("app.py")
     # The connection goes through the environment, not the arguments: those show up in `ps`.
     s = get_settings()
-    env = {**os.environ, "PG2LAKE_PG_DSN": s.pg_dsn, "PG2LAKE_PG_SCHEMA": s.pg_schema, "PG2LAKE_HOME": str(s.home),
-           "PG2LAKE_OUT": str(s.out_dir), "PG2LAKE_WAREHOUSE": str(s.warehouse), "PG2LAKE_NAMESPACE": s.namespace}
+    env = {**os.environ, "PG2LAKE_KIND": s.kind, "PG2LAKE_PG_DSN": s.dsn, "PG2LAKE_PG_SCHEMA": s.schema,
+           "PG2LAKE_HOME": str(s.home), "PG2LAKE_OUT": str(s.out_dir), "PG2LAKE_WAREHOUSE": str(s.warehouse),
+           "PG2LAKE_NAMESPACE": s.namespace}
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra], env=env))
 
 
@@ -646,11 +647,14 @@ def main(argv: list[str] | None = None) -> None:
 
     for p in {id(p): p for p in sub.choices.values()}.values():
         g = p.add_argument_group("connection")
-        g.add_argument("--url", metavar="URL", help="postgresql://user@host:5432/dbname, or \"host=... dbname=...\" "
-                                                   "(default: $PG2LAKE_PG_DSN, else the local Docker Postgres)")
+        g.add_argument("--kind", choices=["postgres", "mysql"],
+                       help="which kind of database --url points at (default: $PG2LAKE_KIND, else postgres)")
+        g.add_argument("--url", metavar="URL", help="postgresql://user@host:5432/dbname, or mysql://user@host:3306, "
+                                                   "or \"host=... dbname=...\" (default: $PG2LAKE_PG_DSN, else the "
+                                                   "local Docker Postgres)")
         g.add_argument("-W", "--password", action="store_true", dest="ask_password",
                        help="ask for the password (keeps it out of your shell history; $PGPASSWORD works too)")
-        g.add_argument("--schema", help="Postgres schema (default: public)")
+        g.add_argument("--schema", help="schema (Postgres) or database (MySQL) to read (default: public)")
         g.add_argument("--home", metavar="DIR", help="folder for copies and catalogs (default: one per database "
                                                      "under pg2lake-data/)")
 
@@ -660,6 +664,7 @@ def main(argv: list[str] | None = None) -> None:
     args.extra = extra
     import psycopg
 
+    from . import sources
     from .config import describe
 
     _CONNECTION.clear()
@@ -667,14 +672,16 @@ def main(argv: list[str] | None = None) -> None:
         if args.ask_password:
             import getpass
 
-            _CONNECTION["password"] = getpass.getpass("Postgres password: ")
-        _CONNECTION.update(url=args.url, schema=args.schema, home=args.home)
+            _CONNECTION["password"] = getpass.getpass("Database password: ")
+        _CONNECTION.update(url=args.url, schema=args.schema, home=args.home, kind=args.kind)
         args.func(args)
     except (ValueError, FileNotFoundError, ConnectionError, ImportError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
     except psycopg.OperationalError as e:
-        print(f"error: can't reach Postgres at {describe(get_settings())}: {str(e).strip().splitlines()[0]}\n"
+        s = get_settings()
+        label = sources.LABELS.get(s.kind, s.kind)
+        print(f"error: can't reach {label} at {describe(s)}: {str(e).strip().splitlines()[0]}\n"
               "Pass --url postgresql://user@host:5432/dbname (and -W to type the password).", file=sys.stderr)
         sys.exit(2)
     finally:

@@ -110,7 +110,7 @@ def test_avro_schema_mapping():
 
 
 def _settings(tmp_path: Path) -> Settings:
-    return Settings(pg_dsn="", pg_schema="public", home=tmp_path, out_dir=tmp_path / "out",
+    return Settings(dsn="", schema="public", home=tmp_path, out_dir=tmp_path / "out",
                     warehouse=tmp_path / "warehouse", namespace="public")
 
 

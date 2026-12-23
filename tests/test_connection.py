@@ -12,7 +12,7 @@ PW = "p@ss'w:rd/ 1"
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for k in ("PG_DSN", "PG_SCHEMA", "HOME", "OUT", "WAREHOUSE", "NAMESPACE"):
+    for k in ("KIND", "PG_DSN", "PG_SCHEMA", "HOME", "OUT", "WAREHOUSE", "NAMESPACE"):
         monkeypatch.delenv(f"PG2LAKE_{k}", raising=False)
 
 
@@ -38,7 +38,7 @@ def test_password_is_never_shown():
     assert describe(s) == "me@h:5432/db"
     assert PW not in source_id(s)
     # DuckDB quotes the whole connection string when it can't connect
-    assert PW not in redact(f'Unable to connect to Postgres at "{s.pg_dsn}"', s.pg_dsn)
+    assert PW not in redact(f'Unable to connect to Postgres at "{s.dsn}"', s.dsn)
     with pytest.raises(ValueError) as e:
         build_dsn("http://me:secretpw@h/db")
     assert "secretpw" not in str(e.value)

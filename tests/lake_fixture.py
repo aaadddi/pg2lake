@@ -26,7 +26,7 @@ CHECK = ("SELECT count(*) AS n, sum(id) AS ids, sum(price) AS prices, min(day) A
 
 
 def build_lake(out_dir: Path, warehouse: Path) -> tuple[Settings, tuple]:
-    s = Settings(pg_dsn="", pg_schema="public", home=out_dir.parent, out_dir=out_dir,
+    s = Settings(dsn="", schema="public", home=out_dir.parent, out_dir=out_dir,
                  warehouse=warehouse, namespace="public")
     con = duckdb.connect()
     con.execute(SOURCE)

@@ -85,6 +85,6 @@ def test_generated_examples_run(lake):
 
 
 def test_partitioned_table_size(lake):
-    from pg2lake import pg
+    from pg2lake import sources
 
-    assert pg.table_stats(lake.settings, "events")["total_bytes"] > 0
+    assert sources.table_stats(lake.settings, "events")["total_bytes"] > 0
