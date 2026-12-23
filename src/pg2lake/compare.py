@@ -4,7 +4,8 @@
   run_postgres     Postgres, read-only, N timed runs
   run_lakehouse    DuckDB over the converted copies (the other engines live in engines.py)
   compare          same rows in any order: exact for integers and decimals, tolerant for floats
-  verify_sql       a one-row fingerprint of a whole table (count, sums, min/max, lengths, nulls)
+  verify_sql       a one-row fingerprint of a whole table (count, sums, min/max, lengths, nulls);
+                   rowcheck.py compares the rows themselves
 """
 
 import datetime as dt
@@ -15,13 +16,13 @@ import time
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
-from . import lakehouse, sources
+from . import sources
 from .config import Settings
 from .sources import postgres as pg
 
 # Running arbitrary user SQL against the source needs that source's own SQL dialect, so today
-# this only works for Postgres; a MySQL source still converts and verifies file-level stats fine
-# (Convert/Storage tabs), it just can't be the live reference for Query/Verify/Benchmark yet.
+# this only works for Postgres. A MySQL source still converts and verifies (through DuckDB, see
+# rowcheck.py); it just can't be the live reference for Query and Benchmark yet.
 _LIVE_QUERY_KINDS = ("postgres",)
 
 # Results are fetched up to this many rows (+1 to detect more). Bigger results are timed but
@@ -95,7 +96,7 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
     res = RunResult(engine="Postgres")
     if settings.kind not in _LIVE_QUERY_KINDS:
         res.error = (f"Live queries against {sources.LABELS[settings.kind]} aren't supported yet (only "
-                     "Postgres); Convert and Storage still work for any source.")
+                     "Postgres); Convert, Storage and Verify work for any source.")
         return res
     try:
         sql = check_sql(sql)
@@ -252,7 +253,7 @@ def compare(a: RunResult, b: RunResult) -> tuple[bool, str]:
     return True, f"Identical results ({len(ra):,} row{'' if len(ra) == 1 else 's'})."
 
 
-# ---- verify: does the lakehouse copy match Postgres? ------------------------
+# ---- verify: totals per column (rowcheck.py compares the rows themselves) ----
 
 NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "real", "double precision"}
 TIME_TYPES = {"date", "timestamp without time zone", "timestamp with time zone"}
@@ -261,9 +262,9 @@ TEXT_TYPES = {"text", "character varying", "character"}
 VALUE_CHECKED = NUMERIC_TYPES | TIME_TYPES | TEXT_TYPES | {"boolean"}
 
 
-def weak_note(settings: Settings, table: str) -> str:
-    """" (non-null count only for: a, b)" for columns whose values the fingerprint can't check."""
-    weak = [n for n, t in pg.columns(settings, table) if t not in VALUE_CHECKED]
+def weak_note(columns: list[tuple[str, str]]) -> str:
+    """" Non-null count only for: a, b." for columns whose values the totals can't check."""
+    weak = [n for n, t in columns if t not in VALUE_CHECKED]
     return f" Non-null count only for: {', '.join(weak)}." if weak else ""
 
 
@@ -272,10 +273,11 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def verify_sql(settings: Settings, table: str) -> str:
-    """One query, valid in both engines, that fingerprints a table's contents."""
+def verify_sql(columns: list[tuple[str, str]], source: str) -> str:
+    """One query, valid in every engine, with totals per column. `columns` is [(name, Postgres type)]
+    and `source` what to select from (a quoted table name or a subquery)."""
     parts = ["COUNT(*) AS row_count"]
-    for name, typ in pg.columns(settings, table):
+    for name, typ in columns:
         q = _quote(name)
         if typ == "real":
             # Postgres sums `real` in single precision; * 1.0 makes every engine use double.
@@ -289,23 +291,4 @@ def verify_sql(settings: Settings, table: str) -> str:
         elif typ == "boolean":
             parts.append(f"SUM(CASE WHEN {q} THEN 1 ELSE 0 END) AS {_quote('true_' + name)}")
         parts.append(f"COUNT({q}) AS {_quote('nonnull_' + name)}")
-    return f"SELECT {', '.join(parts)} FROM {_quote(table)}"
-
-
-def verify_table(settings: Settings, table: str, con=None, target: str | None = None,
-                 pg_result: RunResult | None = None) -> tuple[bool, str]:
-    """Fingerprint `table` in Postgres and in the lakehouse copy; pass `pg_result` to reuse a Postgres run."""
-    if settings.kind not in _LIVE_QUERY_KINDS:
-        return False, f"Verify against {sources.LABELS[settings.kind]} isn't supported yet (only Postgres)."
-    con = con or lakehouse.connect(settings)[0]
-    sql = verify_sql(settings, table)
-    a = pg_result or run_postgres(settings, sql, runs=1)
-    b = run_lakehouse(con, sql, runs=1, target=target)
-    for r in (a, b):
-        if r.error:
-            return False, f"{r.engine}: {r.error}"
-    ok, msg = compare(a, b)
-    if ok:
-        cols = len(a.columns)
-        return True, f"{a.rows[0][0]:,} rows match; {cols} column fingerprints (sums, min/max, lengths, null counts) match."
-    return False, msg
+    return f"SELECT {', '.join(parts)} FROM {source}"

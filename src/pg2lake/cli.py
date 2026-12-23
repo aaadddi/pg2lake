@@ -119,7 +119,7 @@ def _engines(text: str | None):
 
 
 def cmd_verify(args) -> None:
-    """`pg2lake verify`: fingerprint each table in Postgres once, compare every engine x copy.
+    """`pg2lake verify`: every engine x copy against the source, row by row and by totals (verify_all).
 
     Prints one line per pair; exits 1 if any copy differs, fails, or was left out as broken.
     """
@@ -581,7 +581,7 @@ def main(argv: list[str] | None = None) -> None:
     _layout_args(p)
     p.set_defaults(func=cmd_sync)
 
-    p = sub.add_parser("verify", help="check every converted copy matches Postgres (counts, sums, min/max)")
+    p = sub.add_parser("verify", help="check every converted copy matches the source, row by row")
     p.add_argument("tables", nargs="*", help="default: all converted tables")
     p.add_argument("--formats", help="only these targets, e.g. orc,iceberg,delta (default: all)")
     p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")

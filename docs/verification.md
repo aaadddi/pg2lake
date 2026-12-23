@@ -3,9 +3,18 @@
 Speed numbers mean nothing unless every copy returns the same answer as Postgres. pg2lake checks
 that in two ways, and is explicit about how it times queries.
 
-## 1. Table fingerprints: `pg2lake verify`
+## 1. Whole tables: `pg2lake verify`
 
-`compare.verify_sql(table)` builds one query that summarises the whole table in a single row:
+Every copy must pass two independent checks (`runner.verify_all`).
+
+**Rows** (`rowcheck.RowCheck`). DuckDB reads the source and the copy, hashes every whole row, and adds the hashes up:
+`SUM(hash(hash(col1, col2, ...)))`. The sum ignores row order, so nothing is sorted, and it changes when a row is
+missing, extra, duplicated or changed in any column. The source is hashed once per table and each copy once. A copy's
+column may have another type only if it holds the same values (`rowcheck._family`: integer widths, timestamp precision,
+JSON as text); any other difference fails. When the sums differ, a second pass counts the differing rows and shows the
+first from each side.
+
+**Totals** (`compare.verify_sql`). One query summarises the table in a single row:
 
 | Column type (in Postgres) | Fingerprint |
 |---|---|
@@ -15,9 +24,17 @@ that in two ways, and is explicit about how it times queries.
 | text | `SUM(LENGTH(col))` |
 | every column | `COUNT(col)` (non-null count) |
 
-Postgres runs it once per table. Every engine × copy runs the same SQL, and the single rows are
-compared. For lineitem, that is 36 values over 6 million rows. A changed value, a lost row, a
-truncated string or a NULL that became a value all change at least one of them.
+Postgres runs it once per table, and every engine runs the same SQL on every copy it reads. For lineitem, that is 36
+values over 6 million rows.
+
+**Why both.** Totals alone can't see values swapped between rows, text replaced by text of the same length, or a date
+changed between the min and the max. The row check sees all of those, but uses the reader that made the copy, so a
+DuckDB reading error would affect both sides. Postgres's own totals don't depend on DuckDB.
+
+**What is still not proven.** Rows are compared after the documented type conversions, so digits lost from a `numeric`
+without a precision aren't reported. ClickHouse and Spark are checked by totals only, on files whose rows are proven;
+uuid, json, array and enum columns count only non-null values there, and the output lists them. For MySQL, DuckDB
+computes the reference totals too, because MySQL can't run the same SQL.
 
 `pg2lake verify` exits 1 if any copy differs or fails, and also if a registered table was left
 out as broken or stale. `--formats` and `--engines` narrow what is checked.
@@ -80,7 +97,7 @@ For each engine × target (and for Postgres):
 
 ## Tests
 
-`uv run pytest` runs the following. Only `test_byo_postgres.py` needs Postgres; the Spark tests need the container.
+`uv run pytest` runs the following. Only `test_byo_postgres.py` and `test_mysql.py` need a database; the Spark tests need the container.
 
 | File | What it proves |
 |---|---|
@@ -94,6 +111,8 @@ For each engine × target (and for Postgres):
 | `test_connection.py` | URLs and separate passwords; passwords never shown; one folder per database; unreachable servers |
 | `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
+| `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
+| `test_mysql.py` | a real MySQL / MariaDB: every copy matches, and a changed row is found (needs `PG2LAKE_TEST_MYSQL`, else skipped) |
 | `test_doctor.py` | doctor checks and score on hand-made table facts |
 | `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
 
@@ -126,7 +145,7 @@ Records are stored as JSON in `warehouse/pg2lake.db` (table `benchmarks`), so th
 
 Rewriting a table is the riskiest thing pg2lake does, so `maintenance.apply` proves the result before it keeps it:
 
-1. Fingerprint the current table version with DuckDB `iceberg_scan`: row count, then per column the sum (numbers),
+1. Fingerprint the current table version with DuckDB `iceberg_scan`: the hash over every whole row, the row count, then per column the sum (numbers),
    min/max (dates and times), total length (text) and non-null count.
 2. Rewrite in one Iceberg transaction (new partition spec, sort order, properties and data commit together or not at all).
 3. Fingerprint the new version and compare with the same rules as `verify` (`compare.compare`: integers and decimals exact).

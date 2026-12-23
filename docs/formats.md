@@ -5,12 +5,12 @@
 `pg2lake convert TABLE --formats parquet,orc,avro,vortex,lance,arrow` (or `all`) writes each table
 into `out/<format>/<table>/`. Every writer works the same way:
 
-1. DuckDB reads Postgres through its `postgres` extension (`duck.connect_with_postgres`).
+1. DuckDB reads the source through its `postgres` or `mysql` extension (`duck.connect_with_source`).
 2. `export.source_query` builds the SELECT: the table, an optional `ORDER BY` (`--sort-by`) and,
    for partitioned Parquet, a helper column `__pg2lake_part` holding the folder value (for
    example the year of `l_shipdate`).
 3. The result is streamed as Arrow record batches of 131,072 rows (`formats.BATCH_ROWS`), so a table
-   never has to fit in memory.
+   never has to fit in memory. Vortex is the exception in part: it buffers one output file's rows at a time.
 4. The writer starts a new file once the current one reaches `--target-file-size` (256 MB by default).
    Files can only roll between batches, so no file is smaller than one batch.
 5. Everything is written to a hidden `.<table>.writing-<pid>` folder, then swapped in

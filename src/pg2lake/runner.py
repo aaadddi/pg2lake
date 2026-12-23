@@ -8,8 +8,9 @@ with Postgres's. Pairs an engine can't read come back as "not supported", with t
 
 from dataclasses import dataclass
 
+from . import sources
 from .compare import RunResult, compare, run_postgres
-from .config import Settings
+from .config import Settings, redact
 from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
 
@@ -120,24 +121,49 @@ def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list
 
 
 def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str]) -> list[tuple[str, bool, str]]:
-    """Fingerprint `table` in Postgres once, then check each key's copy against it."""
-    from .compare import verify_sql, weak_note
+    """Check each key's copy of `table` against the source, in two independent ways. Both must pass.
 
-    weak = weak_note(settings, table)
-    sql = verify_sql(settings, table)
-    pg_res = run_postgres(settings, sql, runs=1)
-    out = []
-    for key in keys:
-        engine, target = split_key(key)
-        r = engines[engine].run(sql, target, runs=1, engine_label=target_label(key))
-        if pg_res.error or r.error:
-            out.append((key, False, pg_res.error or r.error))
-            continue
-        ok, msg = compare(pg_res, r)
-        if ok:
-            msg = (f"{pg_res.rows[0][0]:,} rows match; {len(pg_res.columns)} column fingerprints "
-                   "(sums, min/max, lengths, null counts) match." + weak)
-        out.append((key, ok, msg))
+    rows     every row, all columns, compared in DuckDB (rowcheck.RowCheck), once per target
+    totals   per-column totals as each engine reads the copy, against the totals Postgres computes
+             itself. A source that can't run our SQL (MySQL) has them computed by DuckDB instead.
+    """
+    from .compare import _LIVE_QUERY_KINDS, _quote, run_lakehouse, verify_sql, weak_note
+    from .rowcheck import RowCheck, fingerprint_type
+
+    live = settings.kind in _LIVE_QUERY_KINDS
+    name = sources.LABELS.get(settings.kind, settings.kind)
+    try:
+        check = RowCheck(settings, table)
+    except Exception as e:
+        why = redact(f"{type(e).__name__}: {e}", settings.dsn, settings.kind)
+        return [(key, False, f"can't read {table} from {name}: {why}") for key in keys]
+    out, row_results = [], {}
+    with check:
+        if live:
+            cols = sources.columns(settings, table)
+            ref = run_postgres(settings, verify_sql(cols, _quote(table)), runs=1)
+        else:
+            cols = [(c, fingerprint_type(t)) for c, t in check.columns]
+            ref = run_lakehouse(check.con, verify_sql(cols, f"{check.source} AS s"), runs=1)
+        sql = verify_sql(cols, _quote(table))
+        for key in keys:
+            engine, target = split_key(key)
+            if target not in row_results:
+                row_results[target] = check.check(target)
+            same_rows, rows_msg = row_results[target]
+            r = engines[engine].run(sql, target, runs=1, engine_label=target_label(key))
+            if ref.error or not same_rows or r.error:
+                out.append((key, False, ref.error or (r.error if same_rows else rows_msg)))
+                continue
+            same_totals, totals_msg = compare(ref, r)
+            if not same_totals:
+                out.append((key, False, f"The rows match when DuckDB reads both sides, but the totals {name if live else 'DuckDB'} "
+                                        f"computed differ from {ENGINE_LABELS[engine]}'s. {totals_msg}"))
+            else:
+                by = f"{name}'s own" if live else f"DuckDB's on {name}"
+                msg = f"{rows_msg}; {len(ref.columns)} totals match {by}."
+                # DuckDB compared every value above; for another engine, some columns rest on its totals.
+                out.append((key, True, msg + (weak_note(cols) if engine != "duckdb" else "")))
     return out
 
 

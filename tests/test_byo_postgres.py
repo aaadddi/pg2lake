@@ -88,3 +88,14 @@ def test_partitioned_table_size(lake):
     from pg2lake import sources
 
     assert sources.table_stats(lake.settings, "events")["total_bytes"] > 0
+
+
+def test_values_swapped_between_rows_are_found(lake):
+    """Last: it changes the source. Every total stays the same, on Postgres's side too."""
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(f"""UPDATE {SCHEMA}."Order Items" o SET price = x.price FROM (
+            SELECT id, price FROM {SCHEMA}."Order Items" WHERE price IN (1.25, 2.50)) x
+            WHERE o.price IN (1.25, 2.50) AND o.id <> x.id""")
+    res = lake.verify("Order Items", engines=["duckdb", "clickhouse"])
+    assert len(res) == 8 + 5 and not any(r["ok"] for r in res)
+    assert all("2 source rows are not in the copy, 2 copy rows are not in the source" in r["detail"] for r in res)

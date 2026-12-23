@@ -17,8 +17,8 @@ Safety:
     Files elsewhere, such as the Parquet copy in out/ that Parquet and Delta also read, are never
     deleted or changed: expiring snapshots only removes metadata, and orphan removal only
     looks inside the table's own data/ folder.
-  * Before and after the rewrite, the table is fingerprinted with DuckDB (row count, and per
-    column sums, min/max, text lengths, non-null counts). If anything differs, the catalog is
+  * Before and after the rewrite, the table is fingerprinted with DuckDB (a hash over every
+    whole row, the row count, and per column sums, min/max, text lengths, non-null counts). If anything differs, the catalog is
     pointed back at the previous metadata.json (data, partition spec, sort order and properties
     all restored) and the new files are removed.
 """
@@ -38,6 +38,7 @@ from .compare import RunResult, compare
 from .config import Settings
 from .duck import connect as connect_duckdb
 from .duck import load_extension
+from .rowcheck import digest
 
 # Transform -> the next coarser one (None = unpartitioned), and roughly how many old
 # partitions fold into one new partition, to estimate partition sizes before rewriting.
@@ -143,18 +144,24 @@ def plan(facts: doctor.TableFacts, report: doctor.Report, retention_s: float = d
 # ---------------------------------------------------------------- fingerprint
 
 def _fingerprint_sql(schema: pa.Schema, source: str) -> str:
-    """One row summarising every column (same idea as compare.verify_sql, from an Arrow schema)."""
+    """One row summarising the table: a hash over every whole row (rowcheck.digest), which is the proof,
+    and totals per column, which name the column when something differs."""
+    def q_as(prefix, name):
+        return '"' + (prefix + name).replace('"', '""') + '"'
+
+    names = ['"' + f.name.replace('"', '""') + '"' for f in schema]
     parts = ["COUNT(*) AS row_count"]
     for f in schema:
         q = '"' + f.name.replace('"', '""') + '"'
         t = f.type
         if pa.types.is_integer(t) or pa.types.is_decimal(t) or pa.types.is_floating(t):
-            parts.append(f"SUM({q}) AS sum_{f.name}")
+            parts.append(f"SUM({q}) AS {q_as('sum_', f.name)}")
         elif pa.types.is_temporal(t):
-            parts += [f"MIN({q}) AS min_{f.name}", f"MAX({q}) AS max_{f.name}"]
+            parts += [f"MIN({q}) AS {q_as('min_', f.name)}", f"MAX({q}) AS {q_as('max_', f.name)}"]
         elif pa.types.is_string(t) or pa.types.is_large_string(t):
-            parts.append(f"SUM(LENGTH({q})) AS len_{f.name}")
-        parts.append(f"COUNT({q}) AS nonnull_{f.name}")
+            parts.append(f"SUM(LENGTH({q})) AS {q_as('len_', f.name)}")
+        parts.append(f"COUNT({q}) AS {q_as('nonnull_', f.name)}")
+    parts.append(f"{digest(names)} AS all_rows")
     return f"SELECT {', '.join(parts)} FROM {source}"
 
 

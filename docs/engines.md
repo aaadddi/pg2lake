@@ -92,9 +92,9 @@ and Avro jars from Maven Central into the `pg2lake-spark-ivy` volume. pg2lake co
 pure-Python `pyspark-client` at `sc://localhost:15002`, or `PG2LAKE_SPARK_URL`. Spark is offered
 as an engine only when that port answers.
 
-The container mounts `out/` and `warehouse/` **read-only at the same absolute paths as on the
+The container mounts `out/`, `warehouse/` and `pg2lake-data/` **read-only at the same absolute paths as on the
 host**, because Iceberg metadata stores absolute `file://` paths. Spark can therefore only see
-copies inside this repository's `out/`. For the same reason, `tests/test_spark.py` writes its
+copies inside these folders of this repository. For the same reason, `tests/test_spark.py` writes its
 fixtures to `out/pg2lake-test-<pid>/` and deletes them afterwards.
 
 How targets are read:

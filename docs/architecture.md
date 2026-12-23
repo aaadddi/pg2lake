@@ -1,6 +1,8 @@
 # Architecture
 
-pg2lake copies Postgres tables into open file and table formats, then runs the same SQL on
+New here? Start with [PROJECT.md](PROJECT.md): the whole project, including known issues.
+
+pg2lake copies Postgres (and MySQL) tables into open file and table formats, then runs the same SQL on
 Postgres and on every copy, with several engines, to show what each choice costs and whether the
 answers are identical.
 
@@ -25,15 +27,16 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `api.py` | The Python API: `pg2lake.connect()` returns a `Lake`. |
 | `config.py` | `Settings` from a URL and password (API, `--url`, UI form) or `PG2LAKE_*` variables; one folder per database; password redaction. |
 | `storage.py` | Disk use and number of files per format, next to Postgres. |
-| `pg.py` | psycopg connections to Postgres: read-only, with a statement timeout. |
-| `duck.py` | DuckDB connections with the Postgres extension attached, and extension loading. |
-| `export.py` | Postgres → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
+| `sources/` | One module per database kind, dispatched by `Settings.kind`. `postgres.py`: psycopg connections, read-only, with a statement timeout. `mysql.py`: introspection through DuckDB's `mysql` extension. |
+| `duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
+| `export.py` | Source table → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
 | `formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
 | `catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
 | `lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
 | `tableformats.py` | Register the Parquet copy as Iceberg or Delta; `status()` decides whether a registered table is still safe to query. |
 | `engines.py` | Query engines: DuckDB, ClickHouse, Spark. See [engines.md](engines.md). |
-| `compare.py` | Running on Postgres and DuckDB, timing, result comparison, table fingerprints. See [verification.md](verification.md). |
+| `compare.py` | Running on Postgres and DuckDB, timing, result comparison, totals per column. See [verification.md](verification.md). |
+| `rowcheck.py` | Row-by-row check of a copy against its source, in DuckDB. |
 | `runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
 | `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
 | `maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
@@ -63,7 +66,7 @@ using absolute `file://` paths. Nothing is copied when a table is registered.
 
 ## The pg2lake catalog
 
-Two SQLite tables in `warehouse/pg2lake.db`:
+The two main SQLite tables in `warehouse/pg2lake.db` (`source`, `benchmarks` and `maintenance` are the others):
 
 - **conversions**: one row per (table, format) written. It records the location, the layout options
   (target file size, sort, partitioning), rows, data files and bytes, each file's size, metadata

@@ -1,0 +1,380 @@
+# pg2lake: the whole project in one place
+
+Written 2026-12-23 against commit `4f8ef66`, and updated the same day when `verify` was fixed, before change data capture (CDC) work starts. It covers what the project
+does, how each part works, what has been proven, and what is still broken or missing.
+
+Deeper detail lives in [architecture.md](architecture.md), [formats.md](formats.md), [engines.md](engines.md) and
+[verification.md](verification.md). Command options and benchmark tables are in the [README](../README.md).
+
+**Contents:** [1. Purpose](#1-purpose) · [2. Status](#2-status) · [3. End-to-end flow](#3-end-to-end-flow) ·
+[4. Sources](#4-sources) · [5. Conversion](#5-conversion) · [6. Table formats](#6-table-formats) ·
+[7. Catalog and files on disk](#7-catalog-and-files-on-disk) · [8. Engines](#8-query-engines) ·
+[9. Verification](#9-verification) · [10. Doctor](#10-the-doctor) · [11. Storage and benchmarks](#11-storage-and-benchmarks) ·
+[12. Interfaces](#12-interfaces) · [13. Security](#13-security-and-safety) · [14. Tests](#14-tests) ·
+[15. Known issues](#15-known-issues) · [16. Not built yet](#16-not-built-yet) · [17. Before CDC](#17-what-cdc-changes)
+
+## 1. Purpose
+
+Analytics on a production Postgres is slow and loads the database the app depends on. pg2lake copies tables into open
+lakehouse formats, checks the copy against the source, keeps the resulting tables healthy, and measures what each
+format and engine costs.
+
+Plain Postgres → Iceberg export is a crowded space. Three things are meant to set pg2lake apart:
+
+1. **Healthy layout at write time:** target file size, partitioning, sorting.
+2. **The doctor:** a health score for Iceberg tables, plus fixes. This is the part most likely to have real users.
+3. **Numbers:** formats and engines compared on the same data, including the cases where Postgres wins.
+
+## 2. Status
+
+| Area | State |
+|---|---|
+| Six file formats: Parquet, ORC, Avro, Vortex, Lance, Arrow IPC | Working |
+| Table formats: Iceberg and Delta over the Parquet copy; Lance is its own | Working |
+| Engines: DuckDB, ClickHouse (chDB), Spark (Docker) | Working |
+| Verify | Working for Postgres and MySQL, row by row ([section 9](#9-verification)) |
+| Query comparison, benchmarks | Working for Postgres |
+| Doctor: score, plan, apply, rollback | Working for Iceberg |
+| Python API, CLI, Streamlit UI | Working |
+| MySQL / MariaDB source | Convert, register, verify and storage; no live queries or benchmarks |
+| PyPI release | Not published; no licence chosen |
+| CDC | Designed in [SCOPE.md](../SCOPE.md) (phase 9), not started |
+
+Every copy today is a **full copy**. There is no incremental refresh: `sync` reads the whole table again.
+
+## 3. End-to-end flow
+
+```
+Postgres / MySQL
+   │  DuckDB ATTACH ... AS src (READ_ONLY)
+   ▼
+SELECT * REPLACE (type fixes), partition helper FROM src.schema.table ORDER BY sort columns
+   │
+   ├─ DuckDB COPY ─────────────▶ out/parquet/<t>/ ──register──▶ Iceberg  warehouse/<ns>/<t>/metadata/
+   │                                     └─────────register──▶ Delta    out/parquet/<t>/_delta_log/
+   └─ Arrow batches (131,072 rows) ─▶ ORC · Avro · Vortex · Lance · Arrow IPC
+   ▼
+recorded in warehouse/pg2lake.db
+   ▼
+same SQL on the source and on every engine × copy ─▶ results compared, median / min / p95
+```
+
+| Module (`src/pg2lake/`) | Role |
+|---|---|
+| `config.py` | `Settings`; one data folder per database |
+| `sources/` | One module per database kind (`postgres.py`, `mysql.py`), dispatched by `Settings.kind` |
+| `duck.py` | DuckDB connections and extension loading |
+| `export.py` | Builds the source query, runs the writer, records the conversion |
+| `formats.py` | One writer per file format, atomic swap, measuring, how DuckDB reads each |
+| `catalog.py` | The pg2lake catalog (SQLite): conversions and registrations |
+| `lakehouse.py` | Iceberg catalog and registration; DuckDB views over every copy |
+| `tableformats.py` | Register as Iceberg or Delta; `ok` / `stale` / `broken` status |
+| `engines.py` | DuckDB, ClickHouse and Spark behind one interface |
+| `compare.py`, `rowcheck.py`, `runner.py` | Run, time, compare; totals per column; row-by-row check |
+| `doctor.py`, `maintenance.py` | Health score; plan, apply, verify, roll back |
+| `storage.py`, `benchmark.py`, `presets.py` | Size report, saved benchmarks, example queries |
+| `api.py`, `cli.py`, `app.py` | Python API, command line, Streamlit UI |
+
+## 4. Sources
+
+Every source is attached to DuckDB as `src`, so exports always read `src.<schema>.<table>`. A source module provides
+connection parsing, introspection (tables, columns, sizes), password redaction and the attach step.
+
+| | Postgres | MySQL / MariaDB |
+|---|---|---|
+| Reads data through | DuckDB `postgres` extension | DuckDB `mysql` extension |
+| Introspection | psycopg (needed for exact, partition-aware sizes) | `information_schema`, through DuckDB |
+| `schema` means | a schema (default `public`) | a database; must be given explicitly |
+| Table sizes | exact | InnoDB's estimates |
+| Convert, Register, Verify, Storage, `tables` | yes | yes |
+| Doctor | yes | doesn't query the source, but untested with MySQL copies |
+| Query, Benchmark | yes | **no**: live SQL is Postgres-only (`compare._LIVE_QUERY_KINDS`) |
+
+**Data folders.** The default local Postgres uses `./out` and `./warehouse`. Any other database gets
+`pg2lake-data/<host>-<db>-<schema>-<hash>/`. `catalog.claim` ties a folder to one source, because copies are named
+after tables only and a second database would overwrite the first.
+
+## 5. Conversion
+
+1. Check the table and the partition and sort columns, so a typo fails before any data is read.
+2. Decide type conversions (`export.portable_columns`).
+3. Build one `SELECT` with those conversions, the partition helper column and `ORDER BY`.
+4. Write to a hidden `.<table>.writing-<pid>` folder, then swap it in. A failed write leaves the old copy in place.
+5. Count data and metadata files, and record the conversion.
+
+Each format reads the source again; nothing is converted from another copy.
+
+| Format | Writer | How files reach the target size (default 256 MB) |
+|---|---|---|
+| Parquet | DuckDB `COPY`, zstd | `FILE_SIZE_BYTES`; the only format that can be partitioned |
+| ORC | pyarrow, zstd | size checked after each batch |
+| Avro | fastavro, deflate | size checked after each batch; slow, one Python dict per row |
+| Vortex | DuckDB `COPY (FORMAT vortex)` | rows per file estimated from a probe file |
+| Lance | `lance.write_dataset` | `max_bytes_per_file` |
+| Arrow IPC | pyarrow, zstd | size checked after each batch |
+
+**Partitioning** (`year`, `month`, `day`, `identity`) uses a helper column, `__pg2lake_part`, that becomes folder names
+and is hidden from queries.
+
+**Type handling.** These conversions are identical in every format, and each one is reported and recorded:
+
+| Source type | Stored as |
+|---|---|
+| uuid, enum, time, interval, bit, 128-bit integers | text |
+| arrays, composite types | JSON text |
+| Postgres `numeric` without a precision | double, about 15 digits. **The one conversion flagged as lossy** |
+| Unsigned integers (MySQL) | unchanged, which breaks some formats: see [K3](#15-known-issues) |
+
+Some formats also return a different type for the same value: ORC timestamps become nanosecond, Avro `smallint` becomes
+`integer`, and Avro `timestamptz` loses its zone (`formats.TYPE_CHANGES`).
+
+## 6. Table formats
+
+Registering writes metadata over the existing Parquet files and copies no data. Iceberg uses PyIceberg `add_files`;
+Delta uses delta-rs `convert_to_deltalake`. Both point at the same files.
+
+| State | Meaning | Queried? |
+|---|---|---|
+| `ok` | every file exists at its recorded size and belongs to the current Parquet conversion | yes |
+| `stale` | Parquet was converted again after registering | no, reported |
+| `broken` | files are missing or resized, or the metadata is unreadable | no, reported |
+| `not registered` | no such table | no |
+
+`stale` matters because DuckDB reuses file names such as `data_0.parquet`. Old metadata would point at files with the
+right names and different contents, and file skipping could then return wrong answers.
+
+**What a refresh does.** Tested by converting, registering, repairing, then converting again:
+
+| Step | Iceberg | Delta |
+|---|---|---|
+| Convert and register | ok, score 60 | ok |
+| `doctor --apply` | ok, score 100, now has its own files | ok, unchanged |
+| Convert to Parquet again | stale | **not registered** (its log lived in the replaced folder) |
+| Register Iceberg again | ok, **score back to 60** | not registered |
+
+## 7. Catalog and files on disk
+
+```
+out/<format>/<table>/                 converted files (Lance: out/lance/<table>.lance/)
+out/parquet/<table>/_delta_log/       Delta's log
+warehouse/catalog.db                  Iceberg catalog (PyIceberg, SQLite)
+warehouse/pg2lake.db                  pg2lake catalog (SQLite)
+warehouse/<namespace>/<table>/        Iceberg metadata/, plus data/ after doctor --apply
+benchmarks/<timestamp>/               exported benchmark reports
+```
+
+| Table in `pg2lake.db` | Holds |
+|---|---|
+| `conversions` | one row per conversion: location, layout options, type changes, files, bytes, seconds, source size |
+| `registrations` | one row per registration, with the conversion it points at |
+| `source` | the one database this folder belongs to |
+| `benchmarks` | saved benchmark runs, as JSON |
+| `maintenance` | `doctor --apply` runs, before and after, as JSON |
+
+The current copy is the latest conversion whose folder still exists. Iceberg metadata and the catalog store
+**absolute paths**, so a data folder can't be moved.
+
+## 8. Query engines
+
+Plain table names resolve to one copy at a time, so the same SQL text runs everywhere. A key names the pair:
+`orc` is DuckDB on ORC, `clickhouse:orc` is ClickHouse on the same files.
+
+| | Parquet | ORC | Avro | Vortex | Lance | Arrow IPC | Iceberg | Delta |
+|---|---|---|---|---|---|---|---|---|
+| DuckDB | ✓ | via pyarrow | ✓ | ✓ | ✓ | via pyarrow | ✓ | ✓ |
+| ClickHouse (chDB) | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ |
+| Spark 4.1 (Docker) | ✓ | ✓, not `timestamptz` | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ |
+
+- **DuckDB** has one schema per copy type, selected with `search_path`.
+- **ClickHouse** runs inside the Python process, with one shared session. It changes the working directory to `/`
+  during each call, because `icebergLocal` only reads below the current directory.
+- **Spark** is offered only when port 15002 answers. Its container sees only this repository's `out/`, `warehouse/`
+  and `pg2lake-data/`; copies elsewhere are reported as problems.
+- Pairs an engine can't read are listed as "not supported", with the reason. A failed query is stored in the result, so
+  one broken copy doesn't stop a comparison.
+
+## 9. Verification
+
+**Query comparison** (`query`, `bench`): results are compared with Postgres, ignoring row order. Integers and decimals
+must be exactly equal; floats allow 1e-9 relative difference. Decimals computed to different precision are compared at
+the shorter one, only at 4 or more decimal places. Results over 10,000 rows are timed but not compared.
+
+**Table check** (`verify`, `sync`): two independent checks, and both must pass.
+
+| Check | What it compares | Computed by |
+|---|---|---|
+| Rows (`rowcheck.py`) | a hash of every whole row, added up over the table | DuckDB, reading both the source and the copy |
+| Totals (`compare.verify_sql`) | per column: sum, min/max, text length, true count, non-null count | Postgres itself, against each engine reading the copy |
+
+The row check finds a missing, extra, duplicated or changed row in any column, reports how many rows differ, and shows
+the first from each side. That example contains real data from the table. The totals are kept because DuckDB also made
+the copy: a DuckDB reading error would affect both sides of the row check, but not Postgres's own totals.
+
+Limits:
+
+- Rows are compared after the type conversions in section 5, so digits lost from a `numeric` without a precision
+  are not reported.
+- ClickHouse and Spark results rest on their totals: the files are proven row by row, those engines' reading isn't.
+- MySQL can't run the same SQL, so DuckDB computes its totals too, and there is no independent check.
+
+On SF1 `lineitem` (6 million rows, 13 engine × copy pairs), `verify` takes 17.4 s, against 13.1 s with totals only.
+
+`doctor --apply` uses the same row hash, plus totals, before and after a rewrite.
+
+**Timing:** one separate first run, then N runs giving median, min and p95, including fetching the result.
+
+All sessions run in UTC.
+
+## 10. The doctor
+
+`doctor` reads Iceberg metadata only and scores a table from 0 to 100:
+
+| Check | Weight | Loses points for |
+|---|---:|---|
+| Small files | 30 | files the data doesn't need, including those caused by tiny partitions |
+| Delete files | 20 | deletes that every reader has to merge |
+| Sort quality | 20 | files whose min/max ranges overlap on the sort key |
+| Partitioning | 15 | partitions under 16 MB, or heavily skewed |
+| Snapshots | 10 | snapshots past the retention (5 days) |
+| Manifests | 5 | many small manifests (20 or more) |
+
+`--dry-run` prints the plan. `--apply` runs it:
+
+1. **Rewrite** the current snapshot with deletes applied, sorted, near the target size and with coarser partitioning if
+   needed, in one Iceberg transaction.
+2. **Compare fingerprints** before and after. On a difference, point the catalog back at the old metadata and delete
+   the new files.
+3. **Expire** old snapshots and **remove orphans**, only inside the table's own warehouse folder.
+
+The shared Parquet copy is never changed. Delta is left out because optimising it would rewrite those shared files.
+
+**Measured on TPC-H SF1 `lineitem`:** score 60 → 100, files 84 → 7, size 135.7 → 158.7 MB. Local queries **did not
+get faster**. Small files should cost more on object storage, but that hasn't been measured yet.
+
+## 11. Storage and benchmarks
+
+`storage` reports bytes and file counts per format next to the source. Iceberg and Delta rows are marked as sharing
+Parquet's files, so they aren't counted twice. `bench` runs every example query on every pair, and saves results,
+storage and environment.
+
+From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million `lineitem` rows, one laptop, local disk):
+
+- All 108 query results matched Postgres.
+- The Parquet copy is 6.6× smaller than the Postgres table with its indexes.
+- On the five analytics queries, DuckDB on Vortex was 38–84× faster than Postgres.
+- **Postgres won the indexed point lookup** by 25× or more: 0.21 ms against 5.2 ms.
+
+## 12. Interfaces
+
+- **CLI:** `convert` (alias `export`), `register`, `sync`, `verify`, `query`, `bench`, `storage`, `catalog`, `tables`,
+  `doctor`, `ui`. Bad input exits 2; a mismatch exits 1.
+- **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`,
+  `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
+- **UI pages:** Connectors, Query, Storage, Benchmark, Convert, Doctor. Snowflake, BigQuery, Oracle and MongoDB on the
+  Connectors page are placeholders.
+
+Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
+
+## 13. Security and safety
+
+- Source connections are read-only. Postgres queries also have a 120-second timeout.
+- Only one `SELECT` or `WITH` statement is accepted.
+- Passwords are kept out of the catalog and the UI, and redacted from connection errors, except in
+  [K6](#15-known-issues). The CLI passes them to the UI process through its environment, not its arguments.
+- **The UI is a local tool.** It has no login, and a query on a DuckDB copy can read any file the process can, for
+  example with `read_text('/etc/hosts')`. Don't expose it on a network.
+
+## 14. Tests
+
+On 2026-12-23, with a disposable Postgres 17 and MariaDB 11, **108 tests passed**. Only the Spark module was skipped.
+These need a server, and are skipped without one:
+
+| Tests | Need |
+|---|---|
+| `test_spark.py` | `docker compose up -d spark` |
+| `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
+| `test_mysql.py` (convert, register, verify, a changed row) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
+
+So the default test run never reads from a real source database. There are no UI tests and no CI.
+
+## 15. Known issues
+
+"Reproduced" means a script showed the problem on 2026-12-23. "From code" means it follows from reading the code.
+
+**Fixed on 2026-12-23:** K1 (`verify` missed values swapped between rows, and other changes that kept the totals), K2
+(`verify` and `sync` failed for MySQL) and K7 (`doctor --apply` failed on column names with spaces).
+
+### Fix first
+
+| # | Problem | Evidence | Suggested fix |
+|---|---|---|---|
+| **K3** | **Unsigned integers fail.** ORC and Avro can't write them. Registering as Iceberg fails when a 32- or 64-bit value is above the signed maximum | Reproduced with DuckDB's unsigned types; not run against a MySQL server | In `portable_columns`, cast to the next larger signed type, and 64-bit to `DECIMAL(20,0)` |
+| **K4** | **MySQL URLs are misread.** `p%40ss` isn't decoded. A `/` in the password makes the user name the host. The database in the URL is ignored, and so are options such as `ssl_mode`, so **a TLS request is dropped silently** | Reproduced | Parse with `urllib.parse`, map the supported options, reject the rest |
+| **K5** | **Refreshing undoes repairs.** Converting Parquet again removes Delta's log, and registering Iceberg again discards the doctor's rewrite | Reproduced (table in section 6) | Re-register what was registered before; reuse the repaired layout for the next conversion |
+
+### Fix soon
+
+| # | Problem | Evidence |
+|---|---|---|
+| K6 | A MySQL `key=value` string with no host puts the password in the error message | Reproduced |
+| K23 | A partitioned conversion of an empty table writes no files, so it can't be registered or queried | Reproduced |
+| K8 | Infinite dates and timestamps break Iceberg registration; infinite dates also break Avro, and infinite timestamps ORC | Reproduced with DuckDB values |
+| K9 | A Parquet column that DuckDB types as `JSON` can't be registered as Iceberg. Whether `json`/`jsonb` columns arrive that way needs a real Postgres to check | Reproduced with a DuckDB column |
+| K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
+| K11 | Vortex holds a whole file's rows in memory, uncompressed | From code |
+| K12 | A failed first conversion still claims the folder for that database | Reproduced |
+| K13 | A killed conversion leaves its `.writing-<pid>` folder behind for good | Reproduced |
+| K14 | Nothing stops two conversions of one table running at once, and a query during the swap can fail | From code |
+| K15 | Only Postgres queries have a timeout | From code |
+
+### Smaller gaps
+
+| # | Problem |
+|---|---|
+| K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault |
+| K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
+| K18 | `--schema` defaults to `public` for MySQL too, where it is rarely right |
+| K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |
+| K20 | Delta has no min/max for text columns (a delta-rs limit), so string filters can't skip files |
+| K21 | Rewritten Iceberg files were 17% larger, because pyarrow compressed less well than DuckDB |
+| K22 | `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are superseded experiments that could be deleted |
+
+## 16. Not built yet
+
+- **Release:** choose a licence, publish to PyPI, set up CI with a real Postgres and MySQL.
+- **CDC:** next; see section 17.
+- **Object storage (S3/MinIO):** needed to show whether the doctor's fixes make queries faster.
+- **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
+- **MySQL** live queries and benchmarks.
+- **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
+- **Doctor for Delta**, and automatic or scheduled maintenance.
+- A full type-mapping report.
+
+## 17. What CDC changes
+
+The design draft is in [SCOPE.md](../SCOPE.md): Postgres logical replication (`pgoutput`) feeds one change log per
+table, reads combine base files with the log, and compaction folds the log into a new base. The current code assumes
+full copies in these places:
+
+| Today | What CDC needs |
+|---|---|
+| Primary keys aren't read | Key columns for every table; refuse or limit tables without one |
+| A conversion records only a time | The log position (LSN) its snapshot was taken at |
+| The export opens its own snapshot | An export from the replication slot's snapshot, so no change is missed or applied twice |
+| Every conversion replaces the whole folder | Append changes and compact without breaking readers (K14) |
+| `status()` knows only full conversions | A state for "base plus changes up to position X" |
+| Views read one set of files | Views that merge base and log, in each engine |
+| Types are converted by a DuckDB expression | The same conversion for values from `pgoutput`, or merged rows won't match |
+| `verify` finds a single wrong row, but compares with the live table | The same comparison at one log position |
+| pg2lake never writes to Postgres | An explicit command to create and drop the publication and slot, plus lag reporting |
+
+`verify` can now catch CDC's typical bug, an update applied to the wrong row or in the wrong order. K5 still needs an
+answer in the design, because compaction repeats the same refresh.
+
+Questions for the design:
+
+1. Does the change log feed all formats, or does the first version support Iceberg only?
+2. Which engines must read merged data in the first version?
+3. Is the target a scheduled catch-up (`cdc run --once`) or a process that runs continuously?
+4. What happens to tables without a primary key, and on schema changes and `TRUNCATE`?
+5. How much delay from commit to queryable is acceptable?

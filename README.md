@@ -1,6 +1,6 @@
 # pg2lake
 
-Move Postgres tables into a healthy [Apache Iceberg](https://iceberg.apache.org/) lakehouse, prove the copy is identical, and compare the two side by side.
+Move Postgres tables into a healthy [Apache Iceberg](https://iceberg.apache.org/) lakehouse, check the copy against the source, and compare the two side by side.
 
 ```
 Postgres ──convert──▶ Parquet · ORC · Avro · Vortex · Lance · Arrow IPC     (sized, partitioned, sorted)
@@ -42,7 +42,7 @@ To avoid repeating `--url`, set `PG2LAKE_PG_DSN` (and `PG2LAKE_KIND=mysql` if it
 and `~/.pgpass` work as they do for `psql` (Postgres only). `--schema` picks a schema (Postgres) or database
 (MySQL) other than `public`.
 
-Live SQL (the Query, Benchmark and Verify features) still only runs against Postgres today; Convert, Storage
+Live SQL (Query and Benchmark) still only runs against Postgres today; Convert, Register, Verify, Storage
 and the pg2lake catalog work the same for either kind.
 
 From Python:
@@ -56,7 +56,7 @@ lake.tables()
 lake.convert("orders", formats="all")
 lake.register("orders")                                  # Iceberg + Delta over the Parquet copy
 pd.DataFrame(lake.storage("orders"))                     # bytes and files per format, vs Postgres
-lake.verify("orders")                                    # is every copy identical?
+lake.verify("orders")                                    # is every copy identical, row by row?
 lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres and every copy
 ```
 
@@ -68,7 +68,7 @@ lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres 
 - **Types every format can't store become text**, the same way in every copy, and the conversion says so: uuid, enum,
   time and interval become text; arrays become JSON text. A `numeric` with no precision becomes a double (about 15
   digits), which is the one change that can lose digits: declare a precision (`numeric(20, 4)`) to keep it exact.
-  `verify` checks uuid, json, array, enum and similar columns by their non-null count only, and lists them.
+- **`verify` compares every row, in all columns,** and reports how many differ, with an example row from each side.
 
 ## How much space, how many files?
 
@@ -116,14 +116,14 @@ Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see a
 
 | Command | What it does |
 |---|---|
-| `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/<table>/`, with layout decisions: file size, partitioning, sort order. |
+| `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/parquet/<table>/`, with layout decisions: file size, partitioning, sort order. |
 | `pg2lake register TABLE... [--as iceberg,delta\|all]` | The Parquet copy → Iceberg and/or Delta table, reusing its partitioning. Metadata only: the Parquet files are not copied or rewritten, and both table formats share them. |
 | `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB]` | Postgres → each file format in `out/<format>/<table>/`, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
 | `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--engines duckdb,clickhouse,spark] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and on every engine × converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Pairs an engine can't read are listed as "not supported" with the reason. Exits 1 on any mismatch or error. `--list-presets` shows the example queries. |
 | `pg2lake bench [--queries all\|q6,q1,...] [--engines ...] [--targets ...] [--runs 5] [--label TEXT] [--out DIR]` | Every preset query on Postgres and every engine × target, plus storage per format. Saved in the catalog (`--history`, `--export ID`) and written as `report.md`, `queries.csv`, `storage.csv`, `benchmark.json` to `benchmarks/<timestamp>/`. Exits 1 on any mismatch. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [--as ...] [layout options]` | Convert to Parquet + `register` + `verify`. |
-| `pg2lake verify [TABLE...] [--formats ...] [--engines ...]` | Checks every copy (each file format, Iceberg and Delta), as read by every engine, matches Postgres: row count, and per column the sum (exact for integers and decimals), min/max, total text length and non-null count. Exits non-zero on any difference. |
+| `pg2lake verify [TABLE...] [--formats ...] [--engines ...]` | Checks every copy (each file format, Iceberg and Delta) against the source: every row in all columns, and per-column totals as each engine reads them. Shows how many rows differ and an example. Exits non-zero on any difference. |
 | `pg2lake storage [TABLE] [--format table\|markdown\|json\|csv]` | Disk use and number of files per format, next to Postgres, per table and in total. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
 | `pg2lake doctor [TABLE...] [--sort-key COL] [--json] [--dry-run \| --apply] [--retention 5d]` | Health score 0–100 for each lakehouse table, from Iceberg metadata only, with recommended fixes. `--dry-run` shows the fix plan; `--apply` runs it (rewrite, expire snapshots, remove orphans) and proves the data is unchanged (see below). |
@@ -229,7 +229,7 @@ docker compose up -d spark      # from the repository root; the first start down
 
 pg2lake finds it at `sc://localhost:15002` (override with `PG2LAKE_SPARK_URL`) and adds it as an engine; without it,
 Spark is simply not offered. The container mounts `out/` and `warehouse/` read-only at the same absolute paths,
-because Iceberg metadata stores absolute file paths. Only data in this repository's `out/` is visible to Spark.
+because Iceberg metadata stores absolute file paths. `pg2lake-data/` is mounted too; copies elsewhere aren't visible to Spark.
 
 ## The doctor
 
@@ -268,7 +268,7 @@ and with one file per month there are none. Files that are small only because th
 2. **Expire** snapshots older than `--retention`, never the current one.
 3. **Remove orphans:** files no remaining snapshot uses, **only inside the table's own folder** in the warehouse.
 
-Proof and safety: the table is fingerprinted before and after the rewrite (row count, and per column the sums,
+Proof and safety: the table is fingerprinted before and after the rewrite (a hash over every whole row, the row count, and per column the sums,
 min/max, text lengths and non-null counts, integers and decimals exact). If anything differs, the catalog is pointed
 back at the old metadata.json and the new files are deleted. The rewrite writes new files to
 `warehouse/<schema>/<table>/data/`; the Parquet copy in `out/`, which Parquet and Delta also read, is never changed.
@@ -304,7 +304,7 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
 
 ## The comparison interface
 
-- **Sidebar:** connect to any Postgres by URL, password and schema.
+- **Connectors:** connect to Postgres or MySQL by URL, password and schema (or database).
 - **Query:** run the same SQL on Postgres and on every engine (DuckDB, ClickHouse via chDB, Spark in Docker) × converted copy
   (Iceberg, Delta, Parquet, ORC, Avro, Vortex, Lance, Arrow IPC). Pick engines and formats; pairs an engine can't
   read are listed as not supported. Each target runs once as a separate first run, then N timed runs (sidebar) give median, min and p95.
@@ -343,6 +343,7 @@ Environment variables (defaults in brackets):
 
 ## Documentation
 
+- [docs/PROJECT.md](docs/PROJECT.md): **start here**: how everything works, known issues, what is left, what CDC needs
 - [docs/architecture.md](docs/architecture.md): modules, data flow, files on disk, the pg2lake catalog, engine × target keys
 - [docs/formats.md](docs/formats.md): how each file format is written, type changes, Iceberg/Delta registration and the ok / stale / broken states
 - [docs/engines.md](docs/engines.md): DuckDB, ClickHouse (chDB) and Spark: what each reads, how, the quirks handled, adding an engine
@@ -360,7 +361,7 @@ From a test run on a small Linux VM (2 cores), Postgres 16 with default settings
 | Top 10 customers (join) | 107 ms | 12 ms |
 | Point lookup by `l_orderkey` (indexed) | 0.2 ms | 18 ms |
 
-The point lookup is the honest counterpoint: Postgres is built for it. Partitioning 600k rows by month also produced 84 files of under 1 MB each, which is exactly the small-files problem the doctor (next) will detect. For this table size, `--transform year` is the better choice.
+The point lookup is the honest counterpoint: Postgres is built for it. Partitioning 600k rows by month also produced 84 files of under 1 MB each, which is exactly the small-files problem the doctor detects. For this table size, `--transform year` is the better choice.
 
 ## Project layout
 
@@ -375,12 +376,13 @@ src/pg2lake/
   engines.py    query engines: DuckDB, ClickHouse (chDB), Spark (Spark Connect), one view per target and table
   formats.py    writers per file format, how DuckDB reads each one, data vs metadata sizes
   catalog.py    the pg2lake catalog (SQLite): every conversion and what it cost
+  rowcheck.py   row-by-row check of a copy against its source
   runner.py     one query on Postgres + every engine × target: warm-up, N runs, median/min/p95, match
   benchmark.py  every preset × engine × target + storage, saved in the catalog, exported as md/csv/json
   tableformats.py register the Parquet copy as Iceberg / Delta, and check registered tables are intact
   doctor.py     table health checks and score (Iceberg metadata only)
   maintenance.py doctor --apply: plan, rewrite / expire / remove orphans, fingerprint proof, rollback
-  pg.py         Postgres helpers (psycopg)
+  sources/      one module per database: postgres.py (psycopg), mysql.py (through DuckDB)
   presets.py    example queries
   app.py        Streamlit interface
 docs/           architecture, formats, engines, verification

@@ -160,15 +160,15 @@ def _local_path(uri: str) -> str:
     return uri.removeprefix("file://")
 
 
-def connect(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, str]:
+def connect(settings: Settings, only: str | None = None) -> tuple[duckdb.DuckDBPyConnection, str]:
     """DuckDB connection where each lakehouse table is a view with its Postgres name.
 
     That lets the exact same SQL run against Postgres and against the lakehouse.
-    Returns (connection, how) where `how` says which reader is in use.
+    Returns (connection, how) where `how` says which reader is in use. `only` limits it to one table.
     """
     con = connect_duckdb()
     catalog = get_catalog(settings)
-    names = [name for _, name in catalog.list_tables(settings.namespace)]
+    names = [name for _, name in catalog.list_tables(settings.namespace) if only in (None, name)]
     try:
         load_extension(con, "iceberg")
         how = "iceberg_scan"
@@ -188,7 +188,8 @@ def connect(settings: Settings) -> tuple[duckdb.DuckDBPyConnection, str]:
     return con, how
 
 
-def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
+def connect_all(settings: Settings, problems: dict | None = None,
+                only: str | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
 
     Each target gets a schema with views named like the Postgres tables:
@@ -196,7 +197,7 @@ def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckd
       delta.<table>              Delta tables (the Parquet copy with a _delta_log)
       <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
     Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
-    to get {"iceberg.<table>": reason} for them.
+    to get {"iceberg.<table>": reason} for them. `only` limits it to one table.
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
     Query this connection directly, not through cursors: ORC and Arrow IPC are pyarrow
     datasets registered on this connection only.
@@ -206,9 +207,11 @@ def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckd
     from .export import PART_COL
 
     problems = {} if problems is None else problems
-    con, how = connect(settings)
+    con, how = connect(settings, only)
     targets: dict[str, list[str]] = {}
     for name in list_tables(settings):
+        if only not in (None, name):
+            continue
         st = tableformats.status(settings, name, "iceberg")
         if not st.ok or how != "iceberg_scan":
             problems[f"iceberg.{name}"] = st.detail or how
@@ -216,7 +219,7 @@ def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckd
         con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
         con.execute(f'CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM main."{name}"')
         targets.setdefault("iceberg", []).append(name)
-    for c in catalog.current(settings.warehouse, fmt="parquet"):
+    for c in catalog.current(settings.warehouse, only, "parquet"):
         if not (Path(c.location) / "_delta_log").exists():
             continue
         st = tableformats.status(settings, c.source_table, "delta")
@@ -230,7 +233,7 @@ def connect_all(settings: Settings, problems: dict | None = None) -> tuple[duckd
         con.execute(f'CREATE OR REPLACE VIEW delta."{c.source_table}" AS '
                     f"SELECT *{exclude} FROM delta_scan('{c.location}')")
         targets.setdefault("delta", []).append(c.source_table)
-    for c in catalog.current(settings.warehouse):
+    for c in catalog.current(settings.warehouse, only):
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
         try:
             src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")

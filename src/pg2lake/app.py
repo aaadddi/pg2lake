@@ -693,14 +693,12 @@ def render_convert():
                    "on string filters; Iceberg can.")
 
     st.markdown(f"#### Does every copy match {source_label}?")
-    st.caption("Row count, plus per column: sum (exact for integers and decimals), min/max, "
-               "total text length and non-null count."
-               + ("" if settings.kind == "postgres" else f" ({source_label} isn't live-verified yet: "
-                  "see the error per row below.)"))
+    st.caption("Every row is compared, in all columns. Each engine's totals per column (sum, min/max, text length, "
+               "non-null count) must match too.")
     verify_targets = all_keys(engines, table)
     if st.button(f"Verify {len(verify_targets)} engine × copy pairs of {table}",
                  disabled=not engines or not source_stats):
-        with st.spinner(f"Fingerprinting {source_label} and every copy…"):
+        with st.spinner(f"Comparing {source_label} with every copy…"):
             st.session_state.verify = (table, verify_all(settings, engines, table, verify_targets))
     if st.session_state.get("verify", (None,))[0] == table:
         vdf = pd.DataFrame([{"copy": target_label(t), "match": "✓" if ok else "✗", "details": msg}

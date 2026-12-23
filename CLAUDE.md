@@ -18,7 +18,8 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - export: DuckDB postgres extension, `COPY ... (FILE_SIZE_BYTES, PARTITION_BY helper column __pg2lake_part)`
 - register: PyIceberg `add_files` (metadata only), SQLite catalog in `./warehouse`, namespace = Postgres schema
 - query: DuckDB views named like the Postgres tables over `iceberg_scan(metadata.json)`, so identical SQL runs on both
-- verify: count + per-column sum/min/max/length/non-null; integers & decimals compared **exactly**
+- verify: every row hashed in DuckDB on both sides (`rowcheck.py`; any source kind) + totals per engine vs Postgres's own:
+  count + per-column sum/min/max/length/non-null; integers & decimals compared **exactly**
   (a float tolerance once hid a +1 change in a 22-billion sum)
 - doctor (`src/pg2lake/doctor.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
   (small files 30, deletes 20, sort 20, partitions 15, snapshots 10, manifests 5) → 0–100 + recommendations.
@@ -69,7 +70,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   no database named in the DSN, exposes every MySQL database as a schema (`src.<db>.<table>`, same shape as
   Postgres's `src.<schema>.<table>`) and its own `information_schema` through the attachment, so introspection
   (list_tables/columns/table_stats) runs through DuckDB too, not a second native client. Scope boundary, and it's
-  real: Convert/Storage/the catalog work identically for either kind; Query/Benchmark/Verify (`compare.py`) still
+  real: Convert/Register/Verify/Storage/the catalog work for either kind; Query/Benchmark (`compare.py`) still
   only run live SQL against Postgres (`compare._LIVE_QUERY_KINDS`) - running arbitrary user SQL against a
   different dialect isn't a connector problem, it's a much bigger one. Oracle (no DuckDB scanner; would need
   python-oracledb + Instant Client) and MongoDB (schemaless; needs document-sampling schema inference) are
@@ -79,6 +80,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
+`docs/PROJECT.md` is the overview and holds the numbered known-issues list (K1...): update it when one is fixed or found.
 
 ## Gotchas learned
 - MySQL/MariaDB binaries renamed `mysql`→`mariadb`, `mysqladmin`→`mariadb-admin` in newer MariaDB images (11+):
