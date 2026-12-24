@@ -283,6 +283,15 @@ def _restore(catalog, ident, metadata_location: str) -> None:
 def apply(settings: Settings, table: str, actions: list[Action], small_file_size: int = doctor.DEFAULT_SMALL_FILE,
           retention_s: float = doctor.DEFAULT_RETENTION_S, sort_key: str | None = None) -> ApplyResult:
     """Run the planned actions on `table`, verify the data is unchanged, and record the result."""
+    from .cdc.state import lock
+
+    # A CDC run commits to the same table, and orphan removal would delete the files it is writing.
+    with lock(settings.warehouse):
+        return _apply(settings, table, actions, small_file_size, retention_s, sort_key)
+
+
+def _apply(settings: Settings, table: str, actions: list[Action], small_file_size: int, retention_s: float,
+           sort_key: str | None) -> ApplyResult:
     from .lakehouse import get_catalog
 
     start = time.perf_counter()
@@ -317,8 +326,9 @@ def apply(settings: Settings, table: str, actions: list[Action], small_file_size
                 break
             done.append({**asdict(a), "result": "data identical before and after (fingerprint)"})
         elif a.kind == "expire":
+            in_use = {ref.snapshot_id for ref in tbl.metadata.refs.values()}      # current, and tagged ones
             ids = [s.snapshot_id for s in tbl.metadata.snapshots
-                   if s.snapshot_id != tbl.current_snapshot().snapshot_id
+                   if s.snapshot_id not in in_use
                    and s.timestamp_ms <= time.time() * 1000 - a.params["retention_s"] * 1000]
             if ids:
                 tbl.maintenance.expire_snapshots().by_ids(ids).commit()

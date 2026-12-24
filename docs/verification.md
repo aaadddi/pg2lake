@@ -77,7 +77,7 @@ For each engine × target (and for Postgres):
 
 1. **First run** (unless `--no-warmup`): timed, but kept apart as `cold`. It includes cold caches,
    Iceberg/Delta metadata loading, and Spark's first job.
-2. **N timed runs** (`--runs N`, or the sidebar slider): these give the **median** (the headline
+2. **N timed runs** (`--runs N`, or **Timed runs** on the Query page): these give the **median** (the headline
    number), **min** and **p95**.
 3. Each timing covers executing the query **and fetching the result** (up to `MAX_ROWS + 1` rows),
    because a client needs both.

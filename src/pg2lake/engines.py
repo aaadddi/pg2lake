@@ -117,18 +117,20 @@ def _ch_str(s: str) -> str:
 
 # chDB runs one embedded server per process, bound to the path of the first session, so every
 # ClickHouseEngine shares this session (and its lock) and rebuilds the views on it.
-_CH_SESSION = None
 _CH_LOCK = threading.Lock()
 
 
 def _ch_session():
-    """The process-wide chDB session, created on first use in a throwaway temp folder."""
-    global _CH_SESSION
-    if _CH_SESSION is None:
-        from chdb import session
+    """The process-wide chDB session, created on first use in a throwaway temp folder.
 
-        _CH_SESSION = session.Session(tempfile.mkdtemp(prefix="pg2lake-chdb-"))
-    return _CH_SESSION
+    Kept on the chdb module, not here: Streamlit reloads pg2lake's modules when their source changes,
+    and a reloaded module would forget the session and fail to start a second server."""
+    import chdb
+    from chdb import session
+
+    if getattr(chdb, "_pg2lake_session", None) is None:
+        chdb._pg2lake_session = session.Session(tempfile.mkdtemp(prefix="pg2lake-chdb-"))
+    return chdb._pg2lake_session
 
 
 class ClickHouseEngine(Engine):

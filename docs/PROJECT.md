@@ -11,7 +11,7 @@ Deeper detail lives in [architecture.md](architecture.md), [formats.md](formats.
 [7. Catalog and files on disk](#7-catalog-and-files-on-disk) · [8. Engines](#8-query-engines) ·
 [9. Verification](#9-verification) · [10. Doctor](#10-the-doctor) · [11. Storage and benchmarks](#11-storage-and-benchmarks) ·
 [12. Interfaces](#12-interfaces) · [13. Security](#13-security-and-safety) · [14. Tests](#14-tests) ·
-[15. Known issues](#15-known-issues) · [16. Not built yet](#16-not-built-yet) · [17. Before CDC](#17-what-cdc-changes)
+[15. Known issues](#15-known-issues) · [16. Not built yet](#16-not-built-yet) · [17. CDC](#17-cdc)
 
 ## 1. Purpose
 
@@ -38,7 +38,7 @@ Plain Postgres → Iceberg export is a crowded space. Three things are meant to 
 | Python API, CLI, Streamlit UI | Working |
 | MySQL / MariaDB source | Convert, register, verify and storage; no live queries or benchmarks |
 | PyPI release | Not published; no licence chosen |
-| CDC | Designed in [SCOPE.md](../SCOPE.md) (phase 9), not started |
+| CDC | Postgres → Iceberg works from the UI, CLI and Python ([cdc.md](cdc.md)); no S3 or MySQL |
 
 Every copy today is a **full copy**. There is no incremental refresh: `sync` reads the whole table again.
 
@@ -88,7 +88,7 @@ connection parsing, introspection (tables, columns, sizes), password redaction a
 | Table sizes | exact | InnoDB's estimates |
 | Convert, Register, Verify, Storage, `tables` | yes | yes |
 | Doctor | yes | doesn't query the source, but untested with MySQL copies |
-| Query, Benchmark | yes | **no**: live SQL is Postgres-only (`compare._LIVE_QUERY_KINDS`) |
+| Query, Benchmark | yes | **no**: live SQL is Postgres-only (`compare.LIVE_QUERY_KINDS`) |
 
 **Data folders.** The default local Postgres uses `./out` and `./warehouse`. Any other database gets
 `pg2lake-data/<host>-<db>-<schema>-<hash>/`. `catalog.claim` ties a folder to one source, because copies are named
@@ -270,8 +270,9 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
   `doctor`, `ui`. Bad input exits 2; a mismatch exits 1.
 - **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`,
   `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
-- **UI pages:** Connectors, Query, Storage, Benchmark, Convert, Doctor. Snowflake, BigQuery, Oracle and MongoDB on the
-  Connectors page are placeholders.
+- **UI:** the home page lists the connections (`app_home.py`, saved without passwords by `connections.py`). Opening one gives
+  Overview, Tables (rows, files and downloads per copy, `copies.py`), Replication, Snapshots, Changes, Convert, Storage, Doctor, Query and
+  Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
 
 Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
 
@@ -337,12 +338,18 @@ So the default test run never reads from a real source database. There are no UI
 | K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |
 | K20 | Delta has no min/max for text columns (a delta-rs limit), so string filters can't skip files |
 | K21 | Rewritten Iceberg files were 17% larger, because pyarrow compressed less well than DuckDB |
+| K24 | CDC rewrites whole files, because PyIceberg can't write delete files: one changed row rewrote 68 MB |
+| K25 | CDC refuses partitioned tables, tables with generated columns, and `interval`, range, composite and most array types |
+| K26 | DuckDB queries on a table missing from a format fall back to its old Iceberg table and report success, where other engines report an error (`lakehouse.connect_all` leaves views in `main`) |
+| K27 | The CDC change log is evidence, not tamper-proof: files in `warehouse/cdc-log` aren't signed |
+| K28 | The change log more than doubled the memory for a 1,000,000-row transaction (1.3 → 2.9 GB) |
+| K29 | The schedule started from the UI doesn't survive a restart of the computer |
 | K22 | `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are superseded experiments that could be deleted |
 
 ## 16. Not built yet
 
 - **Release:** choose a licence, publish to PyPI, set up CI with a real Postgres and MySQL.
-- **CDC:** next; see section 17.
+- **CDC** to Google Cloud Storage and S3, from MySQL, and for formats other than Iceberg; see section 17.
 - **Object storage (S3/MinIO):** needed to show whether the doctor's fixes make queries faster.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
@@ -350,31 +357,21 @@ So the default test run never reads from a real source database. There are no UI
 - **Doctor for Delta**, and automatic or scheduled maintenance.
 - A full type-mapping report.
 
-## 17. What CDC changes
+## 17. CDC
 
-The design draft is in [SCOPE.md](../SCOPE.md): Postgres logical replication (`pgoutput`) feeds one change log per
-table, reads combine base files with the log, and compaction folds the log into a new base. The current code assumes
-full copies in these places:
+Version 1 keeps Iceberg copies of Postgres tables up to date. Design, limits and measurements: [cdc.md](cdc.md). How the
+open design questions were answered:
 
-| Today | What CDC needs |
+| Question | Version 1 |
 |---|---|
-| Primary keys aren't read | Key columns for every table; refuse or limit tables without one |
-| A conversion records only a time | The log position (LSN) its snapshot was taken at |
-| The export opens its own snapshot | An export from the replication slot's snapshot, so no change is missed or applied twice |
-| Every conversion replaces the whole folder | Append changes and compact without breaking readers (K14) |
-| `status()` knows only full conversions | A state for "base plus changes up to position X" |
-| Views read one set of files | Views that merge base and log, in each engine |
-| Types are converted by a DuckDB expression | The same conversion for values from `pgoutput`, or merged rows won't match |
-| `verify` finds a single wrong row, but compares with the live table | The same comparison at one log position |
-| pg2lake never writes to Postgres | An explicit command to create and drop the publication and slot, plus lag reporting |
+| All formats or Iceberg only? | Iceberg only. The other formats stay full copies |
+| Which engines? | Any that reads Iceberg, unchanged. Checked with DuckDB and ClickHouse; Spark not tested |
+| What proves a change? | The change log: old and new values, commit time, transaction, position and the original message |
+| Scheduled or continuous? | Both: `cdc run --once`, or `cdc run` repeating at the planned interval |
+| No primary key? | Works: complete rows are compared, using `REPLICA IDENTITY FULL` |
+| Schema changes? | Replication stops with the reason; start over with a new snapshot |
+| `TRUNCATE`? | Applied |
+| Delay? | The planned interval (default 60 s) plus the run |
 
-`verify` can now catch CDC's typical bug, an update applied to the wrong row or in the wrong order. K5 still needs an
-answer in the design, because compaction repeats the same refresh.
-
-Questions for the design:
-
-1. Does the change log feed all formats, or does the first version support Iceberg only?
-2. Which engines must read merged data in the first version?
-3. Is the target a scheduled catch-up (`cdc run --once`) or a process that runs continuously?
-4. What happens to tables without a primary key, and on schema changes and `TRUNCATE`?
-5. How much delay from commit to queryable is acceptable?
+K5 (a refresh undoes the doctor's repairs) doesn't affect replicated tables: they are never refreshed, `doctor --apply`
+works between runs, and `register` refuses them. It remains for ordinary copies.

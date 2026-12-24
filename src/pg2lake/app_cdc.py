@@ -1,0 +1,220 @@
+"""The Replication page: is it running, the schedule, how long history is kept, and Postgres's log.
+
+The setup steps are in app_cdc_setup.py. The schedule runs as a process of its own (cdc/background.py), never
+inside the interface: replication must not stop because a browser tab was closed.
+"""
+
+import shlex
+from urllib.parse import quote, urlencode
+
+import pandas as pd
+import streamlit as st
+from psycopg.conninfo import conninfo_to_dict
+
+from . import app_cdc_setup
+from .app_utils import duration_select, show_error
+from .cdc import CDC, background, history, state
+from .cdc.batch import LoggedChange
+from .cdc.pgoutput import lsn_to_str
+from .cli import human
+from .config import Settings, redact
+from .formatting import counted, duration_label, local_time, shorten, time_ago
+
+EVERY_CHOICES = list(app_cdc_setup.INTERVALS)
+RETENTION_CHOICES = ["1h", "6h", "1d", "7d", "30d"]
+HISTORY_CHOICES = ["1d", "7d", "30d", "90d", "365d"]
+WAITING_SHOWN = 200
+
+
+def render(settings: Settings, tables: list[str]) -> None:
+    """The setup steps until there is a pipeline, its status after that."""
+    st.title("Replication")
+    pipeline = state.load(settings.warehouse)
+    if pipeline and pipeline.state == "replicating":
+        _status(settings, pipeline)
+        return
+    if pipeline:
+        st.warning("A first snapshot is still being taken, or was interrupted. If it was, set replication up again: "
+                   "what is left of it is removed first.")
+    app_cdc_setup.render(settings, tables)
+
+
+def _status(settings: Settings, pipeline: state.Pipeline) -> None:
+    """The page once replication is set up."""
+    st.caption(f"Iceberg copies of {counted(len(pipeline.tables), 'table')}, kept up to date from Postgres's log, "
+               f"in `{pipeline.folder or settings.warehouse}`.")
+    _live(settings)
+    _start_or_stop(settings)
+    if message := st.session_state.pop("cdc_message", None):
+        st.success(message)
+    _settings_form(settings, pipeline)
+    _postgres_log(settings)
+    _stop_replicating(settings)
+
+
+@st.fragment(run_every=5)
+def _live(settings: Settings) -> None:
+    """The numbers, asked again every 5 seconds without rerunning the page."""
+    pipeline = state.load(settings.warehouse)
+    if pipeline is None:
+        st.info("Replication was stopped.")
+        return
+    try:
+        now = CDC(settings).status()
+    except Exception as error:
+        now = None
+        st.error(f"Can't read the current state: {redact(str(error), settings.dsn, settings.kind)}")
+    running = state.runner_active(settings.warehouse)
+    latest = next(iter(history.snapshots(settings.warehouse, limit=1)), None)
+    first, second, third, fourth = st.columns(4)
+    first.metric("Schedule", "Running" if running else "Not running",
+                 help=f"A snapshot every {duration_label(pipeline.every_s)}")
+    second.metric("Last checked", time_ago(pipeline.last_run["at"]) if pipeline.last_run else "—",
+                  help="When Postgres's log was last read, whether or not anything had changed")
+    third.metric("Last snapshot", time_ago(latest.captured_at) if latest else "—",
+                 help=local_time(latest.captured_at) if latest else None)
+    fourth.metric("Waiting in the log", human(now["behind_bytes"]) if now else "—",
+                  help="Log written since it was last read, for the whole database, so it includes other tables")
+    if now and now["slot_state"] in ("missing", "lost"):
+        st.error("The replication slot is gone, so changes were lost. Stop replicating, then set it up again.")
+    if pipeline.last_error:
+        st.error(f"The last run failed ({time_ago(pipeline.last_error['at'])}): {pipeline.last_error['message']}")
+
+
+def _start_or_stop(settings: Settings) -> None:
+    """The button for the scheduled run."""
+    running = state.runner_active(settings.warehouse)
+    if not running:
+        st.caption("Nothing is captured until you start the schedule or take a snapshot yourself on the Snapshots page.")
+    if not st.button("Stop the schedule" if running else "Start the schedule", type="secondary" if running else "primary"):
+        return
+    try:
+        if running:
+            with st.spinner("Finishing the current capture…"):
+                stopped = background.stop(settings)
+            st.session_state.cdc_message = ("The schedule is stopped. Postgres keeps its log until you start it again."
+                                            if stopped else "It will stop when the current capture is done.")
+        else:
+            with st.spinner("Starting…"):
+                background.start(settings)
+            st.session_state.cdc_message = "The schedule is running, also when this page is closed."
+    except Exception as error:
+        show_error(error, settings)
+        return
+    st.rerun()
+
+
+def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
+    """How often to take snapshots, and how long to keep what."""
+    st.markdown("#### Snapshot settings")
+    with st.form("cdc_settings"):
+        first, second, third = st.columns(3)
+        with first:
+            every = duration_select("Take a snapshot every", EVERY_CHOICES, pipeline.every_s, "cdc_set_every")
+        with second:
+            retention = duration_select(
+                "Keep past data for", RETENTION_CHOICES, pipeline.retention_s, "cdc_set_retention",
+                "How long the rows of a scheduled snapshot can be opened. Longer needs more disk space: each "
+                "snapshot rewrites the files it changes. Manual snapshots are kept until you delete them.")
+        with third:
+            keep_history = duration_select(
+                "Keep the change log for", HISTORY_CHOICES, pipeline.history_s, "cdc_set_history",
+                "How long snapshots and changes stay listed. The log holds old values, also of deleted rows.")
+        if not st.form_submit_button("Save"):
+            return
+    try:
+        CDC(settings).configure(every, retention, keep_history)
+    except Exception as error:
+        show_error(error, settings)
+        return
+    st.session_state.cdc_message = "Saved. A running schedule uses the new settings straight away."
+    st.rerun()
+
+
+def _postgres_log(settings: Settings) -> None:
+    """Where pg2lake is in Postgres's write-ahead log, and what is waiting there."""
+    st.markdown("#### Postgres's log (WAL)")
+    st.caption("Postgres writes every change to this log first. pg2lake reads changes from it, not from your tables.")
+    _log_positions(settings)
+    if st.button("Show the changes waiting", help="Only looks: nothing is applied"):
+        _waiting_changes(settings)
+
+
+@st.fragment(run_every=5)
+def _log_positions(settings: Settings) -> None:
+    """How far Postgres has written and pg2lake has read. Refreshes by itself, like the numbers at the top."""
+    if state.load(settings.warehouse) is None:
+        return
+    try:
+        now = CDC(settings).status()
+    except Exception as error:
+        show_error(error, settings)
+        return
+    st.dataframe(pd.DataFrame([
+        ("Postgres has written up to", now["server_position"]),
+        ("pg2lake has read up to", now["position"]),
+        ("Waiting to be read", human(now["behind_bytes"])),
+        ("Kept on the server for pg2lake", human(now["held_bytes"])),
+        ("Replication slot", f"{now['slot']} ({now['slot_state']})"),
+        ("Publication", now["publication"]),
+    ], columns=["", "value"]), hide_index=True, width="stretch")
+
+
+def _waiting_changes(settings: Settings) -> None:
+    """Changes that are in the log but not in the copies yet."""
+    try:
+        with st.spinner("Reading the log…"):
+            waiting = CDC(settings).pending(WAITING_SHOWN)
+    except Exception as error:
+        show_error(error, settings)
+        return
+    if not waiting:
+        st.info("Nothing is waiting: the copies have every change to the replicated tables.")
+        return
+    st.dataframe(pd.DataFrame([{
+        "committed at": local_time(change.entry.commit_time_us / 1e6), "table": table, "change": change.operation,
+        "row": _row_text(change), "transaction": change.entry.transaction_id,
+        "position": lsn_to_str(change.entry.lsn)} for table, change in waiting]), hide_index=True, width="stretch")
+    if len(waiting) >= WAITING_SHOWN:
+        st.caption(f"The oldest {WAITING_SHOWN} are shown.")
+
+
+def _row_text(change: LoggedChange) -> str:
+    """Which row a waiting change is about: its key or, without a primary key, its first values."""
+    if change.key:
+        return ", ".join(change.key)
+    values = change.after.values if change.after else change.before_sent
+    return shorten(", ".join("NULL" if v is None else str(v) for v in values or ()))
+
+
+def _stop_replicating(settings: Settings) -> None:
+    """Running it elsewhere, and removing replication altogether."""
+    with st.expander("Run the schedule yourself"):
+        st.caption("To run it as a service or on another terminal, stop the schedule here and use this command.")
+        st.code(run_command(settings), language="bash", wrap_lines=True)
+    with st.expander("Stop replicating"):
+        st.caption("Removes the publication and replication slot from Postgres. The Iceberg tables, snapshots and change "
+                   "log stay, no longer updated.")
+        sure = st.checkbox("I understand that starting again needs a new first snapshot")
+        if st.button("Stop replicating", disabled=not sure):
+            try:
+                if state.runner_active(settings.warehouse):
+                    background.stop(settings)
+                CDC(settings).drop()
+            except Exception as error:
+                show_error(error, settings)
+                return
+            st.rerun()
+
+
+def run_command(settings: Settings) -> str:
+    """The terminal command that keeps this pipeline running. It asks for the password (-W) instead of
+    showing it."""
+    d = conninfo_to_dict(settings.dsn)
+    host = str(d.get("host") or "localhost")
+    user = f"{quote(str(d['user']), safe='')}@" if d.get("user") else ""
+    extra = {k: d[k] for k in ("sslmode", "sslrootcert") if d.get(k)}
+    url = (f"postgresql://{user}{f'[{host}]' if ':' in host else quote(host, safe='')}:{d.get('port') or 5432}/"
+           f"{quote(str(d.get('dbname') or ''), safe='')}{'?' + urlencode(extra) if extra else ''}")
+    return (f"pg2lake cdc run --url {shlex.quote(url)} --schema {shlex.quote(settings.schema)} "
+            f"--home {shlex.quote(str(settings.home))}{' -W' if d.get('password') else ''}")

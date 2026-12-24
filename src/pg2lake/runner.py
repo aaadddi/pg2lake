@@ -127,10 +127,10 @@ def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys:
     totals   per-column totals as each engine reads the copy, against the totals Postgres computes
              itself. A source that can't run our SQL (MySQL) has them computed by DuckDB instead.
     """
-    from .compare import _LIVE_QUERY_KINDS, _quote, run_lakehouse, verify_sql, weak_note
+    from .compare import LIVE_QUERY_KINDS, _quote, run_lakehouse, verify_sql, weak_note
     from .rowcheck import RowCheck, fingerprint_type
 
-    live = settings.kind in _LIVE_QUERY_KINDS
+    live = settings.kind in LIVE_QUERY_KINDS
     name = sources.LABELS.get(settings.kind, settings.kind)
     try:
         check = RowCheck(settings, table)

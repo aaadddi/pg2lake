@@ -112,3 +112,13 @@ def test_spark_mounts_understands_docker_desktop_paths(monkeypatch):
               {"Type": "volume", "Source": "/var/v", "Destination": "/var/v"}]
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(mounts), ""))
     assert engines.spark_mounts() == ["/Users/me/out", "/Users/me/warehouse"]
+
+
+def test_clickhouse_survives_a_module_reload():
+    """Streamlit reloads edited modules; the embedded server allows only one session per process."""
+    import subprocess
+    import sys
+
+    code = ("import importlib, pg2lake.engines as e; a = e._ch_session(); importlib.reload(e); "
+            "assert e._ch_session() is a")
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

@@ -1,0 +1,51 @@
+"""Times, durations and counts as text, the same in the command line and the interface."""
+
+import time
+from datetime import UTC, datetime
+
+
+def counted(count: int, noun: str) -> str:
+    """A number with its noun: "1 change", "2,000 changes"."""
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def shorten(text: str, length: int = 60) -> str:
+    """Text cut to a length that fits in a table cell."""
+    return text if len(text) <= length else text[:length].rstrip() + "…"
+
+
+def local_time(moment: datetime | float) -> str:
+    """A time in this computer's time zone: 2026-12-24 16:05:12 IST."""
+    return _as_datetime(moment).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def exact_time(moment: datetime | float) -> str:
+    """A time with microseconds, in this computer's time zone and in UTC, for evidence."""
+    moment = _as_datetime(moment)
+    local = moment.astimezone()
+    return f"{local:%Y-%m-%d %H:%M:%S.%f %Z} ({moment.astimezone(UTC):%Y-%m-%d %H:%M:%S.%f} UTC)"
+
+
+def _as_datetime(moment: datetime | float) -> datetime:
+    """Seconds since 1970 as a datetime; a datetime stays as it is."""
+    return moment if isinstance(moment, datetime) else datetime.fromtimestamp(moment, UTC)
+
+
+def time_ago(moment: float) -> str:
+    """How long ago a time was: "40 s ago", "5 min ago", "3 h ago"."""
+    seconds = max(0, time.time() - moment)
+    if seconds < 90:
+        return f"{seconds:.0f} s ago"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f} min ago"
+    if seconds < 48 * 3600:
+        return f"{seconds / 3600:.0f} h ago"
+    return f"{seconds / 86400:.0f} days ago"
+
+
+def duration_label(seconds: float) -> str:
+    """A duration in words, in the largest unit that fits evenly: "5 minutes", "1 day"."""
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size and seconds % size == 0:
+            return counted(int(seconds // size), unit)
+    return f"{seconds:g} second{'s' if seconds != 1 else ''}"

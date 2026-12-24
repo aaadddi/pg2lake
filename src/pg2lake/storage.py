@@ -69,6 +69,38 @@ def rows(settings: Settings, pg_sizes: dict[str, int] | None = None) -> list[dic
                             else "its own files (rewritten by doctor --apply)"),
                 "shares_parquet_files": st.shares_parquet, "postgres_bytes": pg_bytes,
             })
+    return _replicated(settings, out, pg_sizes or {})
+
+
+def _replicated(settings: Settings, out: list[dict], pg_sizes: dict[str, int]) -> list[dict]:
+    """Add the Iceberg tables CDC made, still updated or not: they have no conversion to be listed under.
+    Their rows and size change, so both come from the table itself and Postgres's size is asked for now."""
+    from .lakehouse import CDC_POSITION, CDC_SOURCE, get_catalog, table_stats, versions
+    from .tableformats import status
+
+    for t, _ in versions(settings):
+        props = get_catalog(settings).load_table((settings.namespace, t)).properties
+        if CDC_SOURCE not in props:
+            continue
+        out = [r for r in out if (r["table"], r["format"]) != (t, "iceberg")]
+        st = status(settings, t, "iceberg")
+        if not st.ok:
+            continue
+        size = pg_sizes.get(t)
+        if size is None:
+            try:
+                size = sources.table_stats(settings, t)["total_bytes"]
+            except Exception:          # Postgres can't be reached: show the copy without the comparison
+                pass
+        out.append({
+            "table": t, "format": "iceberg", "label": target_label("iceberg"), "kind": "table format",
+            "rows": table_stats(settings, t)["rows"], "data_files": st.data_files, "data_bytes": st.data_bytes,
+            "avg_file_bytes": round(st.data_bytes / max(st.data_files, 1)),
+            "metadata_files": st.metadata_files, "metadata_bytes": st.metadata_bytes, "write_seconds": None,
+            "smaller_than_postgres": _ratio(size, st.data_bytes),
+            "options": "kept up to date by CDC" if CDC_POSITION in props else "made by CDC, no longer updated",
+            "shares_parquet_files": False, "postgres_bytes": size,
+        })
     return out
 
 

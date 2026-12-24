@@ -8,6 +8,7 @@
 """
 
 import shutil
+import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,12 @@ ICEBERG_TRANSFORMS = {
     "day": DayTransform,
     "identity": IdentityTransform,
 }
+
+
+# Iceberg table properties set by CDC (cdc/iceberg.py): where the table came from, and the log position
+# its data holds. The position is there only while the table is being replicated.
+CDC_SOURCE = "pg2lake.cdc.source"
+CDC_POSITION = "pg2lake.cdc.lsn"
 
 
 def get_catalog(settings: Settings) -> Catalog:
@@ -64,16 +71,51 @@ def _schema_key(schema) -> list[tuple[str, str]]:
     return [(f.name, str(f.type)) for f in schema]
 
 
+def drop_table(settings: Settings, table: str) -> None:
+    """Remove an Iceberg table, its metadata and its own data/ folder, if it exists. The Parquet copy in
+    out/ is not touched. Refuses a table CDC is keeping up to date."""
+    from .cdc import state
+
+    catalog, ident = get_catalog(settings), (settings.namespace, table)
+    pipeline = state.load(settings.warehouse)
+    try:
+        old = catalog.load_table(ident)
+    except NoSuchTableError:
+        return
+    except FileNotFoundError:                 # its files are gone, so only the catalog entry is left
+        old = None
+    if pipeline and pipeline.state == "replicating" and table in pipeline.tables:
+        raise ValueError(f"The Iceberg table {table} is kept up to date by CDC. Run `pg2lake cdc drop` first.")
+    if old is None:
+        catalog.drop_table(ident)
+        return
+    old_meta = Path(old.metadata_location.removeprefix("file://")).parent
+    catalog.drop_table(ident)
+    # `pg2lake doctor --apply` may have rewritten the table into its own data/ folder; those
+    # files belong to the dropped table only. (The Parquet copy in out/ is never in there.)
+    from .maintenance import clear_table_data
+
+    clear_table_data(old.location())
+    # drop_table keeps the old metadata files. Left there, they sit next to the new table's
+    # with the same version numbers (00001-<uuid>.metadata.json), and readers that pick the
+    # "latest" file by number (ClickHouse) could read the dropped table. They're metadata
+    # only: the data files live in out/ and are not touched.
+    if old_meta.name == "metadata" and old_meta.is_dir():
+        shutil.rmtree(old_meta)
+
+
 def register_table(
     settings: Settings,
     table: str,
     source_dir: Path | None = None,
     partition_by: str | None = None,
     transform: str = "month",
+    location: Path | None = None,
 ) -> RegisterResult:
     """Make an Iceberg table out of existing Parquet files, without rewriting them.
 
-    Re-registering replaces the table definition (the Parquet files are untouched).
+    Re-registering replaces the table definition (the Parquet files are untouched). `location` is the
+    table's own folder, by default one in the warehouse folder.
     """
     source_dir = (source_dir or formats.location(settings.out_dir, "parquet", table)).resolve()
     files = [Path(f) for f in formats.parquet_files(source_dir)]
@@ -89,24 +131,8 @@ def register_table(
     catalog = get_catalog(settings)
     ident = (settings.namespace, table)
     start = time.perf_counter()
-    try:
-        old = catalog.load_table(ident)
-        old_meta = Path(old.metadata_location.removeprefix("file://")).parent
-        catalog.drop_table(ident)
-        # `pg2lake doctor --apply` may have rewritten the table into its own data/ folder; those
-        # files belong to the dropped table only. (The Parquet copy in out/ is never in there.)
-        from .maintenance import clear_table_data
-
-        clear_table_data(old.location())
-        # drop_table keeps the old metadata files. Left there, they sit next to the new table's
-        # with the same version numbers (00001-<uuid>.metadata.json), and readers that pick the
-        # "latest" file by number (ClickHouse) could read the dropped table. They're metadata
-        # only: the data files live in out/ and are not touched.
-        if old_meta.name == "metadata" and old_meta.is_dir():
-            shutil.rmtree(old_meta)
-    except NoSuchTableError:
-        pass
-    tbl = catalog.create_table(ident, schema=first.remove_metadata())
+    drop_table(settings, table)
+    tbl = catalog.create_table(ident, schema=first.remove_metadata(), location=f"file://{location}" if location else None)
 
     if partition_by:
         if transform not in ICEBERG_TRANSFORMS:
@@ -129,6 +155,28 @@ def register_table(
         metadata_location=tbl.metadata_location,
         partitioned_by=f"{transform}({partition_by})" if partition_by else None,
     )
+
+
+def versions(settings: Settings) -> tuple[tuple[str, str], ...]:
+    """(table, current metadata file) of every Iceberg table: differs after any commit. Read straight from
+    the catalog's SQLite file, so it is cheap enough to ask on every click."""
+    db = settings.warehouse / "catalog.db"
+    if not db.exists():
+        return ()
+    con = sqlite3.connect(db)
+    try:
+        return tuple(con.execute("SELECT table_name, metadata_location FROM iceberg_tables "
+                                 "WHERE table_namespace = ? ORDER BY 1", (settings.namespace,)).fetchall())
+    except sqlite3.OperationalError:       # not created yet
+        return ()
+    finally:
+        con.close()
+
+
+def missing_tables(settings: Settings) -> dict[str, str]:
+    """Iceberg tables whose metadata file can't be found -> the table's folder."""
+    paths = {table: Path(location.removeprefix("file://")) for table, location in versions(settings)}
+    return {table: str(path.parent.parent) for table, path in paths.items() if not path.exists()}
 
 
 def list_tables(settings: Settings) -> list[str]:

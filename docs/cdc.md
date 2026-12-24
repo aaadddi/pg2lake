@@ -1,0 +1,226 @@
+# CDC: keeping copies up to date from Postgres
+
+CDC (change data capture) copies a table once, then applies every later insert, update, delete and truncate by reading
+Postgres's write-ahead log (WAL). Code: `src/pg2lake/cdc/`. Version 1 covers **Postgres → Iceberg on local disk**, from
+the interface, the command line and Python.
+
+## The flow
+
+The original design, with what each step is in the code:
+
+| Design step | Version 1 |
+|---|---|
+| New connection, connection form | **New connection** on the home page, or `--url`, `-W`, `--schema`, `--home` |
+| *(added)* Check the database | `pg2lake cdc check`: reads only, changes nothing |
+| Conversion format | Iceberg (Parquet data files). Other formats: full copies with `convert` |
+| Destination (local, AWS, ClickHouse) | Local, in a folder you choose (`--folder`). `destination` accepts only `local` for now |
+| Snapshot scheduling and data replication plan | `cdc init TABLES --every 60s`, saved in `warehouse/pg2lake.db` |
+| *(added)* Create the replication slot | Part of `cdc init`, before the first snapshot |
+| First snapshot | Part of `cdc init`, read at the slot's exact position |
+| Fetch WAL logs → data replication | `cdc run`, repeating every `--every`; `--once` for a single catch-up; `cdc snapshot` for a manual one |
+
+```
+connection → check → plan → create slot → first snapshot → ┌─ fetch WAL → apply to Iceberg → confirm position ─┐
+                                                           └──────────────── wait, repeat ────────────────────┘
+```
+
+### In the interface
+
+- **Replication → Set up replication** (after opening a connection): tables (with the checks, and why a table
+  is refused), format, destination, schedule, first snapshot. Nothing is created in Postgres before the last button.
+- **Replication**, once set up: start and stop the schedule, how often to take a snapshot, how long to keep past data and
+  the change log, positions in Postgres's log, and the changes waiting in it (read without applying them).
+- **Snapshots**: every capture with its time, kind, name and number of changes. Opening one shows the data as it was.
+  **Take a snapshot now** makes a manual one.
+- **Changes**: every insert, update, delete and truncate with its commit time and the old and new values. **See the log
+  entry** shows the evidence, **History of this row** every change to one key.
+- **Other pages** use the latest table version on the next click. Storage lists replicated tables.
+
+The schedule is a process of its own (`cdc/background.py`), so closing the page or the interface doesn't stop it. A
+restart of the computer does: start it again, or run `cdc run` as a service. It holds a lock file while it runs
+(`state.runner`), which is how the page knows, even if the process was killed.
+
+### Changes to the original design
+
+1. **The replication slot is created before the first snapshot.** Otherwise changes made while the snapshot runs, or
+   between the snapshot and the first WAL read, are lost. The slot marks a position, the snapshot is read at that
+   position, and replication continues from it: nothing is missed or applied twice.
+2. **"Fetch WAL" comes before "data replication", and the two repeat.** The diagram ends at "Fetch WAL logs". Here each
+   round fetches, applies, then confirms the position to Postgres, which only then may delete that WAL.
+3. **A check step follows the connection form.** CDC needs settings a plain copy doesn't. One of them
+   (`wal_level = logical`) needs a Postgres restart, so it should be reported before anything else is chosen.
+4. **The format choice is limited to Iceberg.** The other file formats can't replace part of a table atomically.
+5. **The schedule applies to replication, not to repeated snapshots.** After the first snapshot, changes keep the copy
+   current. A new snapshot is only needed after a schema change (`cdc drop`, then `cdc init --replace`).
+
+## Where the tables go
+
+`<folder>/<schema>/<table>/`, with `data/` and `metadata/` inside. The folder is chosen in the Destination step or with
+`cdc init --folder`; the default is the project's `warehouse/`. The Iceberg catalog, the snapshot records and the change
+log always stay in `warehouse/`.
+
+- A folder that already has files where a table would go is refused: clean-up deletes files the table doesn't use, so two
+  projects may not share a table folder. `* ? [ ] { } ' " \ # %` in the path are refused, because the engines read them as
+  patterns.
+- To move the tables, stop replicating and set it up again with the other folder.
+- If the folder goes missing, such as on a disk that isn't connected, runs fail and nothing is written elsewhere. Postgres
+  keeps its log meanwhile, and replication continues once the folder is back. The interface's pages say which folder is missing.
+- Spark in Docker only sees this repository's folders, so it can't read tables in another one. DuckDB and ClickHouse can.
+
+## Snapshots and the change log
+
+A **snapshot** is all replicated tables at one position in Postgres's log. Its time is Postgres's clock, read together
+with that position. There are three kinds: the *first* full copy, *scheduled* ones (listed only if something changed),
+and *manual* ones (always listed). A snapshot stores no second copy of the data: it points to an Iceberg version of each table.
+
+| What | Kept for | Setting |
+|---|---|---|
+| Data of a scheduled snapshot | 1 hour | `--retention` |
+| Data of a manual snapshot | Until you delete it (an Iceberg tag protects it, also from `doctor --apply`) | |
+| Records of scheduled snapshots, and the change log | 30 days | `--history` |
+
+**The change log** has one row per change, including several changes to one row between two snapshots: table, operation,
+key, the complete row before and after, commit time, transaction id, position (LSN), and **the original message from
+Postgres, byte for byte**. The log entry decodes that message again when you open it.
+
+- Commit time, transaction id, position and the new values come from Postgres. It sends no old values, except the key
+  of a deleted row or a changed key, so "before" comes from the copy as it was just before the change.
+- The proof is only as good as the disk: whoever can write to `warehouse/` can edit the files. They aren't signed.
+- **Old values stay on this disk**, also of rows deleted in Postgres, for as long as `--history` says. Set it shorter if
+  deleted personal data must not stay.
+- Files: `warehouse/cdc-log/<table>/*.parquet`, listed in `warehouse/pg2lake.db`. Written before the table's commit and
+  listed after it; after a crash, the table's position decides whether a file is adopted or deleted.
+- `cdc drop` keeps the history.
+
+```bash
+pg2lake cdc snapshot --name "before import"
+pg2lake cdc history
+pg2lake cdc changes orders --key 42
+pg2lake cdc set --every 15m --retention 1d --history 90d
+```
+
+## What it needs from Postgres
+
+`cdc check` reports each of these:
+
+- `wal_level = logical` and a free replication slot.
+- A role with `REPLICATION` (or `rds_replication` on Amazon RDS), that owns the tables and may create a publication.
+- Ordinary, logged tables: no partitioned tables, generated columns or active row-level security.
+- Column types whose WAL text converts to exactly what the snapshot stores (`cdc/postgres.py`, `CONVERTERS`). Refused:
+  `interval`, composite and geometric types, ranges, `money`, domains, and arrays other than integer, text and boolean.
+
+A primary key is not needed: see the next section.
+
+`cdc init` is pg2lake's only write to the source database: one publication, one slot and, for tables without a usable
+key, the setting described below. `cdc drop` removes both and puts the setting back.
+
+### Tables without a primary key
+
+By default Postgres logs only the primary key of an updated or deleted row. For a table without one, or whose key can
+round in the copy (`real`, `double precision`, bare `numeric`), `cdc init` runs `ALTER TABLE … REPLICA IDENTITY FULL`:
+Postgres then logs the complete old row, and complete rows are compared.
+
+- **Duplicates and NULLs work.** Each batch is reduced to how many copies of each row were added or removed. Identical
+  rows can't be told apart, but it doesn't matter which one goes. If the copy lacks a removed row, replication stops
+  with an error.
+- **No data changes, but Postgres writes more log** for updates and deletes: 25% more (16 → 20 MB) for 40,278 updates of
+  the 16-column TPC-H `lineitem`.
+- **Order matters.** The setting is on before the table is published and stays until the publication is gone: Postgres
+  refuses updates to a published table without it, which would break the application.
+- The setting needs a short exclusive lock. If a long transaction holds the table, `cdc init` gives up after 5 seconds.
+- The change log has no key for these rows, so a single row's history can't be followed; "before" comes from Postgres.
+
+**An unread slot makes Postgres keep its WAL until the disk fills.** `cdc status` and every run show how much is held.
+If you stop using CDC, run `cdc drop`.
+
+## How it works
+
+**Snapshot.** `CREATE_REPLICATION_SLOT … EXPORT_SNAPSHOT` returns a position and a snapshot. DuckDB's transaction adopts
+that snapshot (`SET TRANSACTION SNAPSHOT`) and uses the same reader and type conversions as `convert`.
+
+**Fetch.** `pg_logical_slot_peek_binary_changes` returns whole committed transactions in commit order, in `pgoutput`
+format, over a normal connection. Peeking doesn't move the slot. Changes are read in rounds of about 100,000.
+
+**Fold.** `cdc/batch.py` reduces a round to the final state of each primary key. An update that changes the key deletes
+the old one. Postgres leaves large unchanged (TOAST) values out of the WAL; they are filled in from the current copy.
+
+**Apply.** Files holding a changed key are rewritten without those rows, and the new versions go into a new file. One
+Iceberg commit swaps the files and records the position in the table property `pg2lake.cdc.lsn`.
+
+**Confirm.** Only after every table is committed does the slot move forward.
+
+### If it crashes
+
+| Crash point | What happens on the next run |
+|---|---|
+| During the first snapshot | `cdc init` starts over: old slot and publication are removed first |
+| Before a table's commit | The same changes are read again; the unused files are cleaned up later |
+| After some tables committed, or before confirming | Changes come again; each table skips those up to its own position |
+
+Data and position are committed together, so changes can't be applied twice. Each table is committed separately, so
+after a crash two tables can be at different positions until the next run.
+
+### Stops with an error instead of guessing
+
+A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
+invalidated slot all stop replication with the reason. The copy stays at its last good position.
+
+## Costs and limits
+
+Measured on a 6-million-row, 5-column table (Postgres 17 in Docker, Apple silicon laptop, one run each; time and peak
+memory of the whole command):
+
+| `cdc run --once` after | Time | Memory | Files rewritten | Written |
+|---|---|---|---|---|
+| One changed row | 1.0 s | 1.0 GB | 1 | 68 MB |
+| 10,000 inserts | 0.7 s | 240 MB | 0 | 29 KB |
+| 1,000 updates spread over the table | 1.4 s | 540 MB | 8 | 144 MB |
+| One transaction updating 1,000,000 rows | 12.6 s | 2.9 GB | 5 | 72 MB |
+
+"Files rewritten" and "Written" are from the measurement before the change log was added, and leave the log out. All four
+together made 11 MB of log. For the last row, the log raised the time from 8.1 s and the memory from 1.3 GB.
+
+The same command on `lineitem` without a key (6 million rows, 16 columns), comparing complete rows:
+
+| `cdc run --once` after | Time | Memory | Files rewritten | Written |
+|---|---|---|---|---|
+| One changed row | 0.8 s | 390 MB | 1 | 6.9 MB |
+| 10,000 inserts | 0.8 s | 300 MB | 0 | 345 KB |
+| 502 updates spread over the table | 1.7 s | 1.7 GB | 4 | 168 MB |
+| One transaction updating 510,291 rows | 17.3 s | 3.8 GB | 7 | 36 MB |
+
+The first snapshot took 1.4 s. The copy was then identical to the source in DuckDB and ClickHouse.
+
+- **Rewrites whole files.** PyIceberg can't write delete files, so changing one row rewrites its file. Files are 64 MB by
+  default (`--target-file-size`) to limit this. Updates spread over the whole table rewrite most of it.
+- **Replaced files stay for a while**, so open queries keep working: snapshots older than `--retention` (default 1 hour)
+  are expired, and their files deleted, at the end of a run.
+- **Small files build up**, one or more per run with changes. `pg2lake doctor TABLE --apply` compacts them.
+- **One large transaction is held in memory**, with every change it made.
+- **Held WAL drops with a delay.** Postgres frees it some time after pg2lake confirms, so the reported number can stay at
+  hundreds of MB for a while after a large catch-up.
+- **Infinite dates and dates before year 1 stop replication** with an error: PyIceberg can't store them. It continues
+  once no such value is left in the row's latest version.
+- **`ALTER TABLE … TYPE … USING` with the same type** rewrites values without any trace in the WAL. `verify` finds it.
+- `verify` compares with the live table, so it reports differences while changes are still waiting: run `cdc run --once`
+  on a quiet table first.
+
+## Tests
+
+- `tests/test_cdc_batch.py`: the decoder and the folding rules, without a database.
+- `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
+  `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
+  errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
+- `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
+  setting back, and an application writing during setup and removal without a failed statement.
+- `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.
+- `tests/test_cdc_history.py`: snapshots and the change log against the statements the test ran: values, times,
+  transaction ids, crashes at three points, merging and expiry, kept versions, the background process, the commands.
+- `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
+
+Not tested: Spark reading a replicated table, Postgres versions other than 17, and managed services.
+
+## Next
+
+Partitioned tables, AWS (S3) as a destination, MySQL (its binlog is a separate
+connector), adding a table without starting over, and simple schema changes (added columns).

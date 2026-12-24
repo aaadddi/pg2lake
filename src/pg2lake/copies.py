@@ -1,0 +1,124 @@
+"""The copies of one table as things to look at, find on disk and take away (the interface's Tables page).
+
+  list_copies(settings, table, duck)   every copy, usable or not, with where it is and what is wrong with it
+  preview(duck, copy)                  its first rows
+  download(duck, copy)                 (file name, bytes) of a copy that works on another computer
+
+`duck` is the open DuckDBEngine: a copy is ready if that engine has a view for it.
+"""
+
+import io
+import re
+import tempfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import catalog, lakehouse
+from .config import Settings
+from .formats import FORMATS, parquet_files
+from .runner import target_label
+
+MAX_DOWNLOAD = 1024**3        # the browser gets it from this process's memory
+
+
+@dataclass
+class Copy:
+    """One copy of a table in one format."""
+    table: str
+    format: str                              # target key: "parquet", "iceberg", ...
+    path: Path                               # its folder
+    files: list[tuple[Path, int]] = field(default_factory=list)      # data files, bytes
+    ready: bool = True
+    detail: str = ""                         # why it isn't ready
+    fixable: bool = False                    # registering it again would fix it
+
+    @property
+    def label(self) -> str:
+        """The name shown for its format."""
+        return target_label(self.format)
+
+    @property
+    def bytes(self) -> int:
+        """Size of its data files."""
+        return sum(n for _, n in self.files)
+
+
+def _sized(files) -> list[tuple[Path, int]]:
+    """(path, bytes) of the files that exist, sorted by path."""
+    return [(Path(f), Path(f).stat().st_size) for f in sorted(files) if Path(f).exists()]
+
+
+def _data_files(fmt: str, root: Path) -> list[tuple[Path, int]]:
+    """The data files of one format in a folder, without metadata."""
+    if fmt == "parquet":
+        return _sized(parquet_files(root))               # not _delta_log's checkpoints
+    return _sized(p for p in root.rglob(f"*{FORMATS[fmt].extension}") if p.is_file())
+
+
+def list_copies(settings: Settings, table: str, duck) -> list[Copy]:
+    """Table formats first, then file formats in the usual order."""
+    out = []
+    conversions = {c.format: Path(c.location) for c in catalog.current(settings.warehouse, table)}
+    if table in lakehouse.list_tables(settings):
+        tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, table))
+        path = Path(tbl.metadata_location.removeprefix("file://")).parent.parent
+        try:
+            files = _sized({t.file.file_path.removeprefix("file://") for t in tbl.scan().plan_files()})
+        except Exception:                                # its metadata is damaged; `detail` says so
+            files = []
+        # Registering makes a table from the Parquet copy, so it must never replace one CDC made.
+        out.append(Copy(table, "iceberg", path, files,
+                        fixable="parquet" in conversions and lakehouse.CDC_SOURCE not in tbl.properties))
+    if "parquet" in conversions and (conversions["parquet"] / "_delta_log").exists():
+        out.append(Copy(table, "delta", conversions["parquet"], _data_files("parquet", conversions["parquet"]),
+                        fixable=True))
+    out += [Copy(table, f, conversions[f], _data_files(f, conversions[f])) for f in FORMATS if f in conversions]
+    for c in out:
+        c.ready = table in duck.targets.get(c.format, [])
+        c.detail = "" if c.ready else duck.problems.get(f"{c.format}.{table}", "")
+    return out
+
+
+def _view(c: Copy) -> str:
+    """Named in full: an unqualified name could fall back to another copy of the table."""
+    return '"{}"."{}"'.format(c.format, c.table.replace('"', '""'))
+
+
+def preview(duck, c: Copy, limit: int = 100):
+    """The first rows, as an Arrow table."""
+    with duck.lock:
+        return duck.con.sql(f"SELECT * FROM {_view(c)} LIMIT {int(limit)}").to_arrow_table()
+
+
+def download_name(c: Copy) -> str:
+    """File name of what download() returns."""
+    name = re.sub(r"[^\w.-]", "_", c.table)
+    if c.format == "iceberg":
+        return f"{name}.parquet"
+    if c.format in ("delta", "lance"):                   # a folder is the table
+        return f"{name}_{c.format}.zip"
+    return f"{name}{FORMATS[c.format].extension}" if len(c.files) == 1 else f"{name}_{c.format}.zip"
+
+
+def download(duck, c: Copy) -> bytes:
+    """The copy's own file, or its folder as a .zip. Iceberg metadata holds this computer's absolute paths, so
+    the folder is useless elsewhere: its current rows are written to one Parquet file instead."""
+    if c.format == "iceberg":
+        with tempfile.TemporaryDirectory(prefix="pg2lake-download-") as tmp:
+            dest = Path(tmp) / "table.parquet"
+            with duck.lock:
+                duck.con.execute(f"COPY (SELECT * FROM {_view(c)}) TO '{dest}' (FORMAT parquet, COMPRESSION zstd)")
+            return dest.read_bytes()
+    if c.format in ("delta", "lance"):
+        files = [p for p in c.path.rglob("*") if p.is_file()]
+    else:
+        files = [p for p, _ in c.files]
+        if len(files) == 1:
+            return files[0].read_bytes()
+    folder = re.sub(r"[^\w.-]", "_", c.table) + (".lance" if c.format == "lance" else "")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:          # the formats are compressed already
+        for p in sorted(files):
+            z.write(p, f"{folder}/{p.relative_to(c.path)}")
+    return buf.getvalue()

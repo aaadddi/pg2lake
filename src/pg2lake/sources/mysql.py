@@ -89,6 +89,11 @@ def describe(dsn: str, schema: str) -> str:
     return f"{f'{user}@' if user else ''}{host}:{port}/{db}"
 
 
+def without_password(dsn: str) -> str:
+    """The DSN with the password left out, so it can be saved."""
+    return _format({k: v for k, v in _parse(dsn).items() if k not in ("password", "passwd")})
+
+
 def redact(text: str, dsn: str) -> str:
     """Remove the DSN's password from a message, the same way sources.postgres does."""
     text = re.sub(r"password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)", "password=•••", text)

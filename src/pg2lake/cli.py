@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .config import Settings, make_settings
+from .config import Settings, make_settings, to_environment
 
 # --url / --password / --schema / --home of the running command (set by main).
 _CONNECTION: dict = {}
@@ -535,6 +535,13 @@ def cmd_bench(args) -> None:
         sys.exit(1)
 
 
+def cmd_cdc(args) -> None:
+    """`pg2lake cdc ...`: keep Iceberg copies up to date from Postgres's log (see cli_cdc.py)."""
+    from . import cli_cdc
+
+    cli_cdc.run(get_settings(), args)
+
+
 def cmd_ui(args) -> None:
     """`pg2lake ui`: start the Streamlit interface; extra arguments go to `streamlit run`."""
     import importlib.util
@@ -545,9 +552,7 @@ def cmd_ui(args) -> None:
     app = Path(__file__).with_name("app.py")
     # The connection goes through the environment, not the arguments: those show up in `ps`.
     s = get_settings()
-    env = {**os.environ, "PG2LAKE_KIND": s.kind, "PG2LAKE_PG_DSN": s.dsn, "PG2LAKE_PG_SCHEMA": s.schema,
-           "PG2LAKE_HOME": str(s.home), "PG2LAKE_OUT": str(s.out_dir), "PG2LAKE_WAREHOUSE": str(s.warehouse),
-           "PG2LAKE_NAMESPACE": s.namespace}
+    env = {**os.environ, **to_environment(s)}
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra], env=env))
 
 
@@ -641,6 +646,28 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--export", type=int, metavar="ID", help="export a saved run instead of running")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress on stderr")
     p.set_defaults(func=cmd_bench)
+
+    p = sub.add_parser("cdc", help="keep Iceberg copies up to date from Postgres's log (see docs/cdc.md)")
+    p.add_argument("action", choices=["check", "init", "run", "status", "snapshot", "history", "changes", "set", "drop"],
+                   help="check: is Postgres ready; init: create the slot and take the first snapshot; run: apply "
+                        "changes on a schedule; status: position and WAL held; snapshot: take a manual one; "
+                        "history: list snapshots; changes: list a table's changes; set: change the schedule; "
+                        "drop: remove the slot, keep the copies")
+    p.add_argument("tables", nargs="*", help="for check (default: all), init and changes")
+    p.add_argument("--format", default="iceberg", help="init: only iceberg for now")
+    p.add_argument("--destination", default="local", help="init: only local for now")
+    p.add_argument("--folder", default="", help="init: where to write the tables (default: the project's warehouse/)")
+    p.add_argument("--every", help="init, set: how often `cdc run` takes a snapshot (default 60s)")
+    p.add_argument("--retention", help="init, set: how long past data can be opened (default 1h)")
+    p.add_argument("--history", help="init, set: how long snapshots and changes stay listed (default 30d)")
+    p.add_argument("--name", default="", help="snapshot: a name for it")
+    p.add_argument("--snapshot", type=int, metavar="ID", help="changes: only those of this snapshot")
+    p.add_argument("--key", help="changes: only the row with this primary key value")
+    p.add_argument("--limit", type=int, default=50, help="history, changes: how many to list (default 50)")
+    p.add_argument("--target-file-size", default="64MB", help="init: smaller files make updates cheaper (default 64MB)")
+    p.add_argument("--replace", action="store_true", help="init: replace existing Iceberg tables of the same name")
+    p.add_argument("--once", action="store_true", help="run: catch up once and exit")
+    p.set_defaults(func=cmd_cdc)
 
     p = sub.add_parser("ui",help="open the comparison interface in your browser (extra options go to streamlit)")
     p.set_defaults(func=cmd_ui)

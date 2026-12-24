@@ -71,18 +71,46 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   Postgres's `src.<schema>.<table>`) and its own `information_schema` through the attachment, so introspection
   (list_tables/columns/table_stats) runs through DuckDB too, not a second native client. Scope boundary, and it's
   real: Convert/Register/Verify/Storage/the catalog work for either kind; Query/Benchmark (`compare.py`) still
-  only run live SQL against Postgres (`compare._LIVE_QUERY_KINDS`) - running arbitrary user SQL against a
+  only run live SQL against Postgres (`compare.LIVE_QUERY_KINDS`) - running arbitrary user SQL against a
   different dialect isn't a connector problem, it's a much bigger one. Oracle (no DuckDB scanner; would need
   python-oracledb + Instant Client) and MongoDB (schemaless; needs document-sampling schema inference) are
-  genuinely different pipelines, not more `sources/*.py` modules - left as "coming soon" on Connectors.
+  genuinely different pipelines, not more `sources/*.py` modules - left as "coming soon" under New connection.
   `src/pg2lake/*.py` is otherwise still flat (formats/engines/tableformats/etc.): reorganizing the rest the same
   way is a reasonable separate follow-up, not bundled into this change.
+- CDC v1 (2026-12-23): `src/pg2lake/cdc/` (`main.py` CDC class, `postgres.py`, `pgoutput.py`, `batch.py`, `iceberg.py`,
+  `state.py`), `pg2lake cdc check|init|run|status|snapshot|history|changes|set|drop`, `lake.cdc()`. Postgres → Iceberg on local disk. Slot first, then
+  the snapshot at the slot's position (`SET TRANSACTION SNAPSHOT` through `postgres_query`), then peek WAL → fold per key →
+  copy-on-write commit that stores the LSN as a table property → confirm the slot. UI: `app_cdc.py` (Replication
+  page: setup steps, then status); the UI never runs the loop inside itself. Engines rebuild when `lakehouse.versions()` changes.
+  See `docs/cdc.md`.
+- UI home page (2026-12-23), replaces the Connectors page above: `app_home.py` lists connections; New connection = pick a
+  type, then details. Opening one sets `st.session_state.settings`; only then does `app.py` build the pages (Overview,
+  Convert, Replication, Query, Benchmark, Storage, Doctor; the live-SQL ones only for `LIVE_QUERY_KINDS`).
+  `connections.py` saves the list in `pg2lake-data/connections.json`, never a password. Tests: `tests/test_app_home.py`.
+- UI Tables page (2026-12-24): `copies.py` lists a table's copies with path, preview and download. Read copies by their full
+  name (`iceberg."t"`): with only `search_path` set, DuckDB falls back to the `main` views, i.e. an old Iceberg table.
+  No warning banners for stale copies: a short status on the Overview, the explanation and Update button on Tables.
+- Snapshot history + change log (2026-12-24): `cdc/history.py` (records), `change_log.py` (Parquet in `warehouse/cdc-log/`:
+  before/after, commit time, xid, LSN, raw pgoutput message), `versions.py` (Iceberg tags keep manual snapshots; every
+  expiry must skip `refs`, PyIceberg raises on tagged ones), `recorder.py` (crash repair by table LSN), `background.py`
+  (schedule as its own process, started from the UI, stopped through a flag file). UI: `app_snapshots.py`, `app_changes.py`,
+  `app_cdc_setup.py`, `app_roadmap.py` ("Coming soon" per page; Postgres-only pages say so for MySQL). CLI: `cli_cdc.py`.
+- CDC without a primary key (2026-12-24): users can't be asked to change their schema. `keys[t] == []` means whole rows:
+  `batch.row_counts` (row → copies added/removed) and `iceberg._rewrite_whole_rows`. Setup sets `REPLICA IDENTITY FULL`
+  *before* publishing (else the app's updates fail) and `_undo` restores it after. Tests: `tests/test_cdc_no_key.py`.
+- CDC tables can live in any local folder (`Pipeline.folder`, `cdc/destination.py`): never assume `warehouse/<ns>/<table>`,
+  use the table's own location. `lakehouse.missing_tables` finds those whose disk is away; `app.py` `make_page` explains it.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
 `docs/PROJECT.md` is the overview and holds the numbered known-issues list (K1...): update it when one is fixed or found.
 
 ## Gotchas learned
+- CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
+  arrays become JSON. A new type goes into `cdc/postgres.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
+- Streamlit reloads edited modules in the running UI, so process-wide objects can't live in a module global: the chDB
+  session is kept on the `chdb` module. A keyless widget whose default is its own last value drops clicks: give it a key.
+- `TRUNCATE` of one partition isn't replicated with `publish_via_partition_root`: why CDC refuses partitioned tables.
 - MySQL/MariaDB binaries renamed `mysql`→`mariadb`, `mysqladmin`→`mariadb-admin` in newer MariaDB images (11+):
   `docker exec` with the old names fails with "executable file not found".
 - DuckDB `mysql_scanner`: `ATTACH '...' AS src (TYPE mysql)` with **no database in the DSN** attaches the whole
@@ -133,10 +161,11 @@ Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transf
 Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables into six file formats (Parquet, ORC, Avro, Vortex,
 Lance, Arrow IPC), register them (one pg2lake catalog + Iceberg/Delta/Lance table formats), run the same query on every
 format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
-record files/metadata/time metrics. Phases 1–8 are done. Next: publish to PyPI
-(licence needed), then CDC (SCOPE.md, phase 9). Later: MinIO/S3 storage, naive-vs-smart export benchmark.
+record files/metadata/time metrics. Phases 1–8 and CDC v1 are done. Next: publish to PyPI
+(licence needed), then CDC to S3 and from MySQL. Later: MinIO/S3 storage, naive-vs-smart export benchmark.
 
 ## Working style
+- One clear job per file, shared helpers in their own files, a comment on every function, plain readable code.
 - Validate claims with numbers; keep the honest counterexamples (Postgres wins point lookups).
 - Every feature gets a check: fixtures with known answers, cross-check against PyIceberg/DuckDB metadata tables,
   results identical before/after any rewrite.

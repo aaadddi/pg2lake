@@ -1,0 +1,142 @@
+"""The saved CDC pipeline (one per project folder), and its locks: one writer and one runner at a time."""
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+SCHEMA = "CREATE TABLE IF NOT EXISTS cdc (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL)"
+
+
+STOP_FILE = "cdc-stop"
+
+
+class Busy(ValueError):
+    """Another process holds the lock."""
+
+
+@dataclass
+class Pipeline:
+    """What is replicated, how, and how far it got.
+
+    columns     table -> [(name, type oid, type modifier)] at the first snapshot
+    types       table -> [format_type() text], in the same order
+    keys        table -> positions of the primary key columns; empty if complete rows are compared
+    identities  table -> the REPLICA IDENTITY to put back, for tables where setup turned on FULL
+    folder      where the tables are written; empty for the project's warehouse folder
+    every_s      seconds between scheduled snapshots
+    retention_s  how long past versions of the data can be opened
+    history_s    how long snapshot records and the change log are kept
+    state       "snapshot" while the first copy is being made, then "replicating"
+    position    log position confirmed to Postgres
+    last_error  why the latest run failed ({at, message}); None after a run that worked
+    """
+    slot: str
+    publication: str
+    columns: dict[str, list]
+    types: dict[str, list[str]]
+    keys: dict[str, list[int]]
+    identities: dict[str, str] = field(default_factory=dict)
+    format: str = "iceberg"
+    destination: str = "local"
+    folder: str = ""
+    every_s: float = 60
+    retention_s: float = 3600
+    history_s: float = 30 * 86400
+    state: str = "snapshot"
+    position: int = 0
+    created_at: float = field(default_factory=time.time)
+    last_run: dict | None = None
+    last_error: dict | None = None
+
+    @property
+    def tables(self) -> list[str]:
+        """The replicated tables."""
+        return list(self.columns)
+
+
+def _connect(warehouse: Path) -> sqlite3.Connection:
+    """The project database, with the table that holds the pipeline."""
+    warehouse.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(warehouse / "pg2lake.db")
+    con.execute(SCHEMA)
+    return con
+
+
+def load(warehouse: Path) -> Pipeline | None:
+    """The saved pipeline, or None if CDC isn't set up."""
+    with _connect(warehouse) as con:
+        row = con.execute("SELECT body FROM cdc").fetchone()
+    return Pipeline(**json.loads(row[0])) if row else None
+
+
+def save(warehouse: Path, p: Pipeline) -> None:
+    """Save the pipeline, replacing the previous state."""
+    with _connect(warehouse) as con:
+        con.execute("INSERT OR REPLACE INTO cdc VALUES (1, ?)", (json.dumps(asdict(p)),))
+
+
+def delete(warehouse: Path) -> None:
+    """Forget the pipeline."""
+    with _connect(warehouse) as con:
+        con.execute("DELETE FROM cdc")
+
+
+@contextmanager
+def lock(warehouse: Path, wait_s: float = 0):
+    """Only one process may change replicated tables. SQLite's own file lock, so it also works on
+    Windows and is released if the process dies. Busy is raised if it isn't free within `wait_s`."""
+    warehouse.mkdir(parents=True, exist_ok=True)
+    with _exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
+                                            f"{warehouse}; try again when it has finished", wait_s):
+        yield
+
+
+@contextmanager
+def runner(warehouse: Path):
+    """Held by `cdc run` for as long as it repeats, so there is one at a time and others can see it."""
+    # A moment's wait, because runner_active() takes the lock for an instant.
+    with _exclusive(warehouse / "cdc-runner.lock", "`pg2lake cdc run` is already running for these tables", 2):
+        yield
+
+
+def runner_active(warehouse: Path) -> bool:
+    """Is a repeating `cdc run` alive? Right even if one was killed: its lock died with it."""
+    if not (warehouse / "cdc-runner.lock").exists():
+        return False
+    try:
+        with _exclusive(warehouse / "cdc-runner.lock", ""):
+            return False
+    except Busy:
+        return True
+
+
+def request_stop(warehouse: Path) -> None:
+    """Ask a repeating `cdc run` in another process to end after its current capture."""
+    (warehouse / STOP_FILE).touch()
+
+
+def clear_stop_request(warehouse: Path) -> None:
+    """Forget an earlier request_stop()."""
+    (warehouse / STOP_FILE).unlink(missing_ok=True)
+
+
+def stop_requested(warehouse: Path) -> bool:
+    """Has request_stop() been called since clear_stop_request()?"""
+    return (warehouse / STOP_FILE).exists()
+
+
+@contextmanager
+def _exclusive(path: Path, busy: str, wait_s: float = 0):
+    """Hold a SQLite file's exclusive lock, or raise Busy with this message."""
+    con = sqlite3.connect(path, timeout=wait_s, isolation_level=None)
+    try:
+        try:
+            con.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError:
+            raise Busy(busy) from None
+        yield
+    finally:
+        con.close()

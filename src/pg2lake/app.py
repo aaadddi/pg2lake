@@ -4,16 +4,20 @@ Run with:  pg2lake ui
 
 Streamlit reruns this whole script on every click, top to bottom. Expensive objects (the
 engines, with their views over every copy) are built once by the cached lake_engines() and
-rebuilt only when "Reload datasets" bumps the generation number. Results of the last run are
+rebuilt when an Iceberg table changes, or "Reload datasets" bumps the generation number. Results of the last run are
 kept in st.session_state so they survive reruns.
 
-Layout: sidebar nav (st.navigation) over pages, with connection status + run settings pinned
-below it. Pages:
-  Connectors      connect to Postgres (and see what else is coming), lakehouse readiness
-  Query           run SQL on every engine x target, compare timings and results
-  Storage         disk use and number of files per format, next to Postgres
-  Benchmark       every example query on every engine x target, saved runs
+It starts on the home page (app_home.py): the connections, and a button to make a new one. Opening one
+puts its Settings in st.session_state.settings, and only then do the pages below exist:
+  Overview        what this connection has, and where to go
+  Tables          one table's copies: rows, files on disk, download, and fixing one that is out of date
   Convert         convert, see per-format details, register Iceberg/Delta, verify
+  Replication     tables kept up to date from Postgres's log: schedule and settings (app_cdc.py)
+  Snapshots       every capture: when, what changed, its data, and manual ones (app_snapshots.py)
+  Changes         every change with its log entry (app_changes.py)
+  Query           run SQL on every engine x target, compare timings and results
+  Benchmark       every example query on every engine x target, saved runs
+  Storage         disk use and number of files per format, next to the source
   Doctor          Iceberg table health score, the fix plan, Apply with before/after, file sizes
 """
 
@@ -26,22 +30,31 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import benchmark, catalog, doctor, lakehouse, maintenance, presets, sources, storage
+from pg2lake import app_cdc, app_changes, app_home, app_missing_tables, app_roadmap, app_snapshots
+from pg2lake import benchmark, catalog, config, copies, doctor, lakehouse, maintenance, presets, sources, storage
 from pg2lake.cli import human
-from pg2lake.config import default_home, describe, get_settings, make_settings, source_id
+from pg2lake.compare import LIVE_QUERY_KINDS
+from pg2lake.config import describe, source_id
 from pg2lake.formats import FORMATS, TYPE_CHANGES, writable
 from pg2lake.engines import ENGINE_LABELS, available, open_engines
 from pg2lake.runner import all_keys, read_via, run_all, split_key, target_label, unsupported_keys, verify_all
 
 ASSETS = Path(__file__).parent / "assets"
 
-st.set_page_config(page_title="Dr. Lake — Postgres vs every format", page_icon="🦆", layout="wide")
+st.set_page_config(page_title="Dr. Lake", page_icon="🦆", layout="wide")
 # st.logo's "large" preset caps out at 32px tall; pass pixel sizes directly for a logo that
 # actually reads at a glance (the wordmark is a 3.5:1 image, so 64px tall ~= 225px wide).
 st.logo(str(ASSETS / "logo.svg"), size=64, icon_image=str(ASSETS / "logo_icon.svg"), icon_size=40)
-# The connection made on the Connectors page (this browser session only, never written to disk),
-# else the one pg2lake was started with.
-settings = st.session_state.get("settings") or get_settings()
+
+# Every page's address, so that a refresh on one of them, which forgets the open connection, shows the
+# home page instead of "page not found".
+PAGE_PATHS = ["tables", "replication", "snapshots", "changes", "convert", "query", "benchmark", "storage", "doctor", "connections"]
+settings = st.session_state.get("settings")
+if settings is None:
+    st.navigation([st.Page(app_home.render, title="Connections", default=True),
+                   *[st.Page(app_home.render, title="Connections", url_path=p) for p in PAGE_PATHS]],
+                  position="hidden").run()
+    st.stop()
 
 if "lake_generation" not in st.session_state:
     st.session_state.lake_generation = 0
@@ -49,18 +62,13 @@ if "lake_generation" not in st.session_state:
 # Display order of targets: table formats first, then file formats in FORMATS order.
 TARGET_ORDER = ["iceberg", "delta", *FORMATS]
 
-# Other sources: not built yet, shown on the Connectors page so the shape of the app is obvious.
-PLANNED_CONNECTORS = ["Snowflake", "BigQuery", "Oracle", "MongoDB"]
-SOURCE_ICONS = {"postgres": "🐘", "mysql": "🐬"}
-URL_PLACEHOLDER = {"postgres": "postgresql://user@host:5432/dbname", "mysql": "mysql://user@host:3306"}
-SCHEMA_LABEL = {"postgres": "Schema", "mysql": "Database"}
-
 
 # One entry: all ClickHouse engines share one embedded server, so views for a second database would
 # replace the first one's. Switching database rebuilds the engines instead.
 @st.cache_resource(max_entries=1)
-def lake_engines(generation: int, warehouse: str, _settings):
-    """Every installed engine, each with views over every copy it can read."""
+def lake_engines(generation: int, warehouse: str, versions: tuple, _settings):
+    """Every installed engine, each with views over every copy it can read. `versions` is only a cache key:
+    views read one table version, so a commit by CDC or the doctor needs new ones."""
     return open_engines(_settings, available())
 
 
@@ -90,10 +98,14 @@ except Exception as e:
     source_tables, source_error = [], e
 
 try:
-    engines = lake_engines(st.session_state.lake_generation, str(settings.warehouse), settings)
+    engines = lake_engines(st.session_state.lake_generation, str(settings.warehouse),
+                           lakehouse.versions(settings), settings)
     # DuckDB reads every target, so its view of the lakehouse is the reference list.
     targets = {t: engines["duckdb"].targets[t] for t in TARGET_ORDER if t in engines["duckdb"].targets}
-    problems = {f"{name} [{e.label}]": why for e in engines.values() for name, why in e.problems.items()}
+    problems = {}                      # {"iceberg.customer": {reason: [engines]}}: usually one reason for all
+    for e in engines.values():
+        for name, why in e.problems.items():
+            problems.setdefault(name, {}).setdefault(why, []).append(e.label)
     lake_error = None
 except Exception as e:
     engines, targets, problems, lake_error = {}, {}, {}, e
@@ -107,94 +119,157 @@ except Exception:
     examples = {}
 
 
-# ---- Connectors page ----------------------------------------------------------------------------
-def render_connectors():
-    st.title("Connectors")
-    st.caption("Connect pg2lake to a database. The connection is kept in this browser session only, "
-               "never written to disk.")
+def table_status(name: str, replicated: bool) -> str:
+    """A few words for the overview; the Tables page explains and fixes it."""
+    bad = [target_label(p.split(".", 1)[0]) for p, reasons in problems.items()
+           if p.split(".", 1)[1] == name and "DuckDB" in {e for es in reasons.values() for e in es}]
+    return ", ".join([*(["replicated"] if replicated else []), *(f"{b} needs an update" for b in bad)])
 
-    cols = st.columns(len(sources.LABELS) + len(PLANNED_CONNECTORS))
-    for col, kind in zip(cols, sources.LABELS):
-        with col:
-            with st.container(border=True):
-                st.markdown(f"**{SOURCE_ICONS[kind]} {sources.LABELS[kind]}**")
-                if kind != settings.kind:
-                    st.caption("Not connected")
-                elif source_error:
-                    st.error("Not reachable")
-                else:
-                    st.success(f"Connected · {len(source_tables)} tables")
-    for col, name in zip(cols[len(sources.LABELS):], PLANNED_CONNECTORS):
-        with col:
-            with st.container(border=True):
-                st.markdown(f"**{name}**")
-                st.caption("Coming soon")
 
-    st.divider()
-    st.subheader("Connect")
-    kind = st.selectbox("Database type", list(sources.LABELS), index=list(sources.LABELS).index(settings.kind),
-                        format_func=lambda k: sources.LABELS[k], key="connect_kind")
-    with st.form("connect"):
-        url = st.text_input("URL", placeholder=URL_PLACEHOLDER[kind],
-                             help="Add ?sslmode=require for most hosted databases. "
-                                  "key=value strings (host=... user=...) work too.")
-        password = st.text_input("Password", type="password",
-                                  help="Kept in this browser session only. Leave empty if it's in the URL.")
-        schema = st.text_input(SCHEMA_LABEL[kind], "public" if kind == "postgres" else "")
-        connect_now = st.form_submit_button("Connect", type="primary")
-    if connect_now:
-        try:
-            if not url.strip():
-                raise ValueError(f"Enter a URL, e.g. {URL_PLACEHOLDER[kind]}")
-            schema = schema.strip() or ("public" if kind == "postgres" else "")
-            if not schema:
-                raise ValueError(f"Enter a {SCHEMA_LABEL[kind].lower()} name.")
-            new = make_settings(url, password or None, schema, kind=kind)
-            start = get_settings()
-            if source_id(new) != source_id(start):
-                # Another database: its own folder, whatever folder pg2lake was started with.
-                new = make_settings(url, password or None, new.schema, kind=kind,
-                                    home=default_home(new.dsn, new.schema, kind))
-            if not sources.list_tables(new):
-                found = ", ".join(sources.list_schemas(new)) or "none"
-                raise ValueError(f"Connected, but {SCHEMA_LABEL[kind].lower()} {new.schema!r} has no tables. "
-                                 f"{SCHEMA_LABEL[kind]}s with tables: {found}")
-            for k in ("multi", "verify", "applied", "bench_id", "sql", "preset"):   # about the old database
-                st.session_state.pop(k, None)
-            st.session_state.settings = new
+def show_table(name: str):
+    """Open the Tables page with this table chosen."""
+    st.session_state.table_pick = name
+    st.switch_page(tables_page)
+
+
+# ---- Overview page ------------------------------------------------------------------------------
+def render_overview():
+    """The connection at a glance: counts, what each page does, and every table's state."""
+    label = sources.LABELS[settings.kind]
+    st.title(app_home.name_of(settings))
+    st.caption(f"{label} · `{describe(settings)}` · {app_home.SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
+    if source_error:
+        st.error(f"{label} can't be reached: {config.redact(str(source_error), settings.dsn, settings.kind)}")
+    if lake_error:
+        st.error(f"The copies can't be opened: {lake_error}")
+
+    pipeline = app_home.replicated(settings)
+    c1, c2, c3 = st.columns(3)
+    c1.metric(f"Tables in {label}", len(source_tables) if not source_error else "—")
+    c2.metric("Tables copied", len({t for ts in targets.values() for t in ts}))
+    c3.metric("Tables replicated", len(pipeline))
+
+    st.subheader("What do you want to do?")
+    for row in (ACTIONS[i:i + 3] for i in range(0, len(ACTIONS), 3)):
+        for col, (page, text) in zip(st.columns(3), row):
+            with col.container(border=True, height="stretch"):
+                st.markdown(f"**{page.title}**")
+                st.caption(text)
+                if st.button("Open", key=f"open_{page.title}", icon=page.icon, width="stretch"):
+                    st.switch_page(page)
+
+    st.subheader("Tables")
+    names = sorted({*source_tables, *(t for ts in targets.values() for t in ts)})
+    if names:
+        st.caption("Click a table to see its rows, find its files or download a copy.")
+        picked = st.dataframe(pd.DataFrame([{
+            "table": n, "copies": ", ".join(target_label(t) for t, ts in targets.items() if n in ts) or "—",
+            "status": table_status(n, n in pipeline)} for n in names]), hide_index=True, width="stretch",
+            on_select="rerun", selection_mode="single-cell", key="overview_tables")
+        if cells := picked.selection.cells:
+            show_table(names[cells[0][0]])
+    with st.expander("Details"):
+        st.markdown(f"**Copies in:** `{settings.home}`")
+        if engines:
+            st.markdown("**Engines:** " + ", ".join(e.label for e in engines.values()))
+        if engines and "spark" not in engines:
+            st.caption("Spark is off (optional): see docs/engines.md to start it, then Reload datasets.")
+        for name, reasons in problems.items():
+            for why, labels in reasons.items():
+                st.caption(f"`{name}` isn't used by {', '.join(labels)}: {why}")
+        st.button("Reload datasets", on_click=reload_lake, help="After converting or registering from the command line")
+
+
+# ---- Tables page ----------------------------------------------------------------------------
+def render_tables():
+    """One table's copies: where they are, their first rows, and downloads."""
+    st.title("Tables")
+    if lake_error:
+        st.error(f"The copies can't be opened: {lake_error}")
+        return
+    names = sorted({*source_tables, *(t for ts in targets.values() for t in ts), *(p.split(".", 1)[1] for p in problems)})
+    if not names:
+        st.info("There are no tables to show.")
+        return
+    if st.session_state.get("table_pick") not in names:
+        st.session_state.table_pick = names[0]
+    table = st.selectbox("Table", names, key="table_pick")
+    duck = engines["duckdb"]
+    found = {c.format: c for c in copies.list_copies(settings, table, duck)}
+    if not found:
+        st.info("This table has no copies yet.")
+        if st.button("Make a copy", type="primary"):
+            st.switch_page(convert_page)
+        return
+    first = next((f for f, c in found.items() if c.ready), next(iter(found)))
+    picked = st.pills("Copy", list(found), default=first, required=True, key=f"copy_{table}",
+                      format_func=lambda f: found[f].label + ("" if found[f].ready else " · needs an update"))
+    c = found[picked]
+    if not c.ready:
+        explain_copy(c)
+
+    st.markdown("**Where it is on this computer**")
+    st.code(str(c.path), language=None, wrap_lines=True)
+    if c.files and not c.files[0][0].is_relative_to(c.path):
+        st.caption(f"This folder holds the {c.label} metadata. The rows are in the Parquet copy's files: `{c.files[0][0].parent}`")
+    if not c.ready:
+        return
+    with st.expander(f"{len(c.files)} data file{'s' if len(c.files) != 1 else ''}, {human(c.bytes)}"):
+        st.dataframe(pd.DataFrame([{"file": str(p), "size": human(n)} for p, n in c.files]), hide_index=True,
+                     width="stretch")
+
+    name = copies.download_name(c)
+    if c.bytes > copies.MAX_DOWNLOAD:
+        st.caption(f"At {human(c.bytes)} this is too big to download through the browser: copy the folder above.")
+    else:
+        st.download_button(f"Download {name}", lambda: copies.download(duck, c), file_name=name, on_click="ignore",
+                           icon=":material/download:", type="primary", key=f"download_{table}_{picked}")
+        st.caption({
+            "iceberg": "The table's current rows as one Parquet file. An Iceberg folder only works where it was made, "
+                       "because its metadata holds full file paths.",
+            "delta": "The whole Delta table, zipped.", "lance": "The whole Lance dataset, zipped.",
+        }.get(picked, "" if len(c.files) == 1 else f"All {len(c.files)} files, zipped."))
+
+    st.markdown("**First 100 rows**")
+    try:
+        st.dataframe(copies.preview(duck, c), hide_index=True, width="stretch")
+    except Exception as e:
+        st.error(f"This copy can't be read: {e}")
+
+
+def explain_copy(c: copies.Copy):
+    """What is wrong with a copy, in plain words, next to the button that fixes it."""
+    with st.container(border=True):
+        if not c.detail:
+            st.markdown(f"**This {c.label} copy was made after the page loaded.**")
+            if st.button("Load it", type="primary"):
+                reload_lake()
+                st.rerun()
+            return
+        st.markdown(f"**The {c.label} copy needs an update.**")
+        if not c.fixable:
+            st.markdown(f"It can't be used right now: {c.detail}")
+            return
+        st.markdown(f"It no longer fits the Parquet files it is built on, usually because `{c.table}` was converted again. "
+                    "Update it before relying on query results from it.")
+        if st.button(f"Update {c.label}", type="primary", help=f"Details: {c.detail}"):
+            from pg2lake.tableformats import register
+
+            try:
+                with st.spinner("Updating…"):
+                    register(settings, c.table, c.format)
+            except Exception as e:
+                st.error(str(e))
+                return
             reload_lake()
             st.rerun()
-        except Exception as e:
-            st.error(str(e))
-
-    label = sources.LABELS[settings.kind]
-    if source_error:
-        st.error(f"{label} not reachable: {source_error}")
-    else:
-        st.success(f"{label} connected · {len(source_tables)} tables")
-    st.caption(f"**{label}:** `{describe(settings)}` · {SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
-    st.caption(f"**Copies in:** `{settings.home}`")
-
-    st.divider()
-    st.subheader("Lakehouse")
-    if lake_error:
-        st.error(f"Lakehouse not available: {lake_error}")
-    elif targets:
-        st.success(f"{len(targets)} lakehouse targets ready")
-        st.caption(" · ".join(target_label(t) for t in targets))
-        st.caption("**Engines:** " + " · ".join(f"{e.label} ({len(e.targets)} targets)" for e in engines.values()))
-    else:
-        st.warning("Nothing converted yet. Pick tables on the Convert page.")
-    if engines and "spark" not in engines:
-        st.caption("Spark is off (optional): see docs/engines.md to start it, then Reload datasets.")
-    for name, why in problems.items():
-        st.warning(f"**{name}** left out: {why}")
-    st.button("Reload datasets", on_click=reload_lake, help="After converting or registering from the command line")
+        st.caption("Takes a moment and copies no data: it points the table at the current Parquet files.")
 
 
 # ---- Query page -----------------------------------------------------------------------------
 def render_query():
-    st.title("Postgres vs every format")
+    """Run one query on the database and on the copies, and compare times and results."""
+    st.title("Query")
     st.caption(
         "The same SQL, run by Postgres on its own tables and by DuckDB on each converted copy: "
         "Iceberg, Parquet, ORC, Avro, Vortex, Lance and Arrow IPC. Every result is checked against Postgres. "
@@ -223,6 +298,10 @@ def render_query():
                                        format_func=lambda e: ENGINE_LABELS[e])
     chosen_targets = c_tgt.multiselect("Formats (Postgres always runs, as the reference)",
                                        list(targets), default=list(targets), format_func=target_label)
+    c_runs, c_warm = st.columns([1, 3], vertical_alignment="bottom")
+    runs = c_runs.number_input("Timed runs", 1, 20, 3, key="query_runs", help="Median, min and p95 come from these runs.")
+    warmup = c_warm.checkbox("Separate first run", value=True, key="query_warmup",
+                             help="Run once before the timed runs and show it as 'first run' (cold caches).")
     picked_engines = {n: engines[n] for n in chosen_engines}
     chosen = [k for k in all_keys(picked_engines) if split_key(k)[1] in chosen_targets]
     unsupported = unsupported_keys(picked_engines, chosen_targets)
@@ -359,6 +438,7 @@ def render_query():
 
 # ---- Storage page ---------------------------------------------------------------------------
 def render_storage():
+    """Size and number of files of every copy, next to the database's."""
     st.title("Storage")
     per_table = storage.report(settings)
     if not per_table:
@@ -411,7 +491,7 @@ def render_storage():
             y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=220)),
             x=alt.X("files:Q", title=None, axis=alt.Axis(tickMinStep=1)),
             color=alt.Color("kind:N", title=None, legend=alt.Legend(orient="bottom")),
-            tooltip=["label", "kind", "files"]).properties(height=32 * len(copies) + 60), width="stretch")
+            tooltip=["label", "kind", "files"]).properties(height=32 * len(copies) + 100), width="stretch")
 
     table_df = pd.DataFrame({
         "format": sdf["label"] + sdf["shares_parquet_files"].map({True: " *", False: ""}),
@@ -443,6 +523,7 @@ def short_query(name: str) -> str:
 
 # ---- Benchmark page -------------------------------------------------------------------------
 def render_benchmark():
+    """Run the saved queries on every engine and format, and show earlier runs."""
     st.title("Benchmark")
     st.markdown("### Query benchmark")
     st.caption("Every preset query on Postgres and on every engine × format, N timed runs each after a "
@@ -557,6 +638,7 @@ def render_benchmark():
 
 # ---- Convert page ---------------------------------------------------------------------------
 def render_convert():
+    """Make copies, register them as Iceberg or Delta, and verify them."""
     st.title("Convert")
     with st.expander(f"Convert a {sources.LABELS[settings.kind]} table", expanded=not targets):
         with st.form("convert"):
@@ -713,6 +795,7 @@ def render_convert():
 
 # ---- Doctor page ----------------------------------------------------------------------------
 def render_doctor():
+    """Health score of an Iceberg table, and the fixes for it."""
     st.title("Doctor")
     lake_tables = lakehouse.list_tables(settings)
     if not lake_tables:
@@ -809,30 +892,77 @@ def render_doctor():
         )
 
 
-# ---- sidebar: nav, then connection status + run settings pinned below it -----------------------
-# The logo itself (st.logo, called above) already renders above the nav list.
-nav = st.navigation([
-    st.Page(render_connectors, title="Connectors", icon="🔌", default=bool(source_error)),
-    st.Page(render_query, title="Query", icon="🔍", default=not source_error),
-    st.Page(render_storage, title="Storage", icon="💾"),
-    st.Page(render_benchmark, title="Benchmark", icon="📊"),
-    st.Page(render_convert, title="Convert", icon="🔁"),
-    st.Page(render_doctor, title="Doctor", icon="🩺"),
-])
+# ---- navigation inside a connection --------------------------------------------------------------
+def make_page(render, title: str, icon: str, path: str, needs_postgres: bool = False):
+    """A page with its planned features at the end. With `needs_postgres`, another kind of database gets a
+    "coming soon" page instead."""
+    def show():
+        """What Streamlit runs when the page is open."""
+        if needs_postgres and settings.kind not in LIVE_QUERY_KINDS:
+            app_roadmap.show_coming_soon_page(title, sources.LABELS[settings.kind])
+            return
+        # The Replication page still opens, because it is where replication is stopped.
+        if path != "connections" and app_missing_tables.explain_missing(settings) and path != "replication":
+            return
+        render()
+        app_roadmap.show_coming_soon(path)
 
+    return st.Page(show, title=title, icon=f":material/{icon}:", url_path=path)
+
+
+def render_replication():
+    """The Replication page."""
+    app_cdc.render(settings, source_tables)
+
+
+def render_snapshots():
+    """The Snapshots page, with links to the two pages it refers to."""
+    def open_changes(snapshot_id: int):
+        """Open the Changes page for one snapshot."""
+        app_changes.show_snapshot(snapshot_id)
+        st.switch_page(changes_page)
+
+    app_snapshots.render(settings, lambda: st.switch_page(replication_page), open_changes)
+
+
+def render_changes():
+    """The Changes page."""
+    app_changes.render(settings)
+
+
+overview_page = st.Page(render_overview, title="Overview", icon=":material/home:", default=True)
+tables_page = make_page(render_tables, "Tables", "table", "tables")
+replication_page = make_page(render_replication, "Replication", "sync", "replication", needs_postgres=True)
+snapshots_page = make_page(render_snapshots, "Snapshots", "photo_camera", "snapshots", needs_postgres=True)
+changes_page = make_page(render_changes, "Changes", "history", "changes", needs_postgres=True)
+convert_page = make_page(render_convert, "Convert", "swap_horiz", "convert")
+storage_page = make_page(render_storage, "Storage", "database", "storage")
+doctor_page = make_page(render_doctor, "Doctor", "healing", "doctor")
+query_page = make_page(render_query, "Query", "search", "query", needs_postgres=True)
+benchmark_page = make_page(render_benchmark, "Benchmark", "speed", "benchmark", needs_postgres=True)
+
+# The cards on the Overview page.
+ACTIONS = [
+    (replication_page, "Keep Iceberg copies up to date from the database's log, on a schedule."),
+    (snapshots_page, "See every snapshot, open its data, or take one now."),
+    (changes_page, "See each change with its time, old and new values, and log entry."),
+    (convert_page, "Copy tables into Parquet, Iceberg and other formats, and check the copies."),
+    (storage_page, "Compare disk use and number of files."),
+    (doctor_page, "Check the health of Iceberg tables, and fix them."),
+    (query_page, "Run the same SQL on the database and on every copy."),
+    (benchmark_page, "Time a set of queries on every engine and format."),
+]
+
+nav = st.navigation({
+    "": [make_page(app_home.close, "All connections", "arrow_back", "connections")],
+    app_home.name_of(settings): [overview_page, tables_page],
+    "Data changes": [replication_page, snapshots_page, changes_page],
+    "Copies": [convert_page, storage_page, doctor_page],
+    "Compare": [query_page, benchmark_page],
+})
+if st.session_state.pop("just_opened", False):
+    st.switch_page(overview_page)
 with st.sidebar:
-    st.divider()
     if source_error:
-        st.error(f"{sources.LABELS[settings.kind]} not reachable — see Connectors")
-    elif targets:
-        st.success(f"{len(source_tables)} tables · {len(targets)} targets ready")
-    else:
-        st.warning(f"{len(source_tables)} tables · nothing converted yet")
-    st.caption(f"`{describe(settings)}` · {SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
-
-    st.divider()
-    runs = st.slider("Timed runs per target", 1, 20, 3, help="Median, min and p95 come from these runs.")
-    warmup = st.checkbox("Separate first run", value=True,
-                         help="Run once before the timed runs and show it as 'first run' (cold caches).")
-
+        st.error(f"{sources.LABELS[settings.kind]} can't be reached")
 nav.run()

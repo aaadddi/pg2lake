@@ -1,0 +1,404 @@
+"""The CDC pipeline: check -> init (slot, then first snapshot) -> run, again and again -> drop.
+
+    cdc = CDC(settings)
+    cdc.check(["orders"])          # what is missing, if anything; reads only
+    cdc.init(["orders"])           # creates the publication and slot, takes the first snapshot
+    cdc.run_once()                 # apply everything committed so far
+    cdc.snapshot("before import")  # the same, recorded and kept as a manual snapshot
+    cdc.start()                    # run_once() every `every_s` seconds, until stop()
+    cdc.configure(every_s=300)     # change the schedule or how long history is kept
+    cdc.drop()                     # remove the publication and slot; the copies stay
+
+One round: fetch changes, commit them to each Iceberg table together with their log position, then
+confirm the position to Postgres. A crash anywhere repeats changes at worst, and those are skipped by
+the position each table holds. recorder.py records what each round captured. See docs/cdc.md.
+"""
+
+import hashlib
+import logging
+import re
+import threading
+import time
+from pathlib import Path
+
+import psycopg
+
+from ..config import Settings, redact, source_id
+from ..doctor import parse_size
+from . import change_log, history, iceberg, postgres, state, versions
+from .batch import Batch, LoggedChange, SchemaChanged, describe_change
+from .destination import check_unused, create_folder, resolve_folder
+from .pgoutput import decode, lsn_to_str
+from .recorder import Recorder, record_first_snapshot, recover
+
+FORMATS = ("iceberg",)
+DESTINATIONS = ("local",)
+HELD_WARNING = 1 << 30       # WAL held on the server that is worth a warning
+BUSY_RETRY_S = 2             # when another process is working on the same tables
+POLL_S = 1                   # how often a waiting start() looks for a new schedule or a stop request
+RESULT_COUNTS = ("changes", "rows_written", "keys", "files_rewritten", "files_added", "bytes_written")
+
+
+class CDCError(ValueError):
+    """Replication can't start or continue; the message says why and what to do."""
+
+
+class CDC:
+    """Keeps Iceberg copies of Postgres tables up to date. One pipeline per project folder."""
+
+    def __init__(self, settings: Settings):
+        """Works on the pipeline saved in this project folder, if there is one."""
+        if settings.kind != "postgres":
+            raise CDCError(f"CDC supports Postgres only for now, not {settings.kind}")
+        self.settings = settings
+        self.logger = logging.getLogger(__name__)
+        self._stop = threading.Event()
+
+    # ---- plan and first snapshot
+
+    def check(self, tables: list[str]) -> list[postgres.Check]:
+        """What CDC needs from this database, and whether it's there. Changes nothing."""
+        with postgres.connect(self.settings) as conn:
+            return postgres.check(conn, self.settings.schema, tables)
+
+    def init(self, tables: list[str], format: str = "iceberg", destination: str = "local", folder: str = "",
+             every_s: float = 60,
+             retention_s: float = 3600, history_s: float = 30 * 86400, target_file_size: str = "64MB",
+             replace: bool = False) -> dict[str, int]:
+        """Create the publication and slot in Postgres, then take the first snapshot at exactly the
+        slot's position. Returns rows per table. Undone completely if it fails.
+
+        `folder` is where the tables are written, by default the project's warehouse folder."""
+        from .. import catalog
+        from ..lakehouse import list_tables
+
+        s, tables = self.settings, list(dict.fromkeys(tables))
+        if format not in FORMATS:
+            raise CDCError(f"CDC can keep {', '.join(FORMATS)} up to date, not {format}. "
+                           f"Use `pg2lake convert --formats {format}` for a full copy.")
+        if destination not in DESTINATIONS:
+            raise CDCError(f"Destination {destination!r} is not supported yet, only {', '.join(DESTINATIONS)}")
+        if not tables:
+            raise CDCError("Name at least one table")
+        _check_schedule(every_s, retention_s, history_s)
+        if bad := [t for t in tables if "/" in t or "\\" in t or '"' in t or t.startswith(".")]:
+            raise CDCError(f"Can't replicate {bad[0]!r}: the table name becomes a folder name")
+        target_bytes = parse_size(target_file_size)
+        root = resolve_folder(s, folder)
+
+        with state.lock(s.warehouse), postgres.connect(s) as conn:
+            old = state.load(s.warehouse)
+            if old and old.state == "replicating":
+                raise CDCError(f"CDC is already set up for {', '.join(old.tables)}. "
+                               "Run `pg2lake cdc drop` first to change the tables.")
+            if old:                                   # a first snapshot that was killed
+                self._undo(conn, old)
+            if failed := [c for c in postgres.check(conn, s.schema, tables) if not c.ok]:
+                raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed))
+            exist = sorted(set(tables) & set(list_tables(s)))
+            if exist and not replace:
+                raise CDCError(f"Iceberg table already exists: {', '.join(exist)}. "
+                               "Pass --replace to replace it (copies in out/ are not touched).")
+            check_unused(s, root, tables)
+            create_folder(root)
+            catalog.claim(s.warehouse, source_id(s))
+
+            found = [postgres.describe_table(conn, s.schema, t) for t in tables]
+            name = self._name()
+            p = state.Pipeline(slot=name, publication=name, columns={t.name: t.columns for t in found},
+                               types={t.name: t.types for t in found}, keys={t.name: t.keys for t in found},
+                               identities={t.name: t.identity for t in found if t.needs_full},
+                               format=format, destination=destination, folder=str(root), every_s=every_s, retention_s=retention_s,
+                               history_s=history_s)
+            state.save(s.warehouse, p)                # first, so a killed init can be cleaned up
+            try:
+                began = time.perf_counter()
+                # Before publishing: Postgres refuses updates to a published table it can't identify rows in,
+                # which would break the application.
+                for table in p.identities:
+                    postgres.set_replica_identity(conn, s.schema, table, "FULL")
+                postgres.create_publication(conn, name, s.schema, tables)
+                with postgres.create_slot(s, name) as (position, snapshot):
+                    _, captured_at = postgres.current_position(conn)
+                    self.logger.info("slot %s created at %s; taking the first snapshot", name, lsn_to_str(position))
+                    rows = iceberg.write_snapshots(s, tables, root, snapshot, target_bytes)
+                for t in found:                       # an ALTER TABLE during the snapshot
+                    self._same_columns(conn, t.name, t.columns)
+                for t in tables:
+                    iceberg.create_table(s, t, root, position, target_bytes, keep_versions=_metadata_to_keep(p))
+                p.state, p.position = "replicating", position
+                state.save(s.warehouse, p)
+                record_first_snapshot(s, rows, captured_at, position, time.perf_counter() - began)
+            except BaseException:
+                self._undo(conn, p)
+                raise
+        return rows
+
+    def _name(self) -> str:
+        """Publication and slot name: readable, and different for every project folder."""
+        slug = re.sub(r"[^a-z0-9_]+", "_", self.settings.schema.lower())[:40]
+        return f"pg2lake_{slug}_{hashlib.sha256(str(self.settings.warehouse).encode()).hexdigest()[:8]}"
+
+    def _undo(self, conn, p: state.Pipeline) -> None:
+        """Remove the slot and publication, put table settings back and forget the pipeline. The Iceberg tables
+        stay, as ordinary ones."""
+        postgres.drop(conn, p.slot, p.publication)
+        for table, identity in p.identities.items():       # after the publication, for the same reason as in init
+            postgres.restore_replica_identity(conn, self.settings.schema, table, identity)
+        iceberg.clear_staging(self.settings, p.tables, Path(p.folder or self.settings.warehouse))
+        for t in p.tables:
+            iceberg.release(self.settings, t)
+        state.delete(self.settings.warehouse)
+
+    def _same_columns(self, conn, table: str, columns: list) -> None:
+        """Stop if the source table no longer has these columns."""
+        now = postgres.describe_table(conn, self.settings.schema, table).columns
+        if [tuple(c) for c in now] != [tuple(c) for c in columns]:
+            raise CDCError((f"Table {table} no longer exists. " if not now else
+                            f"The columns of {table} changed: {describe_change(columns, now)}. ") + _START_OVER)
+
+    # ---- replication
+
+    def run_once(self) -> dict:
+        """Apply every change committed before now. Returns what was done, per table."""
+        return self._capture(history.SCHEDULED, "")
+
+    def snapshot(self, name: str = "") -> history.Snapshot:
+        """Take a manual snapshot: apply every change committed before now, and keep this version of
+        every table until delete_snapshot(). Recorded even if nothing changed."""
+        run = self._capture(history.MANUAL, name.strip(), wait_s=10)
+        return history.snapshot(self.settings.warehouse, run["snapshot_id"])
+
+    def delete_snapshot(self, snapshot_id: int) -> None:
+        """Delete a snapshot's record and stop keeping its data. The change log is not affected."""
+        warehouse = self.settings.warehouse
+        with state.lock(warehouse, wait_s=10):
+            found = history.snapshot(warehouse, snapshot_id)
+            if found is None:
+                raise CDCError(f"There is no snapshot {snapshot_id}")
+            for table in found.tables:
+                versions.release(self.settings, table, snapshot_id)
+            history.delete_snapshot(warehouse, snapshot_id)
+
+    def _capture(self, kind: str, name: str, wait_s: float = 0) -> dict:
+        """One capture, under the lock. A failure is saved too, so status() can show it."""
+        s = self.settings
+        with state.lock(s.warehouse, wait_s):
+            p = self._pipeline()
+            try:
+                return self._run(p, kind, name)
+            except Exception as e:
+                p.last_error = {"at": time.time(), "message": redact(str(e) or type(e).__name__, s.dsn, s.kind)}
+                state.save(s.warehouse, p)
+                raise
+
+    def _run(self, p: state.Pipeline, kind: str, name: str) -> dict:
+        """Read the log in rounds until the position it had at the start, applying each round."""
+        s, start = self.settings, time.perf_counter()
+        with postgres.connect(s) as conn:
+            self._check_source(conn, p)
+            applied = {t: iceberg.position(s, t) for t in p.tables}
+            recover(s, p.tables, applied)
+            until, captured_at = postgres.current_position(conn)
+            recorder = Recorder(s, kind, name, captured_at, until)
+            transactions, done = 0, {}
+            while (batch := self._read_batch(conn, p, applied, until)).end_lsn is not None:
+                self._apply_batch(p, batch, applied, recorder, done)
+                # Only now may Postgres delete this WAL.
+                postgres.confirm(conn, p.slot, batch.end_lsn)
+                transactions += batch.transactions
+                p.position = batch.end_lsn
+                state.save(s.warehouse, p)
+            # Everything up to `until` is applied, or belongs to other tables: let that WAL go too.
+            postgres.confirm(conn, p.slot, until)
+            p.position = max(p.position, until)
+            seconds = round(time.perf_counter() - start, 3)
+            snapshot = recorder.finish(p.tables, seconds, transactions)
+            self._clean_up(p, list(done))
+            held = postgres.slot_status(conn, p.slot)["held_bytes"]
+        p.last_run = {"at": time.time(), "seconds": seconds, "transactions": transactions, "tables": done,
+                      "held_bytes": held, "snapshot_id": snapshot.id if snapshot else None}
+        p.last_error = None
+        state.save(s.warehouse, p)
+        if held > HELD_WARNING:
+            self.logger.warning("Postgres is holding %.1f GB of WAL for this slot", held / (1 << 30))
+        return p.last_run
+
+    def _check_source(self, conn, p: state.Pipeline) -> None:
+        """Stop with the reason if changes were lost or the tables are no longer the ones copied."""
+        slot = postgres.slot_status(conn, p.slot)
+        if slot is None:
+            raise CDCError(f"The replication slot {p.slot} is gone, so changes were lost. " + _START_OVER)
+        if slot["wal_status"] == "lost":
+            raise CDCError("Postgres removed WAL that was not read yet (max_slot_wal_keep_size). " + _START_OVER)
+        if gone := set(p.tables) - postgres.published(conn, p.publication, self.settings.schema):
+            raise CDCError(f"No longer published: {', '.join(sorted(gone))} (dropped, renamed, or removed "
+                           "from the publication). " + _START_OVER)
+        for t in p.tables:
+            self._same_columns(conn, t, p.columns[t])
+            if not p.keys[t] and postgres.describe_table(conn, self.settings.schema, t).identity != "FULL":
+                raise CDCError(f"The REPLICA IDENTITY of {t} is no longer FULL, so Postgres doesn't log complete old rows "
+                               "and changes can't be matched. " + _START_OVER)
+
+    def _read_batch(self, conn, p: state.Pipeline, applied: dict[str, int], until: int) -> Batch:
+        """The next round of whole transactions. Its end_lsn is None when there are no more."""
+        batch = Batch(self.settings.schema, p.columns, p.keys, applied)
+        try:
+            for lsn, data in postgres.read_round(conn, p.slot, p.publication, until):
+                if (message := decode(data)) is not None:
+                    batch.add(message, lsn, data)
+        except SchemaChanged as e:
+            raise CDCError(f"{e}. " + _START_OVER) from None
+        return batch
+
+    def _apply_batch(self, p: state.Pipeline, batch: Batch, applied: dict[str, int], recorder: Recorder,
+                     done: dict[str, dict]) -> None:
+        """Commit one round to each table and record it. Updates `applied`, and the totals in `done`."""
+        for table, changes in batch.tables.items():
+            path = recorder.change_file(table, batch.end_lsn)
+            result = iceberg.apply(self.settings, table, changes, p.columns[table], p.types[table], p.keys[table],
+                                   batch.end_lsn, recorder.snapshot.id, path)
+            recorder.applied(table, path, batch.end_lsn)
+            applied[table] = batch.end_lsn
+            totals = done.setdefault(table, dict.fromkeys(RESULT_COUNTS, 0))
+            for name in RESULT_COUNTS:
+                totals[name] += result[name]
+            self.logger.info("%s: %s", table, result)
+
+    def _clean_up(self, p: state.Pipeline, changed: list[str]) -> None:
+        """Remove past versions, snapshot records and change-log files older than the settings allow."""
+        for table in p.tables:
+            iceberg.tidy(self.settings, table, p.retention_s)
+        for table in changed:
+            change_log.merge_small_files(self.settings, table)
+        oldest = time.time() - p.history_s
+        change_log.delete_before(self.settings, oldest)
+        history.delete_snapshots_before(self.settings.warehouse, oldest)
+
+    def pending(self, limit: int = 200) -> list[tuple[str, LoggedChange]]:
+        """(table, change) for changes waiting in Postgres's log, oldest first, without applying them."""
+        with state.lock(self.settings.warehouse, wait_s=10), postgres.connect(self.settings) as conn:
+            p = self._pipeline()
+            until, _ = postgres.current_position(conn)
+            applied = {t: iceberg.position(self.settings, t) for t in p.tables}
+            batch = Batch(self.settings.schema, p.columns, p.keys, applied)
+            try:
+                for lsn, data in postgres.read_round(conn, p.slot, p.publication, until, limit):
+                    if (message := decode(data)) is not None:
+                        batch.add(message, lsn, data)
+                    if sum(t.changes for t in batch.tables.values()) >= limit:
+                        break
+            except SchemaChanged as e:
+                raise CDCError(f"{e}. " + _START_OVER) from None
+        found = [(table, change) for table, b in batch.tables.items() for change in b.log]
+        return sorted(found, key=lambda item: (item[1].entry.commit_lsn, item[1].entry.number))
+
+    # ---- schedule
+
+    def configure(self, every_s: float | None = None, retention_s: float | None = None,
+                  history_s: float | None = None) -> state.Pipeline:
+        """Change the schedule or how long history is kept; None leaves a setting as it is. A running
+        start(), in any process, picks the new schedule up within a second or two."""
+        with state.lock(self.settings.warehouse, wait_s=10):
+            p = self._pipeline()
+            p.every_s = p.every_s if every_s is None else every_s
+            p.retention_s = p.retention_s if retention_s is None else retention_s
+            p.history_s = p.history_s if history_s is None else history_s
+            _check_schedule(p.every_s, p.retention_s, p.history_s)
+            for table in p.tables:
+                iceberg.set_kept_metadata(self.settings, table, _metadata_to_keep(p))
+            state.save(self.settings.warehouse, p)
+        return p
+
+    def start(self, on_run=None) -> None:
+        """Run every `every_s` seconds until stop() is called (from another thread or a signal handler) or
+        another process calls background.stop(). A lost connection is retried at the next interval; any
+        other error ends it. `on_run` is called with each result, or with the connection error."""
+        warehouse = self.settings.warehouse
+        self._pipeline()                                  # not set up: say so before taking the lock
+        self._stop.clear()
+        with state.runner(warehouse):
+            state.clear_stop_request(warehouse)
+            self.logger.info("CDC started")
+            while not self._stopping():
+                began, wait_s = time.monotonic(), None
+                try:
+                    result = self.run_once()
+                except (psycopg.OperationalError, ConnectionError) as e:
+                    self.logger.warning("can't reach Postgres, will retry: %s", type(e).__name__)
+                    result = e
+                except state.Busy as e:                   # a manual snapshot, or doctor --apply
+                    self.logger.warning("%s", e)
+                    result, wait_s = e, BUSY_RETRY_S
+                if on_run:
+                    on_run(result)
+                self._wait_for_next(began, wait_s)
+        self.logger.info("CDC stopped")
+
+    def _stopping(self) -> bool:
+        """Has this process or another one asked start() to end?"""
+        return self._stop.is_set() or state.stop_requested(self.settings.warehouse)
+
+    def _wait_for_next(self, began: float, wait_s: float | None) -> None:
+        """Wait until the next capture is due, counted from `began`. Follows changes to the schedule."""
+        while not self._stopping():
+            p = state.load(self.settings.warehouse)
+            every_s = wait_s if wait_s is not None or p is None else p.every_s
+            remaining = began + (every_s or 0) - time.monotonic()
+            if remaining <= 0:
+                return
+            self._stop.wait(min(remaining, POLL_S))
+
+    def stop(self) -> None:
+        """End start() after the current run."""
+        self._stop.set()
+
+    # ---- status and removal
+
+    def _pipeline(self) -> state.Pipeline:
+        """The saved pipeline, or an error if there is none that finished its first snapshot."""
+        p = state.load(self.settings.warehouse)
+        if p is None or p.state != "replicating":
+            raise CDCError("CDC is not set up here. Run `pg2lake cdc init TABLE ...` first.")
+        return p
+
+    def status(self) -> dict:
+        """Tables, positions, the last run, and how much WAL Postgres is holding for this pipeline."""
+        p = self._pipeline()
+        with postgres.connect(self.settings) as conn:
+            slot = postgres.slot_status(conn, p.slot)
+            now, _ = postgres.current_position(conn)
+        return {"slot": p.slot, "publication": p.publication, "format": p.format, "destination": p.destination,
+                "folder": p.folder or str(self.settings.warehouse),
+                "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s,
+                "server_position": lsn_to_str(now), "position": lsn_to_str(p.position), "behind_bytes": max(0, now - p.position),
+                "slot_state": slot["wal_status"] if slot else "missing",
+                "held_bytes": slot["held_bytes"] if slot else 0, "last_run": p.last_run,
+                "last_error": p.last_error, "running": state.runner_active(self.settings.warehouse),
+                "tables": {t: lsn_to_str(iceberg.position(self.settings, t)) for t in p.tables}}
+
+    def drop(self) -> list[str]:
+        """Remove the publication and slot from Postgres and forget the pipeline. The Iceberg tables
+        stay as they are, no longer updated. Returns their names."""
+        with state.lock(self.settings.warehouse):
+            p = state.load(self.settings.warehouse)
+            if p is None:
+                raise CDCError("CDC is not set up here, so there is nothing to drop.")
+            with postgres.connect(self.settings) as conn:
+                self._undo(conn, p)
+        return p.tables
+
+
+def _check_schedule(every_s: float, retention_s: float, history_s: float) -> None:
+    """Refuse a schedule that can't work."""
+    if every_s <= 0 or retention_s < 0 or history_s < 0:
+        raise CDCError("The interval must be above 0, and the times to keep history can't be negative")
+
+
+def _metadata_to_keep(p: state.Pipeline) -> int:
+    """How many metadata files a table needs, so queries that opened an older one keep working."""
+    return int(p.retention_s / p.every_s) + 20
+
+
+_START_OVER = ("The copy stays at its last position. To start over, run `pg2lake cdc drop`, "
+               "then `pg2lake cdc init ... --replace`.")

@@ -80,6 +80,9 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
 9. **CDC:** inserts, updates and deletes in Postgres become queryable in the copies. Design below, not started.
 
 ## CDC design (phase 9, draft)
+> Superseded for version 1 by [docs/cdc.md](docs/cdc.md): Iceberg only, changes committed as real snapshots. The shared
+> change log below is still the idea for the other formats.
+
 **Source:** Postgres logical replication with the built-in `pgoutput` plugin: one publication, one replication slot.
 An `updated_at` watermark would be simpler, but it misses deletes and any update that forgets the column.
 

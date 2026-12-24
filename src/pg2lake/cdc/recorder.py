@@ -1,0 +1,108 @@
+"""Records what a capture did: its snapshot record and its change-log files.
+
+Order of events for each table, so that a crash at any point can be repaired:
+  1. the change-log file is written          (not listed: readers ignore it)
+  2. the table is committed with its position
+  3. the file is listed and the record is updated
+recover() repairs a capture that stopped in between, by comparing files with the tables' positions.
+"""
+
+import re
+from pathlib import Path
+
+from ..config import Settings
+from . import change_log, history, versions
+from .history import DONE, INTERRUPTED, MANUAL, RUNNING, Snapshot, TableState
+
+
+class Recorder:
+    """Builds one snapshot record while the capture runs.
+
+    A scheduled capture that finds no changes leaves no record; a manual one always does.
+    """
+
+    def __init__(self, settings: Settings, kind: str, name: str, captured_at: float, position: int):
+        """Begin a capture. A manual one is recorded straight away, a scheduled one with its first change."""
+        self.settings = settings
+        self.snapshot = Snapshot(kind, captured_at, position, name, keep=kind == MANUAL)
+        if kind == MANUAL:
+            self._save()
+
+    def _save(self) -> None:
+        """Write the record as it is now."""
+        history.save(self.settings.warehouse, self.snapshot)
+
+    def change_file(self, table: str, end_position: int) -> Path:
+        """Where to write a table's next changes. The first call creates the record."""
+        if self.snapshot.id is None:
+            self._save()
+        return change_log.file_path(self.settings, table, self.snapshot.id, end_position)
+
+    def applied(self, table: str, path: Path, end_position: int) -> None:
+        """The table is committed: list its change file and count its changes."""
+        _adopt(self.settings, self.snapshot, table, path, end_position)
+        self._save()
+
+    def finish(self, tables: list[str], seconds: float, transactions: int) -> Snapshot | None:
+        """Complete the record with every table's version. Returns None if there was nothing to record."""
+        if self.snapshot.id is None:
+            return None
+        self.snapshot.seconds, self.snapshot.transactions = seconds, transactions
+        _complete(self.settings, self.snapshot, tables, DONE)
+        return self.snapshot
+
+
+def record_first_snapshot(settings: Settings, rows: dict[str, int], captured_at: float, position: int,
+                          seconds: float) -> Snapshot:
+    """The record of the full copy that replication starts from."""
+    first = Snapshot(history.FIRST, captured_at, position, seconds=seconds)
+    history.save(settings.warehouse, first)
+    _complete(settings, first, list(rows), DONE)
+    return first
+
+
+def recover(settings: Settings, tables: list[str], positions: dict[str, int]) -> None:
+    """Repair captures that were cut short. Call it with the CDC lock held and no capture running.
+
+    A change file whose table reached the file's position belongs to a committed change and is listed.
+    Any other unlisted file was never applied: its changes will be read from Postgres again.
+    """
+    unfinished = {s.id: s for s in history.snapshots(settings.warehouse, status=RUNNING)}
+    listed = {f.path for f in history.change_files(settings.warehouse)}
+    for table in tables:
+        for path in sorted(change_log.folder(settings, table).glob("*.parquet")):
+            if str(path) in listed:
+                continue
+            name = re.fullmatch(r"(\d+)-(\d+)", path.stem)
+            snapshot = unfinished.get(int(name[1])) if name else None
+            if snapshot and int(name[2]) <= positions[table]:
+                _adopt(settings, snapshot, table, path, int(name[2]))
+            else:
+                path.unlink()
+    for snapshot in unfinished.values():
+        if snapshot.changes:
+            _complete(settings, snapshot, tables, INTERRUPTED)
+        else:
+            history.delete_snapshot(settings.warehouse, snapshot.id)
+
+
+def _adopt(settings: Settings, snapshot: Snapshot, table: str, path: Path, end_position: int) -> None:
+    """List a change file and add its counts to the snapshot."""
+    file, counts = change_log.describe_file(table, path, end_position)
+    history.add_change_file(settings.warehouse, file)
+    state = snapshot.tables.setdefault(table, TableState())
+    state.inserts += counts.get("insert", 0)
+    state.updates += counts.get("update", 0)
+    state.deletes += counts.get("delete", 0)
+    state.truncates += counts.get("truncate", 0)
+
+
+def _complete(settings: Settings, snapshot: Snapshot, tables: list[str], status: str) -> None:
+    """Note which version of each table the snapshot is, protect those of a kept one, and save it."""
+    for table in tables:
+        state = snapshot.tables.setdefault(table, TableState())
+        state.version, state.rows = versions.current(settings, table)
+        if snapshot.keep and state.version is not None:
+            versions.keep(settings, table, state.version, snapshot.id)
+    snapshot.status = status
+    history.save(settings.warehouse, snapshot)

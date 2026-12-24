@@ -32,7 +32,7 @@ out of your shell history):
 pg2lake tables  --url "postgresql://me@db.example.com:5432/shop?sslmode=require" -W
 pg2lake convert orders --formats all --url "postgresql://me@db.example.com:5432/shop" -W
 pg2lake storage orders --url "postgresql://me@db.example.com:5432/shop"
-pg2lake ui      # connect from the sidebar's Connectors page
+pg2lake ui      # click New connection to start
 
 # MySQL (or MariaDB): --kind picks the source, --schema is the database name
 pg2lake tables --kind mysql --url "mysql://me@db.example.com:3306" --schema shop -W
@@ -127,6 +127,7 @@ Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see a
 | `pg2lake storage [TABLE] [--format table\|markdown\|json\|csv]` | Disk use and number of files per format, next to Postgres, per table and in total. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
 | `pg2lake doctor [TABLE...] [--sort-key COL] [--json] [--dry-run \| --apply] [--retention 5d]` | Health score 0–100 for each lakehouse table, from Iceberg metadata only, with recommended fixes. `--dry-run` shows the fix plan; `--apply` runs it (rewrite, expire snapshots, remove orphans) and proves the data is unchanged (see below). |
+| `pg2lake cdc check\|init\|run\|status\|snapshot\|history\|changes\|set\|drop [TABLE...]` | Keeps Iceberg copies up to date from Postgres's log: one snapshot, then every insert, update, delete and truncate. `init` creates a publication and a replication slot in Postgres; `drop` removes them. `snapshot` takes one now, `history` lists them, `changes` shows each change with old and new values, `set` changes the schedule. See [docs/cdc.md](docs/cdc.md). |
 | `pg2lake ui` | The comparison interface (Streamlit). |
 
 ## Table formats
@@ -304,10 +305,19 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
 
 ## The comparison interface
 
-- **Connectors:** connect to Postgres or MySQL by URL, password and schema (or database).
+- **Connections** (the home page): your connections, whether each can be reached, and **New connection**, which asks for the
+  type (Postgres or MySQL) and then the URL, password and schema (or database). The list is saved in
+  `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page.
+- **Open** a connection to get the pages below, starting with an **Overview** of its tables and copies. For MySQL,
+  the pages that need Postgres say "Coming soon".
+- **Tables** (or click a table on the Overview): each copy's first rows, folder and files on disk, and a download in that
+  format. A copy that is out of date is explained there, with a button to update it.
+- **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([docs/cdc.md](docs/cdc.md)).
+- **Snapshots:** every capture with its time; open the data as it was, or take one now.
+- **Changes:** every change with its time, old and new values, and Postgres's own log entry.
 - **Query:** run the same SQL on Postgres and on every engine (DuckDB, ClickHouse via chDB, Spark in Docker) × converted copy
   (Iceberg, Delta, Parquet, ORC, Avro, Vortex, Lance, Arrow IPC). Pick engines and formats; pairs an engine can't
-  read are listed as not supported. Each target runs once as a separate first run, then N timed runs (sidebar) give median, min and p95.
+  read are listed as not supported. Each target runs once as a separate first run, then N timed runs give median, min and p95.
   Every result is compared with Postgres. A table and a chart (median bar, one dot per run, log scale) show the
   timings, and you can view any target's result rows.
 - **Storage:** disk use and number of files (data and metadata) per format next to Postgres, for one table or all
@@ -347,6 +357,7 @@ Environment variables (defaults in brackets):
 - [docs/architecture.md](docs/architecture.md): modules, data flow, files on disk, the pg2lake catalog, engine × target keys
 - [docs/formats.md](docs/formats.md): how each file format is written, type changes, Iceberg/Delta registration and the ok / stale / broken states
 - [docs/engines.md](docs/engines.md): DuckDB, ClickHouse (chDB) and Spark: what each reads, how, the quirks handled, adding an engine
+- [docs/cdc.md](docs/cdc.md): change data capture: the flow, what Postgres needs, crash safety, costs and limits
 - [docs/verification.md](docs/verification.md): how copies and results are proven identical, the timing method, the tests
 
 ## First results (TPC-H scale factor 0.1)
@@ -382,6 +393,11 @@ src/pg2lake/
   tableformats.py register the Parquet copy as Iceberg / Delta, and check registered tables are intact
   doctor.py     table health checks and score (Iceberg metadata only)
   maintenance.py doctor --apply: plan, rewrite / expire / remove orphans, fingerprint proof, rollback
+  app_home.py   the interface's home page: connections, and making a new one
+  connections.py  the saved list of connections (no passwords)
+  copies.py     one table's copies: preview, files, download
+  app_*.py      the interface's other pages and helpers
+  cdc/          change data capture: Postgres WAL → Iceberg
   sources/      one module per database: postgres.py (psycopg), mysql.py (through DuckDB)
   presets.py    example queries
   app.py        Streamlit interface
@@ -406,6 +422,7 @@ sql/            setup scripts (sample data, Postgres indexes)
 - [x] Any Postgres by URL and password, a Python API, a pip-installable package with extras
 - [x] Storage and file-count comparison per format (`pg2lake storage`, Storage tab)
 - [ ] Publish to PyPI
-- [ ] CDC: follow inserts, updates and deletes from Postgres (design in SCOPE.md, phase 9)
+- [x] CDC from Postgres to Iceberg: interface, command line and Python ([docs/cdc.md](docs/cdc.md))
+- [ ] CDC to S3, and from MySQL
 - [ ] Type-mapping report (`numeric`, `jsonb`, arrays, `timestamptz`)
 - [ ] MinIO / S3 storage, scale factor 10 benchmarks

@@ -192,12 +192,14 @@ def _status(settings: Settings, table: str, table_format: str) -> Status:
     if table_format == "iceberg":
         from pyiceberg.exceptions import NoSuchTableError
 
-        from .lakehouse import get_catalog
+        from .lakehouse import CDC_SOURCE, get_catalog
 
         try:
             tbl = get_catalog(settings).load_table((settings.namespace, table))
         except NoSuchTableError:
             return s
+        if CDC_SOURCE in tbl.properties:
+            reg = None       # CDC wrote its files; they don't come from the Parquet copy
         files = (tbl.inspect.files().select(["file_path", "file_size_in_bytes"]).to_pylist()
                  if tbl.current_snapshot() else [])
         files = [(f["file_path"], f["file_size_in_bytes"]) for f in files]

@@ -23,7 +23,7 @@ from .sources import postgres as pg
 # Running arbitrary user SQL against the source needs that source's own SQL dialect, so today
 # this only works for Postgres. A MySQL source still converts and verifies (through DuckDB, see
 # rowcheck.py); it just can't be the live reference for Query and Benchmark yet.
-_LIVE_QUERY_KINDS = ("postgres",)
+LIVE_QUERY_KINDS = ("postgres",)
 
 # Results are fetched up to this many rows (+1 to detect more). Bigger results are timed but
 # not compared: keeping millions of rows from every engine in memory is not the point.
@@ -94,7 +94,7 @@ class RunResult:
 def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120, warmup: bool = False) -> RunResult:
     """Run `sql` on Postgres `runs` times. With `warmup`, one extra first run is timed as `cold`."""
     res = RunResult(engine="Postgres")
-    if settings.kind not in _LIVE_QUERY_KINDS:
+    if settings.kind not in LIVE_QUERY_KINDS:
         res.error = (f"Live queries against {sources.LABELS[settings.kind]} aren't supported yet (only "
                      "Postgres); Convert, Storage and Verify work for any source.")
         return res

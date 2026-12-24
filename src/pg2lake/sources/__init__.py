@@ -10,6 +10,7 @@ Each `<kind>.py` module provides:
     build_dsn(url, password=None) -> str              normalise a URL / key=value string
     identity(dsn, schema) -> (host, port, db)          db falls back to `schema` if the DSN has none
     describe(dsn, schema) -> str                       "user@host:port/db", for display
+    without_password(dsn) -> str                       the same DSN, safe to write to disk
     redact(text, dsn) -> str                           remove the password from an error message
     list_schemas(settings) -> list[str]
     list_tables(settings) -> list[str]

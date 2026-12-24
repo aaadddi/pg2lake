@@ -57,6 +57,11 @@ def describe(dsn: str, schema: str) -> str:
     return f"{f'{user}@' if user else ''}{host}:{port}/{db}"
 
 
+def without_password(dsn: str) -> str:
+    """The DSN with every secret left out, so it can be saved."""
+    return make_conninfo("", **{k: v for k, v in conninfo_to_dict(dsn).items() if k not in ("password", "sslpassword")})
+
+
 def redact(text: str, dsn: str) -> str:
     """Remove the DSN's password from a message (DuckDB's connection errors quote the whole DSN)."""
     text = re.sub(r"password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)", "password=•••", text)

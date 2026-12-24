@@ -27,6 +27,7 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `api.py` | The Python API: `pg2lake.connect()` returns a `Lake`. |
 | `config.py` | `Settings` from a URL and password (API, `--url`, UI form) or `PG2LAKE_*` variables; one folder per database; password redaction. |
 | `storage.py` | Disk use and number of files per format, next to Postgres. |
+| `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
 | `sources/` | One module per database kind, dispatched by `Settings.kind`. `postgres.py`: psycopg connections, read-only, with a statement timeout. `mysql.py`: introspection through DuckDB's `mysql` extension. |
 | `duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
 | `export.py` | Source table → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
@@ -43,6 +44,16 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
 | `app.py` | The Streamlit interface. |
+| `app_home.py` | Its home page: the connections, and making, opening and removing one. |
+| `connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
+| `copies.py` | One table's copies for the Tables page: where they are, first rows, download. |
+| `app_cdc.py`, `app_cdc_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
+| `app_snapshots.py`, `app_changes.py` | Its Snapshots and Changes pages. |
+| `app_folder_picker.py` | A folder field with a "Browse" button. |
+| `app_missing_tables.py` | What pages show when a table's files can't be found. |
+| `app_roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |
+| `app_utils.py`, `formatting.py` | Helpers shared by the pages; times, durations and counts as text, also for the command line. |
+| `cli_cdc.py` | The `pg2lake cdc` commands, one function each. |
 
 ## On disk
 

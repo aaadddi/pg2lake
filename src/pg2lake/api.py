@@ -11,7 +11,8 @@
     lake.query("SELECT count(*) FROM orders")       # same SQL everywhere, timed and checked
 
 Methods return plain lists of dicts, so `pandas.DataFrame(lake.storage())` just works.
-The source database is only ever read: every connection is read-only.
+The source database is only ever read, with one exception: lake.cdc().init() creates a publication and
+a replication slot in Postgres, and drop() removes them.
 """
 
 from pathlib import Path
@@ -115,6 +116,12 @@ class Lake:
         out = [asdict(register(self.settings, t, tf)) for t in self._targets(tables) for tf in tfs]
         self.close()
         return out
+
+    def cdc(self):
+        """Keep Iceberg copies up to date from Postgres's log: check, init, run_once, start, drop (see cdc.CDC)."""
+        from .cdc import CDC
+
+        return CDC(self.settings)
 
     def storage(self, table: str | None = None) -> list[dict]:
         """Bytes and number of files per format next to Postgres, per table (see storage.report)."""

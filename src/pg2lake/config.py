@@ -116,6 +116,13 @@ def make_settings(url: str | None = None, password: str | None = None, schema: s
     )
 
 
+def to_environment(settings: Settings) -> dict[str, str]:
+    """The variables that make get_settings() return these settings in another pg2lake process."""
+    return {"PG2LAKE_KIND": settings.kind, "PG2LAKE_PG_DSN": settings.dsn, "PG2LAKE_PG_SCHEMA": settings.schema,
+            "PG2LAKE_HOME": str(settings.home), "PG2LAKE_OUT": str(settings.out_dir),
+            "PG2LAKE_WAREHOUSE": str(settings.warehouse), "PG2LAKE_NAMESPACE": settings.namespace}
+
+
 def get_settings() -> Settings:
     """Settings from the environment only (see make_settings)."""
     return make_settings()
