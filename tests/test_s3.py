@@ -1,7 +1,7 @@
 """Copies in S3, against a real S3-compatible server.
 
 Set PG2LAKE_TEST_S3 to a disposable one, as http://ACCESS_KEY:SECRET_KEY@host:port (keys percent-encoded). For example,
-SeaweedFS in Docker: see docs/PROJECT.md, "Tests". The tests make a bucket of their own. Or set it to s3://bucket/folder in a real AWS bucket, with the login in AWS_ACCESS_KEY_ID and so on.
+SeaweedFS in Docker: see docs/PROJECT.md, "Tests". The tests make a bucket there. Or set it to s3://bucket/folder in a real AWS bucket, with the login in AWS_ACCESS_KEY_ID and so on.
 """
 
 import io
@@ -9,11 +9,11 @@ import os
 import uuid
 import zipfile
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 import duckdb
 import pytest
 from lake_fixture import ODD_NAMES, write_odd_names
+from s3_server import s3_folder
 
 from pg2lake import catalog, config, copies, copy_destination, formats, runner, s3, s3_copies, storage, tableformats
 from pg2lake.config import Settings
@@ -46,7 +46,7 @@ def settings(tmp_path):
 
 @pytest.fixture
 def folder(monkeypatch):
-    """A new folder, with the login in the environment. On a server, in a new bucket. For s3://bucket/folder, inside that
+    """A new folder, with the login in the environment. For s3://bucket/folder, inside that
     folder of a real bucket, using the AWS_ variables the tests were started with; its files are deleted afterwards."""
     if s3.is_s3(URL):
         for k, value in OWN_LOGIN.items():
@@ -58,16 +58,7 @@ def folder(monkeypatch):
             monkeypatch.setenv(k, value)
         s3.delete_folder(place.rpartition("/")[0])
         return
-    u = urlparse(URL)
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", unquote(u.username))
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", unquote(u.password))
-    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", f"{u.scheme}://{u.hostname}:{u.port}")
-    from pyarrow.fs import S3FileSystem
-
-    bucket = f"pg2lake-test-{uuid.uuid4().hex[:10]}"
-    S3FileSystem(access_key=unquote(u.username), secret_key=unquote(u.password), scheme=u.scheme, region="us-east-1",
-                 endpoint_override=f"{u.hostname}:{u.port}", allow_bucket_creation=True).create_dir(bucket)
-    yield f"s3://{bucket}/my lake"
+    yield s3_folder(monkeypatch)
 
 
 @pytest.fixture
@@ -297,8 +288,8 @@ def test_addresses(settings):
         assert "hunter22" not in str(e.value)
     from pg2lake.cdc import destination
 
-    with pytest.raises(ValueError, match="Only converted copies"):
-        destination.resolve_folder(settings, "s3://bucket/x")
+    assert destination.resolve_folder(settings, " s3://bucket//x/") == "s3://bucket/x"
+    assert destination.table_folder(settings, "s3://bucket/x", "t") == "s3://bucket/x/public/t"
 
 
 def test_vortex_is_left_out():

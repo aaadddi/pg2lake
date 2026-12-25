@@ -177,19 +177,46 @@ def lance_options(place: str) -> dict[str, str]:
     return out
 
 
+class S3Error(ValueError):
+    """S3 refused or can't be reached; the message says why."""
+
+
+def _reason(error: OSError) -> str:
+    """Why S3 refused, as part of a sentence."""
+    text = str(error)
+    code = re.search(r"AWS Error (\w+)", text)
+    if re.search(r"Bucket '.*' not found", text):
+        return REASONS["NO_SUCH_BUCKET"]
+    if "ExpiredToken" in text:
+        return REASONS["EXPIRED_TOKEN"]
+    if code and code[1] == "ACCESS_DENIED" and not _keys().get("access_key_id"):
+        return "no S3 login was found, or it has ended. Sign in with `aws login`, or add keys to pg2lake.toml"
+    return (REASONS.get(code[1]) if code else None) or text.splitlines()[0][:300]
+
+
 @contextmanager
 def _readable_errors(place: str):
     """Turn a refusal by S3 into one sentence."""
     try:
         yield
     except OSError as e:
-        code = re.search(r"AWS Error (\w+)", str(e))
-        why = REASONS.get(code[1]) if code else None
-        if re.search(r"Bucket '.*' not found", str(e)):
-            why = REASONS["NO_SUCH_BUCKET"]
-        if code and code[1] == "ACCESS_DENIED" and not _keys().get("access_key_id"):
-            why = "no S3 login was found, or it has ended. Sign in with `aws login`, or add keys to pg2lake.toml"
-        raise ValueError(f"Can't use {place}: {why or str(e).splitlines()[0][:300]}") from None
+        raise S3Error(f"Can't use {place}: {_reason(e)}") from None
+
+
+def explain(error: BaseException | None) -> str | None:
+    """The reason if an error, from any of the libraries that use S3, means S3 refused or can't be reached. None for
+    every other error."""
+    import duckdb
+
+    while error is not None:
+        if isinstance(error, S3Error):
+            return str(error)
+        if isinstance(error, OSError) and "AWS Error" in str(error):
+            return f"Can't use S3: {_reason(error)}"
+        if isinstance(error, duckdb.IOException) and re.search(r"HTTP|s3://", str(error)):
+            return f"Can't read from S3: {str(error).splitlines()[0][:300]}"
+        error = error.__cause__
+    return None
 
 
 # ---------------------------------------------------------------- files
@@ -202,6 +229,14 @@ def files(place: str) -> dict[str, int]:
     with _readable_errors(place):
         found = filesystem(place).get_file_info(FileSelector(root, recursive=True, allow_not_found=True))
     return {f.path[len(root) + 1:]: f.size for f in found if f.type == FileType.File}
+
+
+def exists(place: str) -> bool:
+    """Whether there is a file at this address."""
+    from pyarrow.fs import FileType
+
+    with _readable_errors(place):
+        return filesystem(place).get_file_info(_key(place)).type == FileType.File
 
 
 def read(place: str) -> bytes:

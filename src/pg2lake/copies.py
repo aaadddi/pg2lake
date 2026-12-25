@@ -14,7 +14,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import catalog, lakehouse, s3, s3_copies
+from . import catalog, iceberg_files, lakehouse, s3, s3_copies
 from .config import Settings
 from .formats import FORMATS, parquet_files
 from .runner import target_label
@@ -65,9 +65,11 @@ def list_copies(settings: Settings, table: str, duck) -> list[Copy]:
     in_s3 = {c.format: c for c in current if catalog.is_s3(c.location)}
     if table in lakehouse.list_tables(settings):
         tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, table))
-        path = Path(tbl.metadata_location.removeprefix("file://")).parent.parent
+        in_bucket = catalog.is_s3(tbl.location())
+        path = tbl.location() if in_bucket else Path(iceberg_files.plain(tbl.metadata_location)).parent.parent
         try:
-            files = _sized({t.file.file_path.removeprefix("file://") for t in tbl.scan().plan_files()})
+            data = {iceberg_files.plain(t.file.file_path): t.file.file_size_in_bytes for t in tbl.scan().plan_files()}
+            files = sorted(data.items()) if in_bucket else _sized(data)
         except Exception:                                # its metadata is damaged; `detail` says so
             files = []
         # Registering makes a table from the Parquet copy, so it must never replace one CDC made.

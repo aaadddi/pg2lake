@@ -6,6 +6,7 @@ primary key works the same way, except that complete rows are compared. The comm
 stores the log position (POSITION), so the data and how far it got can never disagree.
 """
 
+import logging
 import shutil
 import time
 from contextlib import contextmanager
@@ -14,17 +15,19 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
-from .. import formats, sources
+from .. import formats, iceberg_files, s3, sources
+from ..catalog import is_s3
 from ..config import Settings
 from ..duck import connect as connect_duckdb
 from ..duck import connect_with_source
 from ..export import _quote, portable_columns, source_query
 from ..lakehouse import CDC_POSITION as POSITION
 from ..lakehouse import CDC_SOURCE as SOURCE
-from ..lakehouse import drop_table, get_catalog, register_table
+from ..lakehouse import drop_table, get_catalog, list_tables, register_table
+from ..lakehouse import versions as versions_now
 from . import change_log, versions
 from .batch import TableBatch
-from .destination import staging_folder, table_folder
+from .destination import s3_staging, staging_folder, table_folder
 from .pgoutput import lsn_to_int, lsn_to_str
 from .postgres import converter
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
@@ -44,10 +47,10 @@ def _storable(table: str):
                          f"year 1 ({str(e).splitlines()[0]})") from None
 
 
-def write_snapshots(settings: Settings, tables: list[str], folder: Path, snapshot: str,
+def write_snapshots(settings: Settings, tables: list[str], folder: Path | str, snapshot: str,
                     target_bytes: int) -> dict[str, int]:
-    """Copy each table, as it was in Postgres's exported `snapshot`, to Parquet files in a staging
-    folder inside `folder`. Returns rows per table. Nothing existing is touched yet."""
+    """Copy each table, as it was in Postgres's exported `snapshot`, to Parquet files in its
+    staging folder. Returns rows per table. Nothing existing is touched yet."""
     rows = {}
     con = connect_with_source(settings)
     try:
@@ -64,17 +67,35 @@ def write_snapshots(settings: Settings, tables: list[str], folder: Path, snapsho
     return rows
 
 
-def create_table(settings: Settings, table: str, folder: Path, position: int, target_bytes: int,
+def upload_snapshots(settings: Settings, tables: list[str], folder: str) -> None:
+    """Send the staged snapshots to S3, next to where the tables will be. Nothing existing is touched yet."""
+    for t in tables:
+        local, there = staging_folder(settings, folder, t), s3_staging(settings, folder, t)
+        s3.delete_folder(there)                       # what a killed attempt left
+        s3.upload(local, [Path(p).relative_to(local).as_posix() for p in formats.parquet_files(local)], there)
+        shutil.rmtree(local)
+
+
+def create_table(settings: Settings, table: str, folder: Path | str, position: int, target_bytes: int,
                  keep_versions: int) -> None:
     """Turn a staged snapshot into the Iceberg table, in `folder`, replacing any table of that name. Its latest
     `keep_versions` metadata files are kept: enough for the retention, so open queries keep working."""
     drop_table(settings, table)
     location = table_folder(settings, folder, table)
-    data = location / "data" / f"snapshot-{int(time.time())}"
-    data.parent.mkdir(parents=True, exist_ok=True)
-    staging_folder(settings, folder, table).rename(data)
-    with _storable(table):
-        register_table(settings, table, source_dir=data, location=location)
+    name = f"snapshot-{int(time.time())}"
+    if is_s3(folder):
+        staged, data = s3_staging(settings, folder, table), f"{location}/data/{name}"
+        files = list(s3.files(staged))
+        s3.copy(staged, data, {f: f for f in files})
+        with _storable(table):
+            register_table(settings, table, in_s3=[f"{data}/{f}" for f in files], location=location)
+        s3.delete_folder(staged)
+    else:
+        data = location / "data" / name
+        data.parent.mkdir(parents=True, exist_ok=True)
+        staging_folder(settings, folder, table).rename(data)
+        with _storable(table):
+            register_table(settings, table, source_dir=data, location=location)
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     with tbl.transaction() as tx:
         tx.set_properties({
@@ -93,16 +114,45 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
         tx.set_properties({"write.metadata.previous-versions-max": str(keep_versions)})
 
 
-def clear_staging(settings: Settings, tables: list[str], folder: Path) -> None:
-    """Delete what an unfinished first snapshot left."""
+def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool) -> None:
+    """Delete what a first snapshot left. `unfinished`: it failed, so in S3 a table that isn't listed yet may have files
+    in its own folder too. That folder was empty or its own before (check_unused). S3 being away is no error: this also
+    runs when replication is removed, which must always free Postgres's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
+    if not (is_s3(folder) and unfinished):
+        return
+    listed = list_tables(settings)
+    try:
+        for t in tables:
+            s3.delete_folder(s3_staging(settings, folder, t))
+            if t not in listed:
+                s3.delete_folder(table_folder(settings, folder, t))
+    except s3.S3Error as e:
+        logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, e)
 
 
 # ---------------------------------------------------------------- applying changes
 
 def position(settings: Settings, table: str) -> int:
-    """The log position a table's copy holds."""
+    """The log position a table's copy holds. The interface asks every few seconds, so for a table in S3 the answer is
+    kept until the table has another metadata file; those never change."""
+    place = dict(versions_now(settings)).get(table, "")
+    if place in _positions:
+        return _positions[place]
+    found = _read_position(settings, table)
+    if is_s3(place):
+        if len(_positions) > 1000:
+            _positions.clear()
+        _positions[place] = found
+    return found
+
+
+_positions: dict[str, int] = {}         # metadata file in S3 -> position
+
+
+def _read_position(settings: Settings, table: str) -> int:
+    """The position in a table's metadata."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     if POSITION not in tbl.properties:
         raise ValueError(f"The Iceberg table {table} is no longer the one CDC created. "
@@ -130,9 +180,10 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
     if any(t.delete_files for t in tasks):
         raise ValueError(f"The Iceberg table {table} has delete files, written by another tool; "
                          f"run `pg2lake doctor {table} --apply` first")
-    files = {t.file.file_path.removeprefix("file://"): t.file for t in tasks}
+    files = {iceberg_files.plain(t.file.file_path): t.file for t in tasks}
 
     with _storable(table), connect_duckdb() as con:
+        iceberg_files.let_read(con, tbl.location())
         def write_log(copy_rows_sql: str | None) -> None:
             """Write the change log; the SQL reads the rows of the copy that it refers to."""
             change_log.write(con, change_file, snapshot_id, batch, layout, copy_rows_sql)
@@ -150,7 +201,8 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
                     snap.append_data_file(f)
     return {"changes": batch.changes, "rows_written": n_rows, "keys": len(batch.rows or batch.row_counts),
             "files_rewritten": len(hit), "files_added": len(added),
-            "bytes_written": sum(f.file_size_in_bytes for f in added)}
+            "bytes_written": sum(f.file_size_in_bytes for f in added),
+            "bytes_read": sum(files[path].file_size_in_bytes for path in hit)}
 
 
 def _files_sql(paths: list[str], row_numbers: bool = False) -> str:
@@ -330,8 +382,11 @@ def release(settings: Settings, table: str) -> None:
 
     try:
         tbl = get_catalog(settings).load_table((settings.namespace, table))
+        if POSITION in tbl.properties:
+            with tbl.transaction() as tx:
+                tx.remove_properties(POSITION)
     except (NoSuchTableError, FileNotFoundError):       # removed, or on a disk that isn't connected
         return
-    if POSITION in tbl.properties:
-        with tbl.transaction() as tx:
-            tx.remove_properties(POSITION)
+    except Exception as e:                              # S3 being away must not keep the slot in Postgres
+        if s3.explain(e) is None:
+            raise

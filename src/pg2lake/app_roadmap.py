@@ -8,11 +8,11 @@ import streamlit as st
 # Page address -> [(feature, what it will do)]
 COMING_SOON = {
     "convert": [
-        ("More cloud destinations", "Write copies to Google Cloud Storage or Snowflake, and Iceberg and Delta tables to S3."),
+        ("More cloud destinations", "Write copies to Google Cloud Storage or Snowflake, and Delta tables to S3."),
         ("Partitioning", "Split a table into folders by date. For now: `pg2lake convert --partition-by`."),
     ],
     "replication": [
-        ("Cloud destinations", "Keep tables in Google Cloud Storage or AWS S3 up to date."),
+        ("More destinations", "Keep tables in Google Cloud Storage or Snowflake up to date."),
         ("Schema changes", "Follow added columns without a new first snapshot."),
         ("More tables", "Add a table without starting over, and replicate partitioned tables."),
     ],

@@ -5,6 +5,7 @@ A version can be opened until the retention removes it. `keep` protects one with
 
 import pyarrow as pa
 
+from .. import iceberg_files
 from ..config import Settings
 from ..duck import connect as connect_duckdb
 from ..duck import load_extension
@@ -63,8 +64,9 @@ def available(settings: Settings, table: str) -> set[int]:
 
 def read(settings: Settings, table: str, version: int, limit: int = 100) -> pa.Table:
     """The first rows of a table as it was in one version."""
-    metadata = _load(settings, table).metadata_location.removeprefix("file://").replace("'", "''")
+    location = _load(settings, table).metadata_location
     with connect_duckdb() as con:
         load_extension(con, "iceberg")
+        metadata = iceberg_files.let_read(con, location).replace("'", "''")
         return con.sql(f"SELECT * FROM iceberg_scan('{metadata}', snapshot_from_id = {int(version)}) "
                        f"LIMIT {int(limit)}").to_arrow_table()

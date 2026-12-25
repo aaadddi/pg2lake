@@ -33,7 +33,8 @@ from pathlib import Path
 
 import pyarrow as pa
 
-from . import doctor
+from . import doctor, iceberg_files
+from .catalog import is_s3
 from .compare import RunResult, compare
 from .config import Settings
 from .duck import connect as connect_duckdb
@@ -169,7 +170,7 @@ def fingerprint(metadata_location: str, schema: pa.Schema) -> tuple[RunResult, f
     """Fingerprint an Iceberg table version with DuckDB; also returns the seconds the full scan took."""
     con = connect_duckdb()
     load_extension(con, "iceberg")
-    sql = _fingerprint_sql(schema, f"iceberg_scan('{metadata_location.removeprefix('file://')}')")
+    sql = _fingerprint_sql(schema, f"iceberg_scan('{iceberg_files.let_read(con, metadata_location)}')")
     start = time.perf_counter()
     cur = con.execute(sql)
     rows = cur.fetchall()
@@ -199,7 +200,8 @@ def _state(tbl, report: doctor.Report, facts: doctor.TableFacts, scan_seconds: f
 
 
 def _data_dir(tbl) -> Path:
-    return Path(tbl.location().removeprefix("file://")) / "data"
+    """The data/ folder of a table on this computer."""
+    return Path(iceberg_files.plain(tbl.location())) / "data"
 
 
 def _rewrite(tbl, params: dict) -> None:
@@ -243,31 +245,33 @@ def _referenced(tbl) -> set[str]:
     """Paths of every data and delete file any remaining snapshot uses."""
     if not tbl.metadata.snapshots:
         return set()
-    return {p.removeprefix("file://") for p in tbl.inspect.all_files().column("file_path").to_pylist()}
+    return {iceberg_files.plain(p) for p in tbl.inspect.all_files().column("file_path").to_pylist()}
 
 
 def _remove_orphans(tbl) -> tuple[int, int]:
     """Delete the table's own files that nothing references any more. Returns (files, bytes).
 
-    Looks only inside the table's folder in the warehouse: data/ (files a rewrite wrote) and
+    Looks only inside the table's own folder: data/ (files a rewrite wrote) and
     metadata/ (manifests and manifest lists of expired snapshots). The current metadata.json
     and every one in its log are kept. Files elsewhere, such as the shared Parquet copy in out/,
     are never touched.
     """
     from .tableformats import iceberg_metadata_refs
 
+    own = f"{tbl.location()}/data"
+    metadata = tbl.metadata_location.rpartition("/")[0]
     n = size = 0
+    for folder, keep in ((own, _referenced(tbl)), (metadata, iceberg_metadata_refs(tbl))):
+        there = iceberg_files.listing(folder)
+        # Never delete by a listing that doesn't show what must be there: its paths may be written differently.
+        inside = {p for p in keep if p.startswith(f"{iceberg_files.plain(folder)}/")}
+        if there and inside and not inside & set(there):
+            raise RuntimeError(f"None of the files {tbl.name()[-1]} uses were found in {folder}, so nothing was deleted")
+        unused = sorted(set(there) - keep)
+        iceberg_files.remove(folder, unused)
+        n, size = n + len(unused), size + sum(there[p] for p in unused)
     root = _data_dir(tbl)
-    meta_dir = Path(tbl.metadata_location.removeprefix("file://")).parent
-    for folder, keep in ((root, _referenced(tbl)), (meta_dir, {str(p) for p in iceberg_metadata_refs(tbl)})):
-        if not folder.exists():
-            continue
-        for p in sorted(folder.rglob("*")):
-            if p.is_file() and str(p) not in keep:
-                size += p.stat().st_size
-                p.unlink()
-                n += 1
-    if root.exists():
+    if not is_s3(own) and root.exists():
         for d in sorted((d for d in root.rglob("*") if d.is_dir()), key=lambda d: -len(d.parts)):
             if not any(d.iterdir()):
                 d.rmdir()

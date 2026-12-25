@@ -56,6 +56,14 @@ class Engine:
         """Display name of the engine ("DuckDB", "ClickHouse", "Spark")."""
         return ENGINE_LABELS[self.name]
 
+    def _iceberg_here(self) -> list[str]:
+        """The Iceberg tables on this computer. Those in S3 are noted as skipped: only DuckDB reads them."""
+        from . import lakehouse
+
+        in_s3 = {t for t, place in lakehouse.versions(self.settings) if catalog.is_s3(place)}
+        self.skipped |= {f"iceberg.{t}": ONLY_DUCKDB for t in in_s3}
+        return [t for t in lakehouse.list_tables(self.settings) if t not in in_s3]
+
     def run(self, sql: str, target: str, runs: int = 3, warmup: bool = False, engine_label: str = "") -> RunResult:
         """Run `sql` against `target`: an optional warm-up, then `runs` timed runs, in a RunResult.
 
@@ -80,9 +88,11 @@ class DuckDBEngine(Engine):
 
     def _connect(self) -> None:
         """Open every copy."""
-        from .lakehouse import connect_all
+        from .lakehouse import connect_all, versions
 
-        if any(catalog.is_s3(c.location) for c in catalog.current(self.settings.warehouse)):
+        places = [c.location for c in catalog.current(self.settings.warehouse)] + [
+            place for _, place in versions(self.settings)]
+        if any(catalog.is_s3(place) for place in places):
             self.s3_login = s3.login_name()
         self.problems.clear()
         self.con, self.targets = connect_all(self.settings, self.problems)
@@ -197,7 +207,7 @@ class ClickHouseEngine(Engine):
 
         from . import lakehouse, tableformats
 
-        for name in lakehouse.list_tables(settings):
+        for name in self._iceberg_here():
             st = tableformats.status(settings, name, "iceberg")
             if not st.ok:
                 self.problems[f"iceberg.{name}"] = st.detail
@@ -338,7 +348,7 @@ class SparkEngine(Engine):
 
         from . import lakehouse, tableformats
 
-        for name in lakehouse.list_tables(settings):
+        for name in self._iceberg_here():
             st = tableformats.status(settings, name, "iceberg")
             if not st.ok:
                 self.problems[f"iceberg.{name}"] = st.detail

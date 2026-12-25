@@ -62,7 +62,7 @@ def _print_run(result: dict | Exception) -> None:
         return
     for table, done in result["tables"].items():
         print(f"✓ {table}: {counted(done['changes'], 'change')}, {counted(done['files_rewritten'], 'file')} rewritten, "
-              f"{human(done['bytes_written'])} written")
+              f"{human(done['bytes_written'])} written, {human(done['bytes_read'])} read")
     print(f"{'Up to date' if result['tables'] else 'No changes'} after {result['seconds']:.1f} s; "
           f"Postgres holds {human(result['held_bytes'])} of WAL", flush=True)
 
@@ -73,7 +73,8 @@ def _status(settings: Settings, args) -> None:
     print(f"{now['format']} in {now['folder']}, every {now['every_s']:g} s; slot {now['slot']} ({now['slot_state']})")
     print("`cdc run` is running" if now["running"] else "`cdc run` is not running: nothing is applied until it is")
     if now["last_error"]:
-        print(f"✗ last run failed: {now['last_error']['message']}")
+        print(f"✗ last run failed: {now['last_error']['message']}\n"
+              f"  Until a run works, Postgres keeps its log: {human(now['held_bytes'])} so far")
     print(f"at {now['position']}, {human(now['behind_bytes'])} of WAL behind; "
           f"Postgres holds {human(now['held_bytes'])} for this slot")
     for table, position in now["tables"].items():

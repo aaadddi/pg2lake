@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import catalog, formats
+from . import catalog, formats, iceberg_files
 from .config import Settings
 from .export import PART_COL
 
@@ -52,7 +52,7 @@ def parse_registrable(text: str) -> list[str]:
     return names
 
 
-def iceberg_metadata_refs(tbl) -> set[Path]:
+def iceberg_metadata_refs(tbl) -> set[str]:
     """Metadata files an Iceberg table still uses: the current metadata.json and those in its
     log, the manifest list of each snapshot, and every manifest they list."""
     md = tbl.metadata
@@ -60,7 +60,7 @@ def iceberg_metadata_refs(tbl) -> set[Path]:
     refs |= {snap.manifest_list for snap in md.snapshots}
     if md.snapshots:
         refs |= set(tbl.inspect.all_manifests().column("path").to_pylist())
-    return {Path(r.removeprefix("file://")) for r in refs}
+    return {iceberg_files.plain(r) for r in refs}
 
 
 def iceberg_metadata(tbl) -> tuple[int, int, int]:
@@ -71,10 +71,9 @@ def iceberg_metadata(tbl) -> tuple[int, int, int]:
     `pg2lake doctor --apply` removes them.
     """
     paths = iceberg_metadata_refs(tbl)
-    present = [p for p in paths if p.exists()]
-    meta_dir = Path(tbl.metadata_location.removeprefix("file://")).parent
-    orphans = sum(1 for p in meta_dir.iterdir() if p.is_file() and p not in paths)
-    return len(present), sum(p.stat().st_size for p in present), orphans
+    there = iceberg_files.listing(tbl.metadata_location.rpartition("/")[0])
+    present = [there[p] for p in paths if p in there]
+    return len(present), sum(present), len(set(there) - paths)
 
 
 def _parquet_conversion(settings: Settings, table: str) -> catalog.Conversion:
@@ -158,8 +157,12 @@ class Status:
         return self.state == "ok"
 
 
-def _changed(files: list[tuple[str, int]]) -> tuple[int, int]:
-    """(missing, different size) among (path, recorded size) pairs."""
+def _changed(files: list[tuple[str, int]], tbl=None) -> tuple[int, int]:
+    """(missing, different size) among (path, recorded size) pairs. `tbl` is the Iceberg table they are in."""
+    if tbl is not None and catalog.is_s3(tbl.location()):
+        now = iceberg_files.sizes(tbl, [path for path, _ in files])
+        missing = sum(1 for path, _ in files if now[path] is None)
+        return missing, sum(1 for path, size in files if now[path] not in (None, size))
     missing = changed = 0
     for path, size in files:
         p = Path(path.removeprefix("file://"))
@@ -184,13 +187,17 @@ def status(settings: Settings, table: str, table_format: str) -> Status:
         return Status(table_format, "not installed", f"{e.name} is not installed: "
                       f'pip install "pg2lake[{table_format}]"')
     except Exception as e:
+        from . import s3
+
+        if why := s3.explain(e):
+            return Status(table_format, "broken", why)
         return Status(table_format, "broken", f"metadata can't be read ({type(e).__name__}: {e}); register again")
 
 
 def _status(settings: Settings, table: str, table_format: str) -> Status:
     reg = catalog.latest_registration(settings.warehouse, table, table_format) if table_format in REGISTRABLE else None
     s = Status(table_format, "not registered")
-    orphans = 0
+    orphans, tbl = 0, None
 
     if table_format == "iceberg":
         from pyiceberg.exceptions import NoSuchTableError
@@ -253,7 +260,7 @@ def _status(settings: Settings, table: str, table_format: str) -> Status:
 
     if meta_dir is not None:
         s.metadata_files, s.metadata_bytes = _files_under(meta_dir)
-    missing, changed = _changed(files)
+    missing, changed = _changed(files, tbl)
     current = catalog.current(settings.warehouse, table, "parquet")
     s.data_bytes = sum(size for _, size in files)
     s.shares_parquet = bool(current and files) and all(

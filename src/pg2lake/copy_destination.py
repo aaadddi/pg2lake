@@ -12,7 +12,7 @@ from .config import Settings
 
 def resolve(settings: Settings, text: str) -> Path | str:
     """The folder a user typed; empty means the default. ValueError if copies can't go there. Creates nothing."""
-    return s3.clean(text) if s3.is_s3(text.strip()) else folders.resolve_folder(settings, text, default=settings.out_dir)
+    return folders.resolve(settings, text, default=settings.out_dir)
 
 
 def choose_folder(settings: Settings, table: str, fmt: str, text: str = "") -> Path | str:

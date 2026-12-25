@@ -9,17 +9,21 @@ import streamlit as st
 from .app_folder_picker import folder_input
 from .app_utils import show_error
 from .cdc import CDC, background, postgres
-from .cdc.destination import check_unused, resolve_folder
+from .cdc.destination import check_unused, prepare, resolve_folder
+from .cdc.main import DESTINATIONS
 from .cdc.postgres import Check
+from . import s3
+from .catalog import is_s3
 from .config import Settings
 from .doctor import parse_duration, parse_size
 from .formats import FORMATS
 from .formatting import counted
 
 STEPS = ["Tables", "Format", "Destination", "Schedule", "First snapshot"]
+PLACES = {"local": "This computer", "s3": "Amazon S3"}
 INTERVALS = {"5s": "Every 5 seconds", "30s": "Every 30 seconds", "60s": "Every minute", "5m": "Every 5 minutes",
              "15m": "Every 15 minutes", "1h": "Every hour", "6h": "Every 6 hours", "1d": "Every day"}
-DEFAULTS = {"tables": [], "format": "iceberg", "destination": "local", "folder": "", "every": "60s", "retention": "1h",
+DEFAULTS = {"tables": [], "format": "iceberg", "destination": "local", "folder": "", "s3_folder": "", "every": "60s", "retention": "1h",
             "size": "64MB", "start": True}
 
 
@@ -50,7 +54,7 @@ def render(settings: Settings, tables: list[str]) -> None:
             try:
                 with st.spinner("Creating the replication slot and copying the tables…"):
                     CDC(settings).init(plan["tables"], format=plan["format"], destination=plan["destination"],
-                                       folder=plan["folder"],
+                                       folder=_folder_text(plan),
                                        every_s=parse_duration(plan["every"]), retention_s=parse_duration(plan["retention"]),
                                        target_file_size=plan["size"], replace=plan.get("replace", False))
                     if plan["start"]:
@@ -58,7 +62,7 @@ def render(settings: Settings, tables: list[str]) -> None:
             except Exception as e:
                 show_error(e, settings)
                 return
-            for k in ("cdc_step", "cdc_plan", "cdc_checks"):
+            for k in ("cdc_step", "cdc_plan", "cdc_checks", "cdc_s3_checked"):
                 st.session_state.pop(k, None)
             st.rerun()
 
@@ -147,7 +151,15 @@ def _format(settings: Settings, tables: list[str], plan: dict) -> bool:
 
 def _destination(settings: Settings, tables: list[str], plan: dict) -> bool:
     """Step 3: where the copies go."""
-    st.radio("Destination", ["Local"])
+    before = plan["destination"]
+    plan["destination"] = st.radio("Destination", list(PLACES), key=_seed(plan, "destination"), format_func=PLACES.get,
+                                   horizontal=True)
+    if plan["destination"] != before:           # each place has its own sensible interval and file size
+        seconds, size = DESTINATIONS[plan["destination"]]
+        plan["every"], plan["size"] = next(k for k in INTERVALS if parse_duration(k) == seconds), size
+        st.session_state.pop("cdc_every", None), st.session_state.pop("cdc_size", None)
+    if plan["destination"] == "s3":
+        return _s3_destination(settings, plan)
     plan["folder"] = folder_input("Folder", _seed(plan, "folder", plan["folder"] or str(settings.warehouse)),
                                   help="On the computer pg2lake runs on. The list of snapshots and the change log stay in "
                                        f"{settings.warehouse}.")
@@ -158,7 +170,42 @@ def _destination(settings: Settings, tables: list[str], plan: dict) -> bool:
         st.error(str(error))
         return False
     st.caption(f"Tables go to `{folder / settings.namespace}`" + ("." if folder.exists() else ". The folder will be created."))
-    st.caption("Coming soon: Google Cloud Storage, AWS S3, ClickHouse server.")
+    return True
+
+
+def _folder_text(plan: dict) -> str:
+    """The folder of the chosen destination, as typed."""
+    return plan["s3_folder"] if plan["destination"] == "s3" else plan["folder"]
+
+
+def _s3_destination(settings: Settings, plan: dict) -> bool:
+    """Step 3 for S3. The bucket is only asked when the address changes, or for another try."""
+    plan["s3_folder"] = st.text_input("Folder in S3", key=_seed(plan, "s3_folder"), placeholder="s3://bucket/folder",
+                                      help="The bucket must exist. The login comes from pg2lake.toml or AWS's own tools. The "
+                                           f"list of snapshots and the change log stay in {settings.warehouse}.")
+    st.caption("Changing one row uploads its whole file again, so small files and a longer interval cost less. A login made "
+               "with `aws login` ends after some hours; use an access key or a role for replication that must keep running.")
+    if not plan["s3_folder"].strip():
+        return False
+    asked = (plan["s3_folder"], tuple(plan["tables"]))
+    if st.session_state.get("cdc_s3_checked", (None,))[0] != asked:
+        try:
+            folder = resolve_folder(settings, plan["s3_folder"])
+            if not is_s3(folder):
+                raise ValueError("Use an address such as s3://bucket/folder")
+            with st.spinner("Checking the bucket…"):
+                check_unused(settings, folder, plan["tables"])
+                prepare(folder)
+            st.session_state.cdc_s3_checked = asked, ""
+        except Exception as error:
+            st.session_state.cdc_s3_checked = asked, s3.explain(error) or str(error)
+    if problem := st.session_state.cdc_s3_checked[1]:
+        st.error(problem)
+        if st.button("Try again", key="cdc_s3_again"):
+            st.session_state.pop("cdc_s3_checked")
+            st.rerun()
+        return False
+    st.caption(f"Tables go to `{resolve_folder(settings, plan['s3_folder'])}/{settings.namespace}`.")
     return True
 
 
@@ -185,8 +232,8 @@ def _snapshot(settings: Settings, tables: list[str], plan: dict) -> bool:
     """Step 5: what will happen, and what it does to the database."""
     from .lakehouse import list_tables
 
-    folder = resolve_folder(settings, plan["folder"])
-    st.markdown(f"- **Tables:** {', '.join(plan['tables'])}\n- **Format:** Iceberg\n- **Destination:** local, `{folder}`\n"
+    folder = resolve_folder(settings, _folder_text(plan))
+    st.markdown(f"- **Tables:** {', '.join(plan['tables'])}\n- **Format:** Iceberg\n- **Destination:** {PLACES[plan['destination']]}, `{folder}`\n"
                 f"- **Snapshots:** {INTERVALS[plan['every']].lower()}")
     st.warning("This creates a publication and a replication slot in your Postgres. From then on Postgres keeps its log "
                "until pg2lake reads it, which can fill its disk if replication is set up but never run. "
