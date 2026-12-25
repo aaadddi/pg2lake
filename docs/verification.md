@@ -116,6 +116,7 @@ For each engine × target (and for Postgres):
 | `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
 | `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |
 | `test_s3.py` | a real S3 server: every format reads back exactly, a failed upload keeps the earlier copy, changed files are noticed, wrong logins and buckets are explained (needs `PG2LAKE_TEST_S3`) |
+| `test_cdc_s3.py` | replication to a real S3 server: a connection cut at any point loses and repeats nothing, and every table still equals its source (needs `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`) |
 | `test_doctor.py` | doctor checks and score on hand-made table facts |
 | `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
 

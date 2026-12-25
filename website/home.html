@@ -109,8 +109,8 @@ $$ echo $$?
     <p>Backend and data engineers who run their own Postgres and want lakehouse copies without running a streaming platform. Also anyone maintaining Iceberg tables without a managed service to compact them.</p>
     <h3>Use something else if</h3>
     <ul>
-      <li>you need Iceberg or Delta tables in S3, or GCS as the destination. In S3, pg2lake writes files only;</li>
-      <li>you need latency in seconds or high update rates across a large table. CDC is copy-on-write, so one changed row rewrites its file (64 MB target);</li>
+      <li>you need Delta tables in S3, GCS as the destination, or Iceberg tables in a shared catalog such as Glue;</li>
+      <li>you need latency in seconds or high update rates across a large table. CDC is copy-on-write, so one changed row rewrites its file (64 MB target, 32 MB in S3);</li>
       <li>your tables are partitioned in Postgres and need CDC. They can be exported, not replicated;</li>
       <li>you need a stable, licensed dependency today. This is alpha software, and no licence has been chosen yet.</li>
     </ul>

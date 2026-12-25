@@ -402,8 +402,15 @@ pg2lake verify orders            # reads every row back from S3
 ```
 
 The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. This works for
-Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex, Iceberg and Delta in S3, and reading there with ClickHouse
-or Spark, aren't supported yet. It is tested with AWS and with an S3-compatible server.
+Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex and Delta in S3, and reading there with ClickHouse or Spark,
+aren't supported yet. It is tested with AWS and with an S3-compatible server.
+
+Iceberg tables in S3 come from replication, which also keeps them up to date ([docs/cdc.md](docs/cdc.md), "In S3"):
+
+```bash
+pg2lake cdc init orders --folder s3://my-bucket/lake
+pg2lake cdc run                  # every 5 minutes, until stopped
+```
 
 The simplest login is AWS's own tool: run `aws login`, and set `AWS_PROFILE` if you gave the profile a name. pg2lake asks the tool
 for a new key before the current one ends.
@@ -484,8 +491,9 @@ sql/            setup scripts (sample data, Postgres indexes)
 - [x] Storage and file-count comparison per format (`pg2lake storage`, Storage tab)
 - [ ] Publish to PyPI
 - [x] CDC from Postgres to Iceberg: interface, command line and Python ([docs/cdc.md](docs/cdc.md))
-- [ ] CDC to S3, and from MySQL
+- [x] CDC to Iceberg tables in S3
+- [ ] CDC from MySQL
 - [ ] Type-mapping report (`numeric`, `jsonb`, arrays, `timestamptz`)
 - [x] Copies in S3 (Parquet, ORC, Avro, Lance, Arrow IPC)
-- [ ] Iceberg and Delta tables in S3, Google Cloud Storage, Snowflake
+- [ ] Delta tables in S3, Google Cloud Storage, Snowflake
 - [ ] Benchmarks on object storage, scale factor 10

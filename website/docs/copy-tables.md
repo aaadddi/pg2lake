@@ -58,7 +58,7 @@ pg2lake verify orders
 
 - The bucket must exist, and the credentials need list, read, write and delete.
 - Works for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex is refused, because DuckDB's Vortex reader can't take the credentials.
-- Iceberg, Delta, CDC, ClickHouse and Spark don't work with copies in S3 yet.
+- ClickHouse and Spark can't read copies in S3 yet, and Delta tables can't be registered there. For Iceberg in S3, use [CDC](keep-up-to-date.html#s3).
 - Each copy is written to local disk first, then uploaded.
 
 ## Type mapping

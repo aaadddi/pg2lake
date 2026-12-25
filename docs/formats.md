@@ -87,7 +87,7 @@ the path checks shared with replication in `folders.py`.
 - pyarrow can leave an empty `folder/` entry in a copy's folder. Readers ignore it.
 - Other programs that read the whole folder can see the old and the new files together for the seconds in between.
 - **Vortex** is refused: DuckDB's Vortex reader can't take the login. ClickHouse and Spark don't read copies in S3 yet, and
-  Iceberg and Delta tables can't be made from them.
+  Iceberg and Delta tables can't be made from them. Iceberg tables in S3 come from replication ([cdc.md](cdc.md)).
 - A process that is killed while uploading leaves its `.pg2lake-upload-<id>/` folder, which can be deleted.
 - Making a copy needs room for it on this computer, in `warehouse/`, until it is uploaded.
 
