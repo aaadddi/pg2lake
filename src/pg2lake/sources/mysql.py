@@ -36,6 +36,12 @@ _ALIASES = {"passwd": "password", "db": "database", "dbname": "database", "sslmo
 _SSL_MODES = {"disable": "disabled", "prefer": "preferred", "require": "required", "verify-ca": "verify_ca",
               "verify-full": "verify_identity"}
 _SECRET = "__pg2lake_mysql"
+# DuckDB's defaults for MySQL change values, and `verify` couldn't tell: it reads the source the same way.
+_READER_SETTINGS = {
+    "mysql_tinyint1_as_boolean": "false",       # a TINYINT(1) can hold 5, which would become true
+    "mysql_session_time_zone": "'+00:00'",      # TIMESTAMPs in UTC, not in the server's time zone
+    "mysql_enable_remote_pushdown": "false",    # MySQL's MIN and COUNT include 0000-00-00, which is read as NULL
+}
 EXAMPLE = "mysql://user@host:3306/database"
 
 _PAIR = re.compile(r"""(\w[\w-]*)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|([^\s'"]\S*)|(?=\s|$))(?=\s|$)""")
@@ -194,6 +200,8 @@ def attach(con: duckdb.DuckDBPyConnection, settings, read_only: bool = True) -> 
     login = {k: parts.pop(k) for k in ("user", "password") if k in parts}
     mode = ", READ_ONLY" if read_only else ""
     try:
+        for name, value in _READER_SETTINGS.items():
+            con.execute(f"SET GLOBAL {name} = {value}")       # GLOBAL: con.cursor() doesn't inherit SET
         con.execute(f"CREATE OR REPLACE TEMPORARY SECRET {_SECRET} (TYPE mysql"
                     + "".join(f", {k.upper()} {_literal(v)}" for k, v in login.items()) + ")")
         con.execute(f"ATTACH {_literal(_format(parts))} AS src (TYPE mysql{mode}, SECRET {_SECRET})")

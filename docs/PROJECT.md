@@ -124,6 +124,9 @@ and is hidden from queries.
 | arrays, composite types | JSON text |
 | Postgres `numeric` without a precision | double, about 15 digits. **Lossy, and flagged** |
 | Unsigned integers (MySQL) | the next larger signed type; 64-bit becomes `decimal(20,0)` |
+| MySQL `tinyint(1)` and `boolean` | a small integer, not true/false: the column can hold other values |
+| MySQL `timestamp` | the time in UTC, whatever the server's time zone |
+| MySQL zero dates (`0000-00-00`) | NULL, see [K33](#15-known-issues) |
 | MySQL `decimal` of more than 38 digits | double, about 15 digits: lossy, and flagged |
 
 Some formats also return a different type for the same value: ORC timestamps become nanosecond, Avro `smallint` becomes
@@ -309,7 +312,8 @@ So the default test run never reads from a real source database. The interface t
 
 **Fixed on 2026-12-25:** K3 (unsigned integers failed in ORC, Avro and Iceberg), K4 (MySQL URLs were misread, and TLS
 options dropped), K6 (a password in an error message) and K18 (`public` as MySQL's default database). Also a MySQL
-password with a space, quote or `?` could never connect.
+password with a space, quote or `?` could never connect, a `tinyint(1)` such as 5 was copied as `true`, and a
+`timestamp` depended on the server's time zone. `verify` could see neither.
 
 ### Fix first
 
@@ -337,6 +341,8 @@ password with a space, quote or `?` could never connect.
 |---|---|
 | K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
+| K32 | Avro: a column whose name has a space or other special character gives a file DuckDB and ClickHouse can't read. The conversion succeeds; `verify` reports it |
+| K33 | MySQL: zero dates (`0000-00-00`) become NULL, because no format can store them, and the conversion doesn't say so |
 | K31 | MySQL: the server's host name is never checked against its certificate (a limit of DuckDB's reader), so `verify_identity` is refused |
 | K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |
 | K20 | Delta has no min/max for text columns (a delta-rs limit), so string filters can't skip files |

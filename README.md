@@ -69,6 +69,8 @@ lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres 
 - **Passwords are not stored** or shown: not in the catalog, the logs or the UI, which keeps them in the browser session.
 - **Each database has its own folder**, `pg2lake-data/<host>-<db>-<schema>-<id>/`, or the one you pass as `--home`.
   pg2lake refuses to write a second database into a folder that already holds another one's copies.
+- **MySQL booleans stay small integers** (`tinyint(1)` can hold more than 0 and 1), `timestamp` values are stored in
+  UTC, and zero dates (`0000-00-00`) become NULL.
 - **Unsigned integers (MySQL) become the next larger signed type**, because ORC, Avro and Iceberg have no unsigned ones.
 - **Types every format can't store become text**, the same way in every copy, and the conversion says so: uuid, enum,
   time and interval become text; arrays become JSON text. A `numeric` with no precision becomes a double (about 15

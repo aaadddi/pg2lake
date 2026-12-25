@@ -46,6 +46,7 @@ def _folder_arg(p: argparse.ArgumentParser) -> None:
 
 def cmd_export(args) -> None:
     """`pg2lake convert`: each table x each format, then print rows, sizes and the ratio to Postgres."""
+    from . import sources
     from .export import export_table
     from .formats import get_format, parse_formats
 
@@ -70,7 +71,7 @@ def cmd_export(args) -> None:
             print(f"   rows          {r.rows:,}")
             for col, note in r.conversions.items():
                 print(f"   converted     {col}: {note}")
-            print(f"   Postgres size {human(r.pg_total_bytes)} (table {human(r.pg_table_bytes)})")
+            print(f"   {sources.LABELS[s.kind]} size {human(r.pg_total_bytes)} (table {human(r.pg_table_bytes)})")
             print(f"   data          {human(r.bytes)} in {r.files} files (avg {human(avg)})  → {ratio:.1f}× smaller")
             if r.metadata_files:
                 print(f"   metadata      {human(r.metadata_bytes)} in {r.metadata_files} files")

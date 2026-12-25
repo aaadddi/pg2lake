@@ -130,7 +130,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   don't support nested schemas, query `src.information_schema` directly instead.
 - DuckDB's MySQL reader: only double quotes work in its connection string, and a `?` anywhere starts URL options, so the
   login goes in a temporary secret (`sources/mysql.py` `attach`). It checks the server's certificate only when both
-  `ssl_ca` and `ssl_mode` are given, and never the host name (tested 2026-12-25). Tested on MariaDB 11, not on MySQL itself.
+  `ssl_ca` and `ssl_mode` are given, and never the host name (tested 2026-12-25). Tested on
+  MySQL 8.4 and MariaDB 11. Its defaults change values (`TINYINT(1)` → boolean, `TIMESTAMP` in the server's zone) and
+  `verify` can't see it, because it reads through the same settings: `_READER_SETTINGS` turns them off, with
+  `SET GLOBAL`, because `con.cursor()` doesn't inherit a plain `SET`.
 - Iceberg file paths: use `f"file://{path}"`, not `Path.as_uri()` (`=` gets encoded to `%3D` and PyIceberg can't open it).
 - Postgres `DATE_TRUNC` on a date returns timestamptz; presets cast to `DATE` so results match DuckDB.
 - Monthly partitioning on small data → many sub-MB files. Prefer `--transform year` at SF ≤ 1.
