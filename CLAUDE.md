@@ -113,7 +113,13 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `PG2LAKE_*`, file. No login or address of a database in the code: new secrets (S3, Snowflake) go in the file too. Its password
   is only used with its own `url`. The tests point `PG2LAKE_CONFIG` at an empty file (`tests/conftest.py`).
 
+- S3 copies (2026-12-25): `s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then AWS's own chain) and
+  `s3_copies.py`. `Conversion.location` is then the text `s3://...`: never `Path()` it (it becomes `s3:/`), test `catalog.is_s3` first.
+  Its files are in `options["files"]`. Only DuckDB reads them (`Engine.skipped` holds why the others don't); no Vortex, Iceberg or
+  Delta there yet. Tests: `tests/test_s3.py` with `PG2LAKE_TEST_S3`.
+
 ## Gotchas learned
+- DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
   arrays become JSON. A new type goes into `cdc/postgres.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
 - Streamlit reloads edited modules in the running UI, so process-wide objects can't live in a module global: the chDB

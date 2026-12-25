@@ -40,18 +40,22 @@ def _layout_args(p: argparse.ArgumentParser) -> None:
 
 def _folder_arg(p: argparse.ArgumentParser) -> None:
     """Add --folder, where to keep the copies, to a subcommand."""
-    p.add_argument("--folder", default="", help="full path of the folder to keep the copies in "
-                                                "(default: where they are now, or the project's out/)")
+    p.add_argument("--folder", default="", help="full path of the folder to keep the copies in, or "
+                                                "s3://bucket/folder (default: where they are now, or the project's out/)")
 
 
 def cmd_export(args) -> None:
     """`pg2lake convert`: each table x each format, then print rows, sizes and the ratio to Postgres."""
     from . import sources
+    from .copy_destination import formats_for
     from .export import export_table
     from .formats import get_format, parse_formats
 
     s = get_settings()
     fmts = parse_formats(getattr(args, "formats", None) or "parquet")
+    fmts, left_out = formats_for(args.folder, fmts) if args.formats == "all" else (fmts, [])
+    if left_out:
+        print(f"Leaving out {', '.join(left_out)}: can't be kept in S3")
     for table in args.tables:
         for fmt in fmts:
             # Partitioning is Parquet-only for now; other formats get the same rows, sorted, unpartitioned.
@@ -99,6 +103,12 @@ def cmd_register(args) -> None:
 
 def cmd_sync(args) -> None:
     """`pg2lake sync`: convert to Parquet, register, then verify on DuckDB (unless --no-verify)."""
+    from .catalog import is_s3
+    from .copy_destination import choose_folder
+
+    if s3_tables := [t for t in args.tables if is_s3(choose_folder(get_settings(), t, "parquet", args.folder))]:
+        raise ValueError(f"sync makes Iceberg and Delta tables, which can't be in S3 yet ({', '.join(s3_tables)}). "
+                         "Use convert and verify, or --folder with a folder on this computer.")
     args.formats = "parquet"
     cmd_export(args)
     cmd_register(args)

@@ -8,9 +8,9 @@ from . import sources
 from .app_folder_picker import folder_input
 from .cli import human
 from .config import Settings, redact
-from .copy_destination import check_unused, last_folder
+from .catalog import is_s3
+from .copy_destination import check_unused, formats_for, last_folder, resolve
 from .export import export_table
-from .folders import resolve_folder
 from .formats import FORMATS, writable
 from .formatting import counted
 
@@ -31,18 +31,24 @@ def render(settings: Settings, source_tables: list[str]) -> bool:
     ready = bool(tables and formats and folder)
     if not st.button("Convert", type="primary", disabled=not ready, key="convert_start"):
         return False
-    _convert(settings, [(t, f) for t in tables for f in formats], folder, size, sort_by)
+    _convert(settings, [(t, f) for t in tables for f in formats_for(str(folder), formats)[0]], folder, size, sort_by)
     return True
 
 
-def _folder(settings: Settings, tables: list[str], formats: list[str]) -> Path | None:
+def _folder(settings: Settings, tables: list[str], formats: list[str]) -> Path | str | None:
     """The folder field, with where the copies will go. None if they can't go there."""
     if FOLDER_KEY not in st.session_state:
         st.session_state[FOLDER_KEY] = st.session_state.get(REMEMBERED_KEY) or str(last_folder(settings))
-    typed = folder_input("Folder", FOLDER_KEY, help="On the computer pg2lake runs on.")
+    typed = folder_input("Folder", FOLDER_KEY, help="On the computer pg2lake runs on, or in S3: s3://bucket/folder. "
+                                                    "The S3 login comes from pg2lake.toml or ~/.aws.")
     st.session_state[REMEMBERED_KEY] = typed
     try:
-        folder = resolve_folder(settings, typed, default=settings.out_dir)
+        folder = resolve(settings, typed)
+        if is_s3(folder):              # it is checked when converting: asking S3 on every click would be slow
+            _, cannot = formats_for(folder, formats)
+            st.caption(f"Copies go to `{folder}/<format>/<table>`."
+                       + "".join(f" {FORMATS[f].label} is left out: it can't be kept in S3." for f in cannot))
+            return folder if len(cannot) < len(formats) else None
         for table in tables:
             for fmt in formats:
                 check_unused(settings, folder, table, fmt)
@@ -53,7 +59,7 @@ def _folder(settings: Settings, tables: list[str], formats: list[str]) -> Path |
     return folder
 
 
-def _convert(settings: Settings, jobs: list[tuple[str, str]], folder: Path, size: str, sort_by: str) -> None:
+def _convert(settings: Settings, jobs: list[tuple[str, str]], folder: Path | str, size: str, sort_by: str) -> None:
     """Make each (table, format) copy and say how it went. One failure doesn't stop the others."""
     bar = st.progress(0.0)
     for i, (table, fmt) in enumerate(jobs):

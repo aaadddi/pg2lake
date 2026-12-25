@@ -264,7 +264,13 @@ def connect_all(settings: Settings, problems: dict | None = None,
     for c in catalog.current(settings.warehouse, only):
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
         try:
-            src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")
+            alias = f"__{c.format}_{c.source_table}"
+            if catalog.is_s3(c.location):
+                from . import s3_copies
+
+                src = s3_copies.duckdb_source(con, c, alias)
+            else:
+                src = formats.duckdb_source(con, c.format, Path(c.location), alias)
             con.execute(f'CREATE OR REPLACE VIEW "{c.format}"."{c.source_table}" AS SELECT * FROM {src}')
         except Exception as e:   # one unreadable copy must not hide the others
             problems[f"{c.format}.{c.source_table}"] = f"{type(e).__name__}: {str(e).splitlines()[0]}"

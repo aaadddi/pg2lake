@@ -43,7 +43,9 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
 | `maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `folders.py` | Checks for folders a user chooses. |
-| `copy_destination.py` | Where converted copies go: the chosen folder, or `out/`. |
+| `copy_destination.py` | Where converted copies go: the chosen folder, on this computer or in S3, or `out/`. |
+| `s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
+| `s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
 | `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
 | `app.py` | The Streamlit interface. |

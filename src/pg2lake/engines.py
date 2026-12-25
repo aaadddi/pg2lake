@@ -26,6 +26,7 @@ from .compare import MAX_ROWS, RunResult, check_sql, run_lakehouse
 from .config import LOCAL_SPARK, Settings, spark_url
 from .export import PART_COL
 from .formats import FORMATS, avro_renames, parquet_files
+from .s3_copies import ONLY_DUCKDB
 
 ENGINE_LABELS = {"duckdb": "DuckDB", "clickhouse": "ClickHouse", "spark": "Spark"}
 
@@ -47,6 +48,7 @@ class Engine:
         self.targets: dict[str, list[str]] = {}
         self.unsupported: dict[str, str] = {}     # target -> reason
         self.problems: dict[str, str] = {}        # "<target>.<table>" -> why it was left out
+        self.skipped: dict[str, str] = {}         # "<target>.<table>" -> why this engine can't read a good copy
         self.lock = threading.Lock()              # one query at a time per engine connection
 
     @property
@@ -159,6 +161,9 @@ class ClickHouseEngine(Engine):
 
         for c in catalog.current(settings.warehouse):
             if c.format not in CLICKHOUSE_FORMATS:
+                continue
+            if catalog.is_s3(c.location):
+                self.skipped[f"{c.format}.{c.source_table}"] = ONLY_DUCKDB
                 continue
             root = Path(c.location)
             if c.format == "parquet":
@@ -311,7 +316,9 @@ class SparkEngine(Engine):
         for c in catalog.current(settings.warehouse):
             loader = {"parquet": read.parquet, "orc": read.orc,
                       "avro": load_avro}.get(c.format)
-            if loader:
+            if loader and catalog.is_s3(c.location):
+                self.skipped[f"{c.format}.{c.source_table}"] = ONLY_DUCKDB
+            elif loader:
                 self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p), c.location)
 
         from . import lakehouse, tableformats

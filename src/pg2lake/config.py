@@ -150,6 +150,23 @@ def make_settings(url: str | None = None, password: str | None = None, schema: s
     )
 
 
+def s3_login() -> dict[str, str]:
+    """The S3 login and address: access_key_id, secret_access_key, session_token, region, endpoint, those that are set.
+
+    AWS's own variables win over pg2lake.toml. The keys are taken from one place only, never mixed. Without any,
+    AWS's usual places are searched when connecting: ~/.aws, or the role of the machine.
+    """
+    env, file = os.environ, config_file.load(_START_DIR)["s3"]
+    keys = {k: env.get(f"AWS_{k.upper()}", "") for k in ("access_key_id", "secret_access_key", "session_token")}
+    if not keys["access_key_id"]:
+        keys = {k: file.get(k, "") for k in keys}
+    found = keys | {"region": env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or file.get("region", ""),
+                    "endpoint": env.get("AWS_ENDPOINT_URL_S3") or env.get("AWS_ENDPOINT_URL") or file.get("endpoint", "")}
+    if bool(found["access_key_id"]) != bool(found["secret_access_key"]):
+        raise ValueError("S3 needs both access_key_id and secret_access_key, or neither")
+    return {k: v for k, v in found.items() if v}
+
+
 def spark_url() -> str:
     """The Spark Connect server: PG2LAKE_SPARK_URL, else pg2lake.toml, else the one in docker-compose.yml."""
     return os.environ.get("PG2LAKE_SPARK_URL") or config_file.load(_START_DIR)["engines"].get("spark_url") or LOCAL_SPARK

@@ -5,7 +5,7 @@ summary: How your data is protected, and what pg2lake can't do yet.
 
 **Your database is only read.** Copying, checking and comparing can't change your data. The one exception is [automatic updates](keep-up-to-date.html#what-it-changes-in-your-database), which add a small amount of setup to Postgres when you turn them on. They never change your rows.
 
-**Your data stays with you.** pg2lake runs on your computer and writes to folders you choose. There is no pg2lake server or account.
+**Your data stays with you.** pg2lake runs on your computer and writes to folders you choose, or to your own S3 bucket if you ask it to. There is no pg2lake server or account.
 
 **Passwords aren't saved, unless you put one in the [settings file](commands.html#settings-you-can-store).** They aren't in the list of connections or in pg2lake's records. The browser interface forgets them when you reload the page.
 
@@ -22,7 +22,8 @@ summary: How your data is protected, and what pg2lake can't do yet.
 
 ### All databases
 
-- Copies go to a local disk. Amazon S3 and Google Cloud Storage aren't supported yet.
+- In Amazon S3 you can keep files, but not Iceberg or Delta tables yet, and not the Vortex format. S3 support is new: it was tested with an S3-compatible server, not yet with Amazon itself.
+- Google Cloud Storage and Snowflake aren't supported yet.
 - Without automatic updates, every copy reads the whole table again.
 - Different tables are copied one after another, so they can come from slightly different moments.
 - Dates of `infinity` can't go into every format.

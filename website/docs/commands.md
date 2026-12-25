@@ -45,7 +45,7 @@ For `convert` and `sync`:
 | `--partition-by` | A date column to split the files by |
 | `--transform` | How finely to split: `year`, `month`, `day`, or `identity` (one folder per value) |
 | `--target-file-size` | Start a new file at this size. The default is `256MB` |
-| `--folder` | Where to keep the copies |
+| `--folder` | Where to keep the copies: a full path, or [`s3://bucket/folder`](copy-tables.html#keep-copies-in-amazon-s3) |
 
 ## Comparing
 
@@ -114,6 +114,9 @@ Each setting can also be an environment variable. An option you type wins over a
 | `PG2LAKE_WAREHOUSE` | `warehouse` | Folder for Iceberg tables and pg2lake's own records |
 | `PG2LAKE_NAMESPACE` | | The group name for Iceberg tables. The default is the schema's name |
 | `PG2LAKE_SPARK_URL` | `spark_url` | Address of a Spark server |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `access_key_id`, `secret_access_key` under `[s3]` | The S3 login |
+| `AWS_REGION` | `region` under `[s3]` | The S3 region. Found by itself for Amazon |
+| `AWS_ENDPOINT_URL_S3` | `endpoint` under `[s3]` | Address of an S3 service other than Amazon |
 | `PG2LAKE_CONFIG` | | Another settings file to use |
 
 The password in the file is only used with the address in the file. If you give another address, pg2lake ignores the file's password, schema and folders.

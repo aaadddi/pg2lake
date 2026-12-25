@@ -74,9 +74,9 @@ def _copy_details(settings: Settings, duck, copy: Copy, reload_lake: Callable[[]
     st.subheader(copy.label)
     if not copy.ready:
         _explain(settings, copy, reload_lake)
-    st.caption("Where it is on this computer")
+    st.caption("Where it is in S3" if copy.parts else "Where it is on this computer")
     st.code(str(copy.path), language=None, wrap_lines=True)
-    if copy.files and not copy.files[0][0].is_relative_to(copy.path):
+    if copy.files and not copy.parts and not copy.files[0][0].is_relative_to(copy.path):
         st.caption(f"This folder holds the {copy.label} metadata. The rows are in the Parquet copy's files: "
                    f"`{copy.files[0][0].parent}`")
     if not copy.ready:

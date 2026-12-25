@@ -18,6 +18,8 @@ def resolve_folder(settings: Settings, text: str, default: Path) -> Path:
     text = text.strip()
     if not text:
         return default
+    if catalog.is_s3(text):
+        raise ValueError("Only converted copies can go to S3 for now: choose a folder on this computer")
     folder = Path(text).expanduser()
     if not folder.is_absolute():
         raise ValueError("Use a full path, such as /Users/me/lake or ~/lake")
@@ -40,7 +42,7 @@ def resolve_folder(settings: Settings, text: str, default: Path) -> Path:
 def _managed_folders(settings: Settings) -> list[Path]:
     """Folders whose content pg2lake replaces or cleans up, so nothing else may be put inside them: the
     project's own, and those of single copies and Iceberg tables elsewhere."""
-    copies = [Path(c.location) for c in catalog.latest(settings.warehouse)]
+    copies = [Path(c.location) for c in catalog.latest(settings.warehouse) if not catalog.is_s3(c.location)]
     tables = [Path(location.removeprefix("file://")).parent.parent for _, location in lakehouse.versions(settings)]
     return [settings.warehouse, settings.out_dir, *copies, *tables]
 

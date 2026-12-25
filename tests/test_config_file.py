@@ -125,7 +125,7 @@ def test_init_and_show(folder, capsys):
 
 def test_template_lists_every_setting():
     text = (Path(config_file.__file__).with_name("pg2lake.example.toml")).read_text()
-    assert tomllib.loads(text) == {"source": {"kind": "postgres"}, "folders": {}, "engines": {}}
+    assert tomllib.loads(text) == {"source": {"kind": "postgres"}, "folders": {}, "s3": {}, "engines": {}}
     lines = [x.removeprefix("# ") for x in text.splitlines() if " = " in x and (x.startswith("# ") or x[0].isalpha())]
     found = tomllib.loads("\n".join(x for x in text.splitlines() if x.startswith("[")))
     assert set(found) == set(config_file.SETTINGS)

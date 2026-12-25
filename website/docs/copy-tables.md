@@ -101,6 +101,27 @@ Files support fewer kinds of values than Postgres does. pg2lake converts these, 
 
 > **Only the last one can lose anything.** If you store very long numbers, give the column a fixed size, such as `numeric(20, 4)`. It is then copied exactly.
 
+## Keep copies in Amazon S3
+
+Give a bucket and a folder instead of a path:
+
+```bash
+pg2lake convert orders --formats all --folder s3://my-bucket/lake
+pg2lake verify orders
+```
+
+`verify` reads every row back from S3 and compares it with your database.
+
+The bucket must already exist. If you use Amazon's own tools on this computer, pg2lake uses the same login. Otherwise, add your keys to the [settings file](commands.html#settings-you-can-store):
+
+```toml
+[s3]
+access_key_id = "..."
+secret_access_key = '...'
+```
+
+For another service that works like S3, add its address as `endpoint`. This works for Parquet, ORC, Avro, Lance and Arrow files. See the [limits](safety-and-limits.html#known-limits).
+
 ## Copy from MySQL or MariaDB
 
 Add `--kind mysql`, and name the database with `--schema`:

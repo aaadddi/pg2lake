@@ -126,7 +126,7 @@ Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see a
 |---|---|
 | `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/parquet/<table>/`, with layout decisions: file size, partitioning, sort order. |
 | `pg2lake register TABLE... [--as iceberg,delta\|all]` | The Parquet copy → Iceberg and/or Delta table, reusing its partitioning. Metadata only: the Parquet files are not copied or rewritten, and both table formats share them. |
-| `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB] [--folder PATH]` | Postgres → each file format in `out/<format>/<table>/`, or in the folder you choose, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
+| `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB] [--folder PATH or s3://bucket/folder]` | Postgres → each file format in `out/<format>/<table>/`, or in the folder you choose, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
 | `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--engines duckdb,clickhouse,spark] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and on every engine × converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Pairs an engine can't read are listed as "not supported", and formats a table was never copied to as "no copy", with the reason. Exits 1 on any mismatch or error, or if a target named with `--targets` has no copy. `--list-presets` shows the example queries. |
 | `pg2lake bench [--queries all\|q6,q1,...] [--engines ...] [--targets ...] [--runs 5] [--label TEXT] [--out DIR]` | Every preset query on Postgres and every engine × target, plus storage per format. Saved in the catalog (`--history`, `--export ID`) and written as `report.md`, `queries.csv`, `storage.csv`, `benchmark.json` to `benchmarks/<timestamp>/`. Exits 1 on any mismatch. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
@@ -364,6 +364,10 @@ schema = "public"
 [folders]                                           # relative paths start at this file's folder
 home = "data"                                       # or out and warehouse separately
 
+[s3]                                                # for copies in S3; leave out to use ~/.aws
+access_key_id = "..."
+secret_access_key = '...'
+
 [engines]
 spark_url = "sc://localhost:15002"
 ```
@@ -386,6 +390,20 @@ wins over the file.
 | `PG2LAKE_WAREHOUSE` | `warehouse` | Iceberg warehouse, Iceberg SQLite catalog and the pg2lake catalog [`warehouse/` in `home`] |
 | `PG2LAKE_NAMESPACE` | | Iceberg namespace [same as the schema] |
 | `PG2LAKE_SPARK_URL` | `spark_url` | Spark Connect server [`sc://localhost:15002`] |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | the same in `[s3]`, in lower case without `AWS_` | S3 login [what AWS's own tools use: `~/.aws`, or the role of the machine] |
+| `AWS_REGION` | `region` | S3 region [the bucket's own] |
+| `AWS_ENDPOINT_URL_S3` | `endpoint` | address of an S3 service other than AWS, such as `https://minio.example.com:9000` |
+
+### Copies in S3
+
+```bash
+pg2lake convert orders --formats all --folder s3://my-bucket/lake
+pg2lake verify orders            # reads every row back from S3
+```
+
+The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. This works for
+Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex, Iceberg and Delta in S3, and reading there with ClickHouse
+or Spark, aren't supported yet. It is tested with an S3-compatible server, not yet with AWS itself.
 
 ## Documentation
 
@@ -465,4 +483,6 @@ sql/            setup scripts (sample data, Postgres indexes)
 - [x] CDC from Postgres to Iceberg: interface, command line and Python ([docs/cdc.md](docs/cdc.md))
 - [ ] CDC to S3, and from MySQL
 - [ ] Type-mapping report (`numeric`, `jsonb`, arrays, `timestamptz`)
-- [ ] MinIO / S3 storage, scale factor 10 benchmarks
+- [x] Copies in S3 (Parquet, ORC, Avro, Lance, Arrow IPC)
+- [ ] Iceberg and Delta tables in S3, Google Cloud Storage, Snowflake
+- [ ] Benchmarks on object storage, scale factor 10

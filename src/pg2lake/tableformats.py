@@ -91,6 +91,9 @@ def register(settings: Settings, table: str, table_format: str) -> catalog.Regis
         raise ValueError(f"Can register as {', '.join(REGISTRABLE)}; {table_format!r} isn't one "
                          "(Lance datasets are already tables)")
     conv = _parquet_conversion(settings, table)
+    if catalog.is_s3(conv.location):
+        raise ValueError(f"The Parquet copy of {table} is in S3. Iceberg and Delta tables can only be made from a copy on "
+                         "this computer for now.")
     root = Path(conv.location)
     part_by, transform = conv.options.get("partition_by"), conv.options.get("transform")
     start = time.perf_counter()
@@ -226,6 +229,16 @@ def _status(settings: Settings, table: str, table_format: str) -> Status:
             return Status("lance", "not converted")
         import lance
 
+        if catalog.is_s3(conv[0].location):
+            from . import s3
+
+            place = conv[0].location
+            s.location, s.state = place, "ok"
+            s.versions = len(lance.dataset(place, storage_options=s3.lance_options(place)).versions())
+            s.data_files, s.metadata_files, s.metadata_bytes = (conv[0].data_files, conv[0].metadata_files,
+                                                                conv[0].metadata_bytes)
+            s.detail = f"{s.versions} version(s); a Lance dataset is its own table format"
+            return s
         ds = lance.dataset(conv[0].location)
         root = Path(conv[0].location)
         s.location, s.versions = str(root), len(ds.versions())

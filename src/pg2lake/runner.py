@@ -98,7 +98,8 @@ def missing_copies(engines: dict[str, Engine], sql: str, keys: list[str]) -> dic
         lacks = [t for t in wanted if t.lower() not in have]
         if lacks:
             # A copy that exists but can't be used (out of date, files gone) has its own reason.
-            out[key] = "; ".join(engines[engine].problems.get(f"{target}.{t}") or f"{t} has no copy in this format"
+            known = engines[engine].problems | engines[engine].skipped
+            out[key] = "; ".join(known.get(f"{target}.{t}") or f"{t} has no copy in this format"
                                  for t in lacks)
     return out
 

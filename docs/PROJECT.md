@@ -30,6 +30,7 @@ Plain Postgres → Iceberg export is a crowded space. Three things are meant to 
 | Area | State |
 |---|---|
 | Six file formats: Parquet, ORC, Avro, Vortex, Lance, Arrow IPC | Working |
+| Copies in S3, and services like it | Working for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Tested with SeaweedFS, not yet with AWS itself |
 | Table formats: Iceberg and Delta over the Parquet copy; Lance is its own | Working |
 | Engines: DuckDB, ClickHouse (chDB), Spark (Docker) | Working |
 | Verify | Working for Postgres and MySQL, row by row ([section 9](#9-verification)) |
@@ -304,6 +305,7 @@ These need a server, and are skipped without one:
 | `test_spark.py` | `docker compose up -d spark` |
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
+| `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json` |
 
 So the default test run never reads from a real source database. The interface tests run pages without a browser, and there is no CI.
 
@@ -347,6 +349,7 @@ if a column name had a space or other special character).
 | K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
 | K34 | Column names: Lance can't convert one with a dot (it says so) or be queried with a double quote in one, and Vortex changes a double quote or backslash (`verify` reports both) |
+| K35 | S3: programs other than pg2lake that read a copy's folder can see old and new files together for a few seconds while it is replaced |
 | K33 | MySQL: zero dates (`0000-00-00`) become NULL, because no format can store them, and the conversion doesn't say so |
 | K31 | MySQL: the server's host name is never checked against its certificate (a limit of DuckDB's reader), so `verify_identity` is refused |
 | K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |
@@ -363,7 +366,9 @@ if a column name had a space or other special character).
 
 - **Release:** choose a licence, publish to PyPI, set up CI with a real Postgres and MySQL.
 - **CDC** to Google Cloud Storage and S3, from MySQL, and for formats other than Iceberg; see section 17.
-- **Object storage (S3/MinIO):** needed to show whether the doctor's fixes make queries faster.
+- **More of S3:** Iceberg and Delta tables there, reading with ClickHouse and Spark, and Vortex. Then Google Cloud Storage and
+  Snowflake.
+- **Benchmarks on object storage:** needed to show whether the doctor's fixes make queries faster.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.

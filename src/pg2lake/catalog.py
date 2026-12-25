@@ -11,6 +11,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+
+def is_s3(location) -> bool:
+    """Whether a location is in S3 rather than on this computer."""
+    return str(location).lower().startswith("s3://")
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversions (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,8 +132,9 @@ def latest(warehouse: Path, table: str | None = None, fmt: str | None = None) ->
 
 
 def current(warehouse: Path, table: str | None = None, fmt: str | None = None) -> list[Conversion]:
-    """Latest conversion per (table, format) whose files still exist."""
-    return [c for c in latest(warehouse, table, fmt) if Path(c.location).exists()]
+    """Latest conversion per (table, format) whose files still exist. A copy in S3 always counts: asking S3 each time
+    would be slow, and the engines check its files when they open it."""
+    return [c for c in latest(warehouse, table, fmt) if is_s3(c.location) or Path(c.location).exists()]
 
 
 def history(warehouse: Path, table: str | None = None) -> list[Conversion]:
