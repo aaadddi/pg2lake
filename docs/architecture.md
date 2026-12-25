@@ -25,7 +25,8 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | Module | Role |
 |---|---|
 | `api.py` | The Python API: `pg2lake.connect()` returns a `Lake`. |
-| `config.py` | `Settings` from a URL and password (API, `--url`, UI form) or `PG2LAKE_*` variables; one folder per database; password redaction. |
+| `config.py` | `Settings` from a URL and password (API, `--url`, UI form), then `PG2LAKE_*` variables, then `pg2lake.toml`; one folder per database; password redaction. |
+| `config_file.py` | The settings file `pg2lake.toml`: finding, checking and creating it (`pg2lake.example.toml` is the template). `cli_config.py` is `pg2lake config`. |
 | `storage.py` | Disk use and number of files per format, next to Postgres. |
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
 | `sources/` | One module per database kind, dispatched by `Settings.kind`. `postgres.py`: psycopg connections, read-only, with a statement timeout. `mysql.py`: introspection through DuckDB's `mysql` extension. |

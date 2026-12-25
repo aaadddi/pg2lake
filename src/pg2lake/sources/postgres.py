@@ -15,8 +15,6 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 LABEL = "Postgres"
 DEFAULT_PORT = 5432
-# The local Docker Postgres from the README, used when no connection is given.
-DEFAULT_DSN = "host=localhost port=5432 user=postgres password=pg dbname=postgres"
 
 
 def build_dsn(url: str, password: str | None = None) -> str:

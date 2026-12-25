@@ -26,7 +26,7 @@ def connect(url: str | None = None, *, password: str | None = None, schema: str 
     """Connect to a source database and return its Lake. Fails here if it can't be reached.
 
     url       postgresql://user:password@host:5432/dbname?sslmode=require, or mysql://user@host:3306/db,
-              or a "host=... dbname=..." key=value string (default: PG2LAKE_PG_DSN)
+              or a "host=... dbname=..." key=value string (default: PG2LAKE_PG_DSN, then pg2lake.toml)
     password  given separately, it needs no percent-encoding. PGPASSWORD and ~/.pgpass work too
               (Postgres only).
     schema    schema (Postgres) or database (MySQL) to read (default "public"; for MySQL, the one in the URL)

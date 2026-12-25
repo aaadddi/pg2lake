@@ -24,18 +24,22 @@ pg2lake tables --url "postgresql://me@localhost:5432/shop" -W
 
 `-W` makes pg2lake ask for the password, so it doesn't end up in your command history. Most hosted databases also need `?sslmode=require` at the end of the address.
 
-To avoid typing the address each time, set it once for this terminal window:
+To avoid typing the address and password each time, keep them in a settings file:
 
 ```bash
-export PG2LAKE_PG_DSN="postgresql://me@localhost:5432/shop"
+pg2lake config --init
 ```
 
-The rest of this guide assumes you did that. Keep adding `-W` if your database needs a password.
+This creates `pg2lake.toml` in the current folder. Open it, remove the `#` in front of `url` and `password`, and fill them in. Then check it with `pg2lake config`, which never shows the password.
+
+**Keep this file private.** If the folder is a Git project, add `pg2lake.toml` to its `.gitignore`.
+
+The rest of this guide assumes you did that, and that you run pg2lake from the same folder.
 
 ## 3. Copy a table and check it
 
 ```bash
-pg2lake sync orders -W
+pg2lake sync orders
 ```
 
 This one command does three jobs: it copies the table to Parquet files, makes an Iceberg table from them, and compares every row with the original. A good result says so:
@@ -51,7 +55,7 @@ The files are in a new folder called `pg2lake-data`, inside the folder you are i
 ## 4. Open the interface
 
 ```bash
-pg2lake ui -W
+pg2lake ui
 ```
 
 Your browser opens with your connection in the list. Click **Open** to see your tables, their copies, and everything else pg2lake can do. [The interface](interface.html) explains each page.
@@ -75,20 +79,21 @@ This starts a throwaway Postgres in Docker and fills it with a standard set of t
 git clone https://github.com/aaadddi/pg2lake.git
 cd pg2lake
 docker run -d --name pg -e POSTGRES_PASSWORD=pg -p 5432:5432 postgres:17
-duckdb < sql/01_load_tpch.sql
+PGPASSWORD=pg duckdb < sql/01_load_tpch.sql
 docker exec -i pg psql -U postgres < sql/03_postgres_indexes.sql
 ```
 
 Then copy three tables and open the interface:
 
 ```bash
+export PG2LAKE_PG_DSN="postgresql://postgres:pg@localhost:5432/postgres"
 uv sync
 uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate
 uv run pg2lake sync orders customer
 uv run pg2lake ui
 ```
 
-Inside the project folder, pg2lake finds this sample database without an address.
+The `export` line tells pg2lake where the sample database is. It lasts until you close the terminal window.
 
 ## Next steps
 

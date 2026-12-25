@@ -19,6 +19,7 @@ Add `--help` to any command to see all its options, for example `pg2lake convert
 | `pg2lake doctor [TABLE...]` | Scores the health of Iceberg tables, and fixes them |
 | `pg2lake cdc ACTION` | Keeps copies up to date: see [below](#keeping-copies-up-to-date) |
 | `pg2lake ui` | Opens the interface in your browser |
+| `pg2lake config` | Shows the settings in use. `--init` creates the [settings file](#settings-you-can-store) |
 
 ## Choosing the database
 
@@ -88,17 +89,33 @@ For `query` and `bench`:
 
 ## Settings you can store
 
-Set these as environment variables to avoid repeating options. An option you type always wins.
+Keep them in a file called `pg2lake.toml`, in the folder you run pg2lake from. `pg2lake config --init` creates it. It can hold your password, so don't share it or add it to Git.
 
-| Variable | Same as |
-|---|---|
-| `PG2LAKE_PG_DSN` | `--url` |
-| `PG2LAKE_KIND` | `--kind` |
-| `PG2LAKE_PG_SCHEMA` | `--schema` |
-| `PG2LAKE_HOME` | `--home` |
-| `PG2LAKE_OUT` | Folder for the copies only |
-| `PG2LAKE_WAREHOUSE` | Folder for Iceberg tables and pg2lake's own records |
-| `PG2LAKE_NAMESPACE` | The group name for Iceberg tables. The default is the schema's name |
-| `PG2LAKE_SPARK_URL` | Address of a Spark server |
+```toml
+[source]
+kind = "postgres"
+url = "postgresql://me@localhost:5432/shop"
+password = 'your password'
+
+[folders]
+home = "data"
+```
+
+Each setting can also be an environment variable. An option you type wins over a variable, and a variable wins over the file.
+
+| Variable | In the file | Same as |
+|---|---|---|
+| `PG2LAKE_PG_DSN` | `url` | `--url` |
+| `PG2LAKE_PASSWORD` | `password` | The password. Not used with `--url` |
+| `PG2LAKE_KIND` | `kind` | `--kind` |
+| `PG2LAKE_PG_SCHEMA` | `schema` | `--schema` |
+| `PG2LAKE_HOME` | `home` | `--home` |
+| `PG2LAKE_OUT` | `out` | Folder for the copies only |
+| `PG2LAKE_WAREHOUSE` | `warehouse` | Folder for Iceberg tables and pg2lake's own records |
+| `PG2LAKE_NAMESPACE` | | The group name for Iceberg tables. The default is the schema's name |
+| `PG2LAKE_SPARK_URL` | `spark_url` | Address of a Spark server |
+| `PG2LAKE_CONFIG` | | Another settings file to use |
+
+The password in the file is only used with the address in the file. If you give another address, pg2lake ignores the file's password, schema and folders.
 
 For Postgres passwords, `PGPASSWORD` and the `~/.pgpass` file work as they do for `psql`.

@@ -6,5 +6,8 @@ warehouse/
 .DS_Store
 pg2lake-data/
 dist/
+# settings and secrets
+pg2lake.toml
+.env
 # the built website
 website/_site/

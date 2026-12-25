@@ -1,0 +1,18 @@
+# pg2lake settings. This file can hold a password: keep it out of Git.
+# Remove the "#" in front of a line to use it. `pg2lake config` shows what is in use.
+#
+# An option such as --url wins over a PG2LAKE_* environment variable, which wins over this file.
+
+[source]
+kind = "postgres"                                     # or "mysql"
+# url = "postgresql://me@db.example.com:5432/shop"    # MySQL: "mysql://me@db.example.com:3306/shop"
+# password = ''                                       # as it is, with no percent-encoding. Or set PG2LAKE_PASSWORD
+# schema = "public"                                   # MySQL: the database, if it isn't in the URL
+
+[folders]                                             # relative paths start at this file's folder
+# home = "data"                                       # holds out/ and warehouse/ (default: one folder per database)
+# out = "/disk/copies"                                # only the converted copies
+# warehouse = "/disk/warehouse"                       # only the Iceberg tables and the catalogs
+
+[engines]
+# spark_url = "sc://localhost:15002"

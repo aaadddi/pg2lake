@@ -109,6 +109,7 @@ For each engine × target (and for Postgres):
 | `test_query_cli.py` | `pg2lake query` options, output formats and exit codes |
 | `test_benchmark.py` | a benchmark runs every pair, saves and reloads unchanged, and exports correct markdown / CSV / JSON; mismatches are reported |
 | `test_connection.py` | URLs and separate passwords; passwords never shown; one folder per database; unreachable servers |
+| `test_config_file.py` | `pg2lake.toml`: what wins over what, its password never shown or used with another database, mistakes refused, the template complete |
 | `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |

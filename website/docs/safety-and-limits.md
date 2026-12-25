@@ -7,7 +7,7 @@ summary: How your data is protected, and what pg2lake can't do yet.
 
 **Your data stays with you.** pg2lake runs on your computer and writes to folders you choose. There is no pg2lake server or account.
 
-**Passwords aren't saved.** They aren't in the list of connections or in pg2lake's records. The browser interface forgets them when you reload the page.
+**Passwords aren't saved, unless you put one in the [settings file](commands.html#settings-you-can-store).** They aren't in the list of connections or in pg2lake's records. The browser interface forgets them when you reload the page.
 
 **A failed copy doesn't harm the old one.** New files replace the old ones only when they are complete.
 
@@ -33,9 +33,9 @@ summary: How your data is protected, and what pg2lake can't do yet.
 MySQL support is newer than Postgres support.
 
 - Automatic updates, live queries and benchmarks don't work yet.
-- Whole-number columns marked `UNSIGNED` can't go into ORC, Avro or Iceberg.
-- `TINYINT(1)` columns become true or false. If yours hold other numbers, they aren't kept, and the check doesn't notice.
-- Encryption options in the database address are ignored. Don't connect over a network you don't trust.
+- `BOOLEAN` columns are copied as 0 and 1, because MySQL stores them as numbers.
+- Dates of `0000-00-00` become empty, and the check doesn't notice.
+- Encryption is only required if you add `?ssl_mode=required` to the address. pg2lake can check the server's certificate, but not that it belongs to that server's name.
 
 ### The project itself
 

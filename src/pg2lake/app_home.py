@@ -15,7 +15,7 @@ import streamlit as st
 from . import catalog, connections, lakehouse, sources
 from .app_utils import table_with_button
 from .cdc import state
-from .config import DEFAULT_DSN, Settings, build_dsn, default_home, describe, get_settings, make_settings, redact, source_id
+from .config import NoDatabase, Settings, build_dsn, default_home, describe, get_settings, make_settings, redact, source_id
 from .formatting import plain
 
 ICONS = {"postgres": "🐘", "mysql": "🐬"}
@@ -98,15 +98,14 @@ def _probe_all(items: dict[str, Settings]) -> dict[str, tuple[bool, str]]:
 
 
 def _start() -> Settings | None:
-    """The database pg2lake was started with (--url or PG2LAKE_*). The built-in default, the README's local
-    Postgres, only counts if it is there or has copies: most people never asked for it."""
+    """The database pg2lake was started with (--url, PG2LAKE_* or pg2lake.toml), or None."""
     try:
-        s = get_settings()
-    except ValueError:
+        return get_settings()
+    except NoDatabase:
         return None
-    if s.dsn != build_dsn(DEFAULT_DSN) or (s.warehouse / "pg2lake.db").exists():
-        return s
-    return s if _probe_all({connections.connection_id(s): s})[connections.connection_id(s)][0] else None
+    except ValueError as e:
+        st.error(str(e))
+        return None
 
 
 # ---------------------------------------------------------------- the page
@@ -300,8 +299,8 @@ def _connect(kind: str, url: str, password: str, schema: str) -> Settings:
         raise ValueError(f"Enter a {SCHEMA_LABEL[kind].lower()} name.")
     dsn = build_dsn(url, password or None, kind)
     new = make_settings(dsn, None, schema, default_home(dsn, schema, kind), kind)
-    start = get_settings()
-    if kind == start.kind and source_id(new) == source_id(start):      # started with it: keep its folders
+    start = _start()
+    if start and kind == start.kind and source_id(new) == source_id(start):      # started with it: keep its folders
         new = replace(start, dsn=dsn)
     try:
         tables = sources.list_tables(new)

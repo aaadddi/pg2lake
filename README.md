@@ -38,7 +38,7 @@ pg2lake ui      # click New connection to start
 pg2lake tables --kind mysql --url "mysql://me@db.example.com:3306/shop?ssl_mode=required" -W
 ```
 
-To avoid repeating `--url`, set `PG2LAKE_PG_DSN` (and `PG2LAKE_KIND=mysql` if it isn't Postgres). `PGPASSWORD`
+To avoid repeating `--url` and `-W`, put them in a settings file: see [Configuration](#configuration). `PGPASSWORD`
 and `~/.pgpass` work as they do for `psql` (Postgres only). `--schema` picks a schema (Postgres) or database
 (MySQL) other than `public`, or than the one in a MySQL URL.
 
@@ -104,11 +104,12 @@ Requirements: [uv](https://docs.astral.sh/uv/), Docker.
 ```bash
 # 1. Postgres with sample data (TPC-H)
 docker run -d --name pg -e POSTGRES_PASSWORD=pg -p 5432:5432 postgres:17
-duckdb < sql/01_load_tpch.sql
+PGPASSWORD=pg duckdb < sql/01_load_tpch.sql
 docker exec -i pg psql -U postgres < sql/03_postgres_indexes.sql
 
 # 2. Postgres → Parquet → Iceberg, then verify the copy
 uv sync
+export PG2LAKE_PG_DSN=postgresql://postgres:pg@localhost:5432/postgres     # or: uv run pg2lake config --init
 uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate --as all
 uv run pg2lake sync orders customer --as all
 
@@ -235,7 +236,7 @@ TPC-H Q6 on every pair:
 docker compose up -d spark      # from the repository root; the first start downloads the Iceberg/Delta/Avro jars
 ```
 
-pg2lake finds it at `sc://localhost:15002` (override with `PG2LAKE_SPARK_URL`) and adds it as an engine; without it,
+pg2lake finds it at `sc://localhost:15002` (or at `spark_url` in `pg2lake.toml`) and adds it as an engine; without it,
 Spark is simply not offered. The container mounts `out/` and `warehouse/` read-only at the same absolute paths,
 because Iceberg metadata stores absolute file paths. `pg2lake-data/` is mounted too; copies elsewhere aren't visible to Spark.
 
@@ -346,18 +347,45 @@ Only single `SELECT` / `WITH` statements are accepted, and the Postgres session 
 
 ## Configuration
 
-Environment variables (defaults in brackets):
+Settings can live in a file, `pg2lake.toml`, so passwords and addresses stay out of your code and shell history:
 
-| Variable | |
-|---|---|
-| `PG2LAKE_KIND` | `postgres` or `mysql`, when there is no `--kind` [`postgres`] |
-| `PG2LAKE_PG_DSN` | URL or connection string, when there is no `--url` [`host=localhost port=5432 user=postgres password=pg dbname=postgres`] |
-| `PG2LAKE_PG_SCHEMA` | schema (Postgres) or database (MySQL) [`public`] |
-| `PG2LAKE_HOME` | project folder that `out/` and `warehouse/` default to [the current directory for the default database, else `pg2lake-data/<database>/`] |
-| `PG2LAKE_OUT` | where converted copies are written, one folder per format [`./out`] |
-| `PG2LAKE_WAREHOUSE` | Iceberg warehouse, Iceberg SQLite catalog and the pg2lake catalog [`./warehouse`] |
-| `PG2LAKE_NAMESPACE` | Iceberg namespace [same as the schema] |
-| `PG2LAKE_SPARK_URL` | Spark Connect server [`sc://localhost:15002`] |
+```bash
+pg2lake config --init     # creates pg2lake.toml in the current folder, readable only by you
+pg2lake config            # shows the settings in use, without the password
+```
+
+```toml
+[source]
+kind = "postgres"                                   # or "mysql"
+url = "postgresql://me@db.example.com:5432/shop"
+password = 'as it is, no percent-encoding'
+schema = "public"
+
+[folders]                                           # relative paths start at this file's folder
+home = "data"                                       # or out and warehouse separately
+
+[engines]
+spark_url = "sc://localhost:15002"
+```
+
+Every line is optional. **Keep the file out of Git**: this repository ignores it, and yours should too. The file's password
+is only used with the file's own `url`: with another database, its password, schema and folders are left out.
+
+Each setting also has an environment variable, for servers and CI. An option such as `--url` wins over a variable, which
+wins over the file.
+
+| Variable | In the file | |
+|---|---|---|
+| `PG2LAKE_CONFIG` | | the settings file to use [`./pg2lake.toml`] |
+| `PG2LAKE_KIND` | `kind` | `postgres` or `mysql` [`postgres`] |
+| `PG2LAKE_PG_DSN` | `url` | URL or `host=... dbname=...` string; there is no default |
+| `PG2LAKE_PASSWORD` | `password` | the password, if it isn't in the URL; not used with `--url` |
+| `PG2LAKE_PG_SCHEMA` | `schema` | schema (Postgres) [`public`] or database (MySQL) [the one in the URL] |
+| `PG2LAKE_HOME` | `home` | folder that holds `out/` and `warehouse/` [`pg2lake-data/<database>/`; the current folder for the local sample database] |
+| `PG2LAKE_OUT` | `out` | where converted copies are written, one folder per format [`out/` in `home`] |
+| `PG2LAKE_WAREHOUSE` | `warehouse` | Iceberg warehouse, Iceberg SQLite catalog and the pg2lake catalog [`warehouse/` in `home`] |
+| `PG2LAKE_NAMESPACE` | | Iceberg namespace [same as the schema] |
+| `PG2LAKE_SPARK_URL` | `spark_url` | Spark Connect server [`sc://localhost:15002`] |
 
 ## Documentation
 

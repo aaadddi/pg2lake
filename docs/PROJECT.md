@@ -90,7 +90,11 @@ connection parsing, introspection (tables, columns, sizes), password redaction a
 | Doctor | yes | doesn't query the source, but untested with MySQL copies |
 | Query, Benchmark | yes | **no**: live SQL is Postgres-only (`compare.LIVE_QUERY_KINDS`) |
 
-**Data folders.** The default local Postgres uses `./out` and `./warehouse`. Any other database gets
+**Settings and secrets.** No login is in the code. The source, its password, the folders and the Spark address come from
+options, `PG2LAKE_*` variables or `pg2lake.toml`, in that order. Git ignores the file. Its password is only used with its
+own URL. A new setting goes into `config_file.SETTINGS` and the template `pg2lake.example.toml`; a test compares them.
+
+**Data folders.** The README's local Postgres uses `./out` and `./warehouse`. Any other database gets
 `pg2lake-data/<host>-<db>-<schema>-<hash>/`. `catalog.claim` ties a folder to one source, because copies are named
 after tables only and a second database would overwrite the first.
 

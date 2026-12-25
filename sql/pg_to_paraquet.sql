@@ -1,5 +1,6 @@
+-- The Postgres password comes from the PGPASSWORD environment variable.
 INSTALL postgres; LOAD postgres;
-ATTACH 'host=localhost user=postgres password=pg dbname=postgres' AS pg (TYPE postgres, READ_ONLY);
+ATTACH 'host=localhost user=postgres dbname=postgres' AS pg (TYPE postgres, READ_ONLY);
 
 -- peek at the data without copying it
 SELECT * FROM pg.public.lineitem LIMIT 5;

@@ -93,7 +93,7 @@ docker compose stop spark
 
 On first start it downloads the Iceberg (`iceberg-spark-runtime-4.1`), Delta (`delta-spark_4.1`)
 and Avro jars from Maven Central into the `pg2lake-spark-ivy` volume. pg2lake connects with the
-pure-Python `pyspark-client` at `sc://localhost:15002`, or `PG2LAKE_SPARK_URL`. Spark is offered
+pure-Python `pyspark-client` at `sc://localhost:15002`, or `spark_url` in `pg2lake.toml`. Spark is offered
 as an engine only when that port answers.
 
 The container mounts `out/`, `warehouse/` and `pg2lake-data/` **read-only at the same absolute paths as on the
