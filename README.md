@@ -389,6 +389,9 @@ wins over the file.
 
 ## Documentation
 
+The website, with a guide in plain language, is in [website/](website/): `uv run --no-project website/build.py` builds it into
+`website/_site`, and `.github/workflows/website.yml` publishes it to GitHub Pages from `main`.
+
 - [docs/PROJECT.md](docs/PROJECT.md): **start here**: how everything works, known issues, what is left, what CDC needs
 - [docs/architecture.md](docs/architecture.md): modules, data flow, files on disk, the pg2lake catalog, engine × target keys
 - [docs/formats.md](docs/formats.md): how each file format is written, type changes, Iceberg/Delta registration and the ok / stale / broken states
@@ -439,6 +442,7 @@ src/pg2lake/
   app.py        Streamlit interface
 docs/           architecture, formats, engines, verification
 docker-compose.yml  Spark Connect server (optional engine)
+website/        homepage and user guide for GitHub Pages (docs/*.md, put into layout.html by build.py)
 tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
 ```
