@@ -6,3 +6,5 @@ warehouse/
 .DS_Store
 pg2lake-data/
 dist/
+# the built website
+website/_site/
