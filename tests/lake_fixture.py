@@ -25,7 +25,20 @@ CHECK = ("SELECT count(*) AS n, sum(id) AS ids, sum(price) AS prices, min(day) A
          "count(name) AS names FROM t")
 
 
-def build_lake(out_dir: Path, warehouse: Path) -> tuple[Settings, tuple]:
+# Valid in Postgres and MySQL. "a_b" and "A_b_" are taken, so "a b" and "a-b" need other names in an Avro file.
+ODD_NAMES = ["id", "a b", "a_b", "a-b", "A_b_", "2024", "é", "q\"x'`y", "naïve.col", "select", "\\n"]
+
+
+def write_odd_names(con, folder, fmt, names=ODD_NAMES):
+    """A table "odd" with one row, 0, 1, 2, ..., under these names."""
+    columns = ", ".join(f"{i}::INTEGER AS {formats.quote(n)}" for i, n in enumerate(names))
+    dest = formats.location(folder, fmt, "odd")
+    formats.write(con, f"SELECT {columns}", fmt, dest, 1024**2)
+    return dest
+
+
+def build_lake(out_dir: Path, warehouse: Path, odd_names: bool = False) -> tuple[Settings, tuple]:
+    """The table `t` in every format, and with `odd_names` the table `odd` in Avro."""
     s = Settings(dsn="", schema="public", home=out_dir.parent, out_dir=out_dir,
                  warehouse=warehouse, namespace="public")
     con = duckdb.connect()
@@ -41,6 +54,10 @@ def build_lake(out_dir: Path, warehouse: Path) -> tuple[Settings, tuple]:
             options={"partition_by": part, "transform": "year" if part else None},
             rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
             metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"], write_seconds=0.0))
+    if odd_names:
+        catalog.record(s.warehouse, catalog.Conversion(
+            source_table="odd", format="avro", location=str(write_odd_names(con, s.out_dir, "avro")), options={}, rows=1,
+            data_files=1, data_bytes=0, file_sizes=[], metadata_files=0, metadata_bytes=0, write_seconds=0.0))
     tableformats.register(s, "t", "iceberg")
     tableformats.register(s, "t", "delta")
     return s, con.execute(CHECK).fetchall()[0]

@@ -38,6 +38,11 @@ def build_dsn(url: str, password: str | None = None) -> str:
     return make_conninfo("", **parts)
 
 
+def schema_in(url: str) -> str:
+    """Always "": a Postgres URL names a database, and the schema inside it is given separately."""
+    return ""
+
+
 def identity(dsn: str, schema: str) -> tuple[str, str, str]:
     """(host, port, dbname) a DSN points at, with libpq's defaults filled in."""
     import os

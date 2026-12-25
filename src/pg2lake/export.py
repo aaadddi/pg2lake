@@ -60,15 +60,19 @@ def _quote(name: str) -> str:
 # every format, so all copies of a table have the same columns and answer the same SQL.
 _AS_TEXT = ("UUID", "ENUM", "INTERVAL", "TIME", "BIT", "HUGEINT", "UHUGEINT", "BIGNUM")
 _AS_JSON = ("STRUCT", "MAP", "UNION")
+# Unsigned integers (MySQL) -> the smallest signed type that holds every value: ORC, Avro and Iceberg have no
+# unsigned ones.
+_SIGNED = {"UTINYINT": "SMALLINT", "USMALLINT": "INTEGER", "UINTEGER": "BIGINT", "UBIGINT": "DECIMAL(20,0)"}
 
 
 def portable_columns(con, src: str, src_types: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     """Which columns of `src` need converting, as ({column: SQL expression}, {column: note}).
 
     uuid, enum, time and interval become text; arrays and composite types become JSON text.
-    A Postgres `numeric` without precision is read by DuckDB as DOUBLE (about 15 significant
-    digits): nothing to cast, but it is noted, because it is the one conversion that can lose
-    digits. MySQL's DECIMAL always carries a precision, so this doesn't apply there.
+    Unsigned integers become the next larger signed type.
+    A Postgres `numeric` without precision, or a MySQL `decimal` of more than 38 digits, is read by
+    DuckDB as DOUBLE (about 15 significant digits): nothing to cast, but it is noted, because it is
+    the one conversion that can lose digits.
     """
     exprs, notes = {}, {}
     for name, typ, *_ in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall():
@@ -77,6 +81,10 @@ def portable_columns(con, src: str, src_types: dict[str, str]) -> tuple[dict[str
             exprs[name], notes[name] = f"CAST(to_json({q}) AS VARCHAR)", f"{src_type} → JSON text"
         elif typ.split("(")[0].split(" ")[0] in _AS_TEXT:
             exprs[name], notes[name] = f"CAST({q} AS VARCHAR)", f"{src_type} → text"
+        elif typ in _SIGNED:
+            exprs[name], notes[name] = f"CAST({q} AS {_SIGNED[typ]})", f"unsigned {src_type} → {_SIGNED[typ].lower()}"
+        elif typ == "DOUBLE" and src_type == "decimal":
+            notes[name] = "decimal of more than 38 digits → double (about 15 digits)"
         elif typ == "DOUBLE" and src_type == "numeric":
             notes[name] = "numeric without precision → double (about 15 digits)"
     return exprs, notes

@@ -8,6 +8,7 @@ Each `<kind>.py` module provides:
     LABEL                               display name, e.g. "Postgres"
     DEFAULT_PORT                        used when a DSN doesn't specify one
     build_dsn(url, password=None) -> str              normalise a URL / key=value string
+    schema_in(url) -> str                              the schema a URL names, "" if it can't or doesn't
     identity(dsn, schema) -> (host, port, db)          db falls back to `schema` if the DSN has none
     describe(dsn, schema) -> str                       "user@host:port/db", for display
     without_password(dsn) -> str                       the same DSN, safe to write to disk

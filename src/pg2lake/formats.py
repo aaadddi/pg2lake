@@ -16,6 +16,7 @@ not, so they are scanned through pyarrow.dataset (`read_via` says so; timings in
 """
 
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -227,8 +228,48 @@ def _write_arrow(con, query, dest, target_bytes, _) -> int:
     return rows
 
 
+# The attribute of an Avro field that holds the column's real name, when Avro doesn't allow it.
+AVRO_NAME = "pg2lake_name"
+
+
+def avro_safe_names(names: list[str]) -> list[str]:
+    """The name of each column inside an Avro file, where only letters, digits and _ are allowed. Names that are
+    allowed stay as they are; the others get _ for each bad character, and a number if that name is taken."""
+    def allowed(name: str) -> bool:
+        return re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is not None
+
+    taken = {n.lower() for n in names if allowed(n)}        # DuckDB ignores case in column names
+    out = []
+    for name in names:
+        safe = name
+        if not allowed(name):
+            base = re.sub(r"[^A-Za-z0-9_]", "_", name)
+            base = safe = f"_{base}" if not base or base[0].isdigit() else base
+            n = 2
+            while safe.lower() in taken:
+                safe, n = f"{base}_{n}", n + 1
+            taken.add(safe.lower())
+        out.append(safe)
+    return out
+
+
+def avro_renames(dest: Path) -> list[tuple[str, str]]:
+    """[(name in the files, real name)] for every column of an Avro copy, or [] if all are the same."""
+    import fastavro
+
+    path = next(iter(sorted(dest.glob("*.avro"))), None)
+    if path is None:
+        return []
+    with open(path, "rb") as f:
+        fields = fastavro.reader(f).writer_schema["fields"]
+    if not any(AVRO_NAME in x for x in fields):
+        return []
+    return [(x["name"], x.get(AVRO_NAME, x["name"])) for x in fields]
+
+
 def avro_schema(schema: pa.Schema, name: str = "row") -> dict:
-    """Arrow schema -> Avro record schema. Every field is nullable (DuckDB doesn't carry NOT NULL)."""
+    """Arrow schema -> Avro record schema. Every field is nullable (DuckDB doesn't carry NOT NULL).
+    A column whose name Avro doesn't allow gets a safe one, with the real name next to it (AVRO_NAME)."""
 
     def avro_type(t: pa.DataType):
         """Avro type for one Arrow type, as a nullable union ["null", type]."""
@@ -256,19 +297,21 @@ def avro_schema(schema: pa.Schema, name: str = "row") -> dict:
             return "bytes"
         raise ValueError(f"No Avro mapping for Arrow type {t} yet")
 
-    fields = [{"name": f.name, "type": ["null", avro_type(f.type)], "default": None} for f in schema]
+    fields = [{"name": safe, "type": ["null", avro_type(f.type)], "default": None}
+              | ({AVRO_NAME: f.name} if safe != f.name else {})
+              for f, safe in zip(schema, avro_safe_names(schema.names))]
     return {"type": "record", "name": name, "fields": fields}
 
 
 def _avro_rows(batch: pa.RecordBatch) -> list[dict]:
-    """Rows for fastavro. Timestamps are passed as their raw microseconds since the epoch,
+    """Rows for fastavro, under the names used in the file. Timestamps are passed as their raw microseconds since the epoch,
     so no Python datetime (and no local-time-zone guess for naive values) is involved."""
     cols = []
     for f, col in zip(batch.schema, batch.columns):
         if pa.types.is_timestamp(f.type):
             col = col.cast(pa.timestamp("us", tz=f.type.tz)).cast(pa.int64())
         cols.append(col)
-    return pa.RecordBatch.from_arrays(cols, names=batch.schema.names).to_pylist()
+    return pa.RecordBatch.from_arrays(cols, names=avro_safe_names(batch.schema.names)).to_pylist()
 
 
 def _write_avro(con, query, dest, target_bytes, _) -> int:
@@ -393,6 +436,11 @@ def measure(fmt: str, dest: Path) -> dict:
 
 # ---------------------------------------------------------------- reading in DuckDB
 
+def quote(name: str) -> str:
+    """Quote an identifier for DuckDB (double quotes, embedded quotes doubled)."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: str) -> str:
     """A FROM-clause expression that reads the dataset at `dest` on `con`.
 
@@ -407,7 +455,10 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
         # Explicit list: a Delta registration adds _delta_log/ here, whose checkpoints are .parquet too.
         return f"read_parquet({parquet_files(dest)!r}, hive_partitioning = false)"
     if fmt == "avro":
-        return f"read_avro({files})"
+        renames = avro_renames(dest)
+        if not renames:
+            return f"read_avro({files})"
+        return f"(SELECT {', '.join(f'{quote(a)} AS {quote(b)}' for a, b in renames)} FROM read_avro({files}))"
     if fmt == "vortex":
         return f"read_vortex({files})"
     if fmt == "lance":
@@ -415,7 +466,7 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
     import pyarrow.dataset as pads
 
     con.register(alias, pads.dataset(str(dest), format="ipc" if fmt == "arrow" else "orc"))
-    return '"' + alias.replace('"', '""') + '"'
+    return quote(alias)
 
 
 def parquet_files(dest: Path) -> list[str]:

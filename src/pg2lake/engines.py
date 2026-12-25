@@ -25,7 +25,7 @@ from . import catalog
 from .compare import MAX_ROWS, RunResult, check_sql, run_lakehouse
 from .config import Settings
 from .export import PART_COL
-from .formats import FORMATS, parquet_files
+from .formats import FORMATS, avro_renames, parquet_files
 
 ENGINE_LABELS = {"duckdb": "DuckDB", "clickhouse": "ClickHouse", "spark": "Spark"}
 
@@ -115,6 +115,11 @@ def _ch_str(s: str) -> str:
     return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def _ch_name(name: str) -> str:
+    """A ClickHouse identifier (backslashes and backquotes escaped)."""
+    return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
+
 # chDB runs one embedded server per process, bound to the path of the first session, so every
 # ClickHouseEngine shares this session (and its lock) and rebuilds the views on it.
 _CH_LOCK = threading.Lock()
@@ -163,8 +168,11 @@ class ClickHouseEngine(Engine):
                 pattern = f"{root}/{PART_COL}=*/*.parquet" if partitioned else f"{root}/*.parquet"
             else:
                 pattern = f"{root}/*{FORMATS[c.format].extension}"
+            columns = "*"
+            if c.format == "avro" and (renames := avro_renames(root)):
+                columns = ", ".join(f"{_ch_name(a)} AS {_ch_name(b)}" for a, b in renames)
             self._view(c.format, c.source_table,
-                       f"SELECT * FROM file({_ch_str(pattern)}, {CLICKHOUSE_FORMATS[c.format]}) "
+                       f"SELECT {columns} FROM file({_ch_str(pattern)}, {CLICKHOUSE_FORMATS[c.format]}) "
                        "SETTINGS use_hive_partitioning = 0")
 
         from . import lakehouse, tableformats
@@ -295,9 +303,14 @@ class SparkEngine(Engine):
         self._active: str | None = None
         read = self.spark.read
 
+        def load_avro(folder: str):
+            """The Avro files, with the columns' real names (formats.avro_renames)."""
+            df, renames = read.format("avro").load(folder), avro_renames(Path(folder))
+            return df.toDF(*(real for _, real in renames)) if renames else df
+
         for c in catalog.current(settings.warehouse):
             loader = {"parquet": read.parquet, "orc": read.orc,
-                      "avro": lambda p: read.format("avro").load(p)}.get(c.format)
+                      "avro": load_avro}.get(c.format)
             if loader:
                 self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p), c.location)
 
