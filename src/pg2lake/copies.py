@@ -95,6 +95,7 @@ def _view(c: Copy) -> str:
 def preview(duck, c: Copy, limit: int = 100):
     """The first rows, as an Arrow table."""
     with duck.lock:
+        duck.refresh()
         return duck.con.sql(f"SELECT * FROM {_view(c)} LIMIT {int(limit)}").to_arrow_table()
 
 
@@ -115,6 +116,7 @@ def download(duck, c: Copy) -> bytes:
         with tempfile.TemporaryDirectory(prefix="pg2lake-download-") as tmp:
             dest = Path(tmp) / "table.parquet"
             with duck.lock:
+                duck.refresh()
                 duck.con.execute(f"COPY (SELECT * FROM {_view(c)}) TO '{dest}' (FORMAT parquet, COMPRESSION zstd)")
             return dest.read_bytes()
     if c.parts:

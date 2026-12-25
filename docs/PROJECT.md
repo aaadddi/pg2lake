@@ -30,7 +30,7 @@ Plain Postgres → Iceberg export is a crowded space. Three things are meant to 
 | Area | State |
 |---|---|
 | Six file formats: Parquet, ORC, Avro, Vortex, Lance, Arrow IPC | Working |
-| Copies in S3, and services like it | Working for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Tested with SeaweedFS, not yet with AWS itself |
+| Copies in S3, and services like it | Working for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Tested with AWS and SeaweedFS |
 | Table formats: Iceberg and Delta over the Parquet copy; Lance is its own | Working |
 | Engines: DuckDB, ClickHouse (chDB), Spark (Docker) | Working |
 | Verify | Working for Postgres and MySQL, row by row ([section 9](#9-verification)) |
@@ -305,7 +305,7 @@ These need a server, and are skipped without one:
 | `test_spark.py` | `docker compose up -d spark` |
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
-| `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json` |
+| `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
 
 So the default test run never reads from a real source database. The interface tests run pages without a browser, and there is no CI.
 

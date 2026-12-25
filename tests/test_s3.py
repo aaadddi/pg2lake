@@ -1,7 +1,7 @@
 """Copies in S3, against a real S3-compatible server.
 
 Set PG2LAKE_TEST_S3 to a disposable one, as http://ACCESS_KEY:SECRET_KEY@host:port (keys percent-encoded). For example,
-SeaweedFS in Docker: see docs/PROJECT.md, "Tests". The tests make a bucket of their own.
+SeaweedFS in Docker: see docs/PROJECT.md, "Tests". The tests make a bucket of their own. Or set it to s3://bucket/folder in a real AWS bucket, with the login in AWS_ACCESS_KEY_ID and so on.
 """
 
 import io
@@ -25,12 +25,15 @@ needs_s3 = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_S3 to a disposab
 ON_S3 = [f for f in formats.FORMATS if f not in s3_copies.UNREADABLE]
 ROWS = 3000
 AWS = ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN", "REGION", "DEFAULT_REGION", "ENDPOINT_URL", "ENDPOINT_URL_S3")
+OWN_LOGIN = {k: v for k, v in os.environ.items() if k in {f"AWS_{a}" for a in AWS}}
 
 
 @pytest.fixture(autouse=True)
-def no_login(monkeypatch):
+def no_login(monkeypatch, tmp_path):
     """Never the login of whoever runs the tests."""
-    for k in AWS:
+    for k in ("CONFIG_FILE", "SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(f"AWS_{k}", str(tmp_path / "none"))
+    for k in ("PROFILE", *AWS):
         monkeypatch.delenv(f"AWS_{k}", raising=False)
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
 
@@ -43,7 +46,18 @@ def settings(tmp_path):
 
 @pytest.fixture
 def folder(monkeypatch):
-    """A folder in a new bucket, with the login in the environment."""
+    """A new folder, with the login in the environment. On a server, in a new bucket. For s3://bucket/folder, inside that
+    folder of a real bucket, using the AWS_ variables the tests were started with; its files are deleted afterwards."""
+    if s3.is_s3(URL):
+        for k, value in OWN_LOGIN.items():
+            monkeypatch.setenv(k, value)
+        place = f"{s3.clean(URL)}/{uuid.uuid4().hex[:10]}/my lake"
+        yield place
+        monkeypatch.undo()
+        for k, value in OWN_LOGIN.items():
+            monkeypatch.setenv(k, value)
+        s3.delete_folder(place.rpartition("/")[0])
+        return
     u = urlparse(URL)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", unquote(u.username))
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", unquote(u.password))
@@ -53,7 +67,7 @@ def folder(monkeypatch):
     bucket = f"pg2lake-test-{uuid.uuid4().hex[:10]}"
     S3FileSystem(access_key=unquote(u.username), secret_key=unquote(u.password), scheme=u.scheme, region="us-east-1",
                  endpoint_override=f"{u.hostname}:{u.port}", allow_bucket_creation=True).create_dir(bucket)
-    return f"s3://{bucket}/my lake"
+    yield f"s3://{bucket}/my lake"
 
 
 @pytest.fixture
@@ -81,6 +95,16 @@ def convert(settings, con, folder, fmt, table="t", query=None, part=None):
     return c
 
 
+def leftovers(folder):
+    """Temporary files and folders in S3, and folders without files. s3.files doesn't list folders."""
+    from pyarrow.fs import FileSelector, FileType
+
+    found = s3.filesystem(folder).get_file_info(FileSelector(folder.removeprefix("s3://"), recursive=True))
+    files = [f.path for f in found if f.type == FileType.File]
+    return [f.path for f in found if ".pg2lake" in f.path
+            or f.type == FileType.Directory and not any(n.startswith(f.path + "/") for n in files)]
+
+
 CHECK = "SELECT count(*), sum(id), sum(price), min(day), max(day), max(name) FROM t"
 
 
@@ -94,7 +118,7 @@ def test_every_format_reads_back_exactly(settings, con, folder):
     for fmt in ON_S3:
         assert duck.run(CHECK, fmt, runs=1).rows == expected, fmt
         assert duck.run("SELECT * FROM t LIMIT 1", fmt, runs=1).columns == ["id", "name", "day", "price"]     # no folder column
-    assert not [n for n in s3.files(folder) if ".pg2lake" in n]                       # nothing temporary is left
+    assert leftovers(folder) == []                       # nothing temporary is left
     assert tableformats.status(settings, "t", "lance").ok
     assert {r["format"] for r in storage.report(settings, "t")} == set(ON_S3)
 
@@ -134,7 +158,7 @@ def test_a_failed_upload_keeps_the_earlier_copy(settings, con, folder, monkeypat
             convert(settings, con, folder, fmt, query="SELECT * FROM t WHERE id < 10")
         assert s3.files(c.location) == c.options["files"], fmt
         assert DuckDBEngine(settings).run("SELECT count(*) FROM t", fmt, runs=1).rows == [(ROWS,)]
-    assert not [n for n in s3.files(folder) if ".pg2lake" in n]
+    assert leftovers(folder) == []
 
 
 @needs_s3
@@ -167,10 +191,12 @@ def test_places_that_cannot_be_used(settings, con, folder, monkeypatch):
 def test_login_from_the_aws_credentials_file(settings, con, folder, tmp_path, monkeypatch):
     file = tmp_path / "credentials"
     file.write_text(f"[default]\naws_access_key_id = {os.environ['AWS_ACCESS_KEY_ID']}\n"
-                    f"aws_secret_access_key = {os.environ['AWS_SECRET_ACCESS_KEY']}\n")
+                    f"aws_secret_access_key = {os.environ['AWS_SECRET_ACCESS_KEY']}\n"
+                    + (f"aws_session_token = {token}\n" if (token := os.environ.get("AWS_SESSION_TOKEN")) else ""))
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(file))
     monkeypatch.delenv("AWS_ACCESS_KEY_ID")
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
     s3._client.cache_clear()
     for fmt in ON_S3:
         convert(settings, con, folder, fmt)
@@ -220,6 +246,46 @@ def test_other_engines_and_table_formats_say_why_not(settings, con, folder):
 
 
 # ---- without a server
+
+def test_login_of_the_aws_tool(tmp_path, monkeypatch):
+    """`aws login` can only be read through the tool. Its keys are kept until shortly before they end."""
+    tool, keys = tmp_path / "bin" / "aws", {"AccessKeyId": "one", "SecretAccessKey": "s", "SessionToken": "t"}
+    tool.parent.mkdir()
+
+    def answer(expires, code=0, **changed):
+        import json
+
+        text = json.dumps({**keys, **changed, "Expiration": expires})
+        tool.write_text(f"#!/bin/sh\necho x >> {tmp_path}/calls\necho '{text}'\nexit {code}\n")
+        tool.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{tool.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(s3, "_asked", {})
+    answer("2999-01-01T00:00:00+00:00")
+    assert s3._keys() == {"access_key_id": "one", "secret_access_key": "s", "session_token": "t"}
+    answer("2999-01-01T00:00:00+00:00", AccessKeyId="two")
+    assert s3.login_name() == "one" and len((tmp_path / "calls").read_text().split()) == 1     # not asked twice
+    s3._asked.update({k: (0, v) for k, (_, v) in s3._asked.items()})                            # it ended
+    assert s3.login_name() == "two"
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "mine")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s")
+    assert s3.login_name() == "mine"                                                           # keys of your own win
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID")
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+    s3._asked.clear()
+    answer("2999-01-01T00:00:00+00:00", code=1)
+    assert s3._keys() == {}                                                                    # signed out
+
+
+@needs_s3
+def test_a_new_login_reopens_the_copies(settings, con, folder, monkeypatch):
+    convert(settings, con, folder, "parquet")
+    duck, name = DuckDBEngine(settings), s3.login_name()
+    first = duck.con
+    duck.run("SELECT 1", "parquet", runs=1)
+    assert duck.con is first
+    monkeypatch.setattr(s3, "login_name", lambda: name + " renewed")
+    assert duck.run("SELECT count(*) FROM t", "parquet", runs=1).rows == [(ROWS,)] and duck.con is not first
 
 def test_addresses(settings):
     assert copy_destination.resolve(settings, " s3://my-bucket//a b/é/ ") == "s3://my-bucket/a b/é"

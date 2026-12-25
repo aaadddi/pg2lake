@@ -81,6 +81,10 @@ the path checks shared with replication in `folders.py`.
 - **Lance** refers to its files by name, so they keep theirs. Its version file goes last: that makes the new copy current.
 - The catalog holds each file's name and size (`options["files"]`). Only those are read, and a copy whose files are gone or
   changed is reported instead of queried.
+- **Login:** `s3.py` asks the AWS tool (`aws configure export-credentials`) when no keys are set, because pyarrow, DuckDB and Lance
+  can't read an `aws login` themselves. Those keys last about 15 minutes: they are renewed in time, and `DuckDBEngine.refresh`
+  opens the copies again. One file that takes longer than that to upload fails, and the earlier copy stays.
+- pyarrow can leave an empty `folder/` entry in a copy's folder. Readers ignore it.
 - Other programs that read the whole folder can see the old and the new files together for the seconds in between.
 - **Vortex** is refused: DuckDB's Vortex reader can't take the login. ClickHouse and Spark don't read copies in S3 yet, and
   Iceberg and Delta tables can't be made from them.

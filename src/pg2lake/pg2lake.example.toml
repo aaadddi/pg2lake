@@ -15,7 +15,7 @@ kind = "postgres"                                     # or "mysql"
 # warehouse = "/disk/warehouse"                       # only the Iceberg tables and the catalogs
 
 [s3]                                                  # for copies in s3://bucket/folder
-# Leave the keys out to use the login AWS's own tools use (~/.aws, or the role of the machine).
+# Leave the keys out to use the login AWS's own tools use (`aws login`, ~/.aws, or the role of the machine).
 # access_key_id = ""
 # secret_access_key = ''
 # session_token = ''                                  # only for temporary keys

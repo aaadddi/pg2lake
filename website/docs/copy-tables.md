@@ -54,7 +54,7 @@ pg2lake convert orders --formats all --folder s3://my-bucket/lake
 pg2lake verify orders
 ```
 
-`verify` reads every row back from S3. Credentials come from the `AWS_*` variables, then `[s3]` in the [settings file](commands.html#settings-file), then the AWS credential chain (`~/.aws`, or the machine's role). Set `endpoint` for an S3-compatible service.
+`verify` reads every row back from S3. Credentials come from the `AWS_*` variables, then `[s3]` in the [settings file](commands.html#settings-file), then the AWS CLI (`aws login`, SSO; set `AWS_PROFILE` for a named profile), then the AWS credential chain (`~/.aws`, or the machine's role). Temporary credentials from the CLI are renewed before they expire. Set `endpoint` for an S3-compatible service.
 
 - The bucket must exist, and the credentials need list, read, write and delete.
 - Works for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex is refused, because DuckDB's Vortex reader can't take the credentials.

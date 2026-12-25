@@ -5,9 +5,16 @@ A place is written "s3://bucket/folder". pyarrow's S3 client does the work here;
 Every function raises ValueError with a readable reason if S3 refuses.
 """
 
+import json
+import os
 import re
+import shutil
+import subprocess
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -61,11 +68,54 @@ def _region(name: str) -> str:
     return resolve_s3_region(name)
 
 
-def login(place: str) -> dict[str, str]:
-    """config.s3_login() with the region filled in."""
+_asked: dict[tuple, tuple[float, dict]] = {}     # which AWS login -> (when to ask again, its keys)
+_asking = threading.Lock()
+
+
+def _aws_tool_login() -> dict[str, str]:
+    """The keys AWS's command line tool is signed in with; {} without the tool or a login.
+
+    Other S3 clients can't read every kind of login the tool has, such as the one `aws login` makes. Its keys can last
+    only 15 minutes, so they are asked for again shortly before they end."""
+    which = tuple(os.environ.get(k, "") for k in ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "PATH"))
+    with _asking:
+        until, found = _asked.get(which, (0, {}))
+        if time.time() < until:
+            return found
+        found, until, tool = {}, time.time() + 20, shutil.which("aws")
+        if tool:
+            try:
+                out = subprocess.run([tool, "configure", "export-credentials", "--format", "process"],
+                                     capture_output=True, text=True, timeout=30)
+                keys = json.loads(out.stdout) if out.returncode == 0 else {}
+                if keys:
+                    found = {"access_key_id": keys["AccessKeyId"], "secret_access_key": keys["SecretAccessKey"]}
+                    if keys.get("SessionToken"):
+                        found["session_token"] = keys["SessionToken"]
+                    ends = datetime.fromisoformat(keys["Expiration"]).timestamp() if keys.get("Expiration") else time.time() + 420
+                    until = max(until, ends - 120)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+                found = {}
+        _asked[which] = until, found
+        return found
+
+
+def _keys() -> dict[str, str]:
+    """config.s3_login(), with the AWS tool's keys if it has none."""
     from .config import s3_login
 
     found = dict(s3_login())
+    return found if found.get("access_key_id") else found | _aws_tool_login()
+
+
+def login_name() -> str:
+    """Differs once the login has changed: whatever was opened with the earlier one must be opened again."""
+    return _keys().get("access_key_id", "")
+
+
+def login(place: str) -> dict[str, str]:
+    """_keys() with the region filled in."""
+    found = _keys()
     if not found.get("region"):
         with _readable_errors(place):
             found["region"] = "us-east-1" if found.get("endpoint") else _region(bucket(place))
@@ -135,6 +185,10 @@ def _readable_errors(place: str):
     except OSError as e:
         code = re.search(r"AWS Error (\w+)", str(e))
         why = REASONS.get(code[1]) if code else None
+        if re.search(r"Bucket '.*' not found", str(e)):
+            why = REASONS["NO_SUCH_BUCKET"]
+        if code and code[1] == "ACCESS_DENIED" and not _keys().get("access_key_id"):
+            why = "no S3 login was found, or it has ended. Sign in with `aws login`, or add keys to pg2lake.toml"
         raise ValueError(f"Can't use {place}: {why or str(e).splitlines()[0][:300]}") from None
 
 
@@ -177,11 +231,9 @@ def _each(action, items: list) -> None:
 
 def upload(folder: Path, names: list[str], place: str) -> None:
     """Send files of a local folder to `place`, under the same names."""
-    fs = filesystem(place)
-
     def send(name: str) -> None:
         """One file, in pieces."""
-        with open(folder / name, "rb") as source, fs.open_output_stream(f"{_key(place)}/{name}") as target:
+        with open(folder / name, "rb") as source, filesystem(place).open_output_stream(f"{_key(place)}/{name}") as target:
             while piece := source.read(BUFFER):
                 target.write(piece)
 
@@ -191,13 +243,22 @@ def upload(folder: Path, names: list[str], place: str) -> None:
 
 def copy(source: str, target: str, names: dict[str, str]) -> None:
     """Copy files inside S3: {name below `source`: name below `target`}. Nothing passes through this computer."""
-    fs = filesystem(target)
     with _readable_errors(target):
-        _each(lambda pair: fs.copy_file(f"{_key(source)}/{pair[0]}", f"{_key(target)}/{pair[1]}"), list(names.items()))
+        _each(lambda pair: filesystem(target).copy_file(f"{_key(source)}/{pair[0]}", f"{_key(target)}/{pair[1]}"), list(names.items()))
 
 
 def delete(place: str, names) -> None:
     """Delete these files below `place`."""
+    with _readable_errors(place):
+        _each(lambda name: filesystem(place).delete_file(f"{_key(place)}/{name}"), list(names))
+
+
+def delete_folder(place: str) -> None:
+    """Delete everything below `place`. Only for folders pg2lake made. Deleting file by file isn't enough: pyarrow then
+    leaves an empty "folder/" entry, which AWS shows as a 0-byte file."""
+    from pyarrow.fs import FileType
+
     fs = filesystem(place)
     with _readable_errors(place):
-        _each(lambda name: fs.delete_file(f"{_key(place)}/{name}"), list(names))
+        if fs.get_file_info(_key(place)).type == FileType.Directory:
+            fs.delete_dir(_key(place))

@@ -50,7 +50,7 @@ def publish(local: Path, folder: str, fmt: str, table: str) -> tuple[dict[str, i
         s3.delete(place, (set(names.values()) & set(s3.files(place))) - before)
         raise
     finally:
-        s3.delete(staging, s3.files(staging))
+        s3.delete_folder(staging)
     files = {(names | last)[n]: size for n, size in sizes.items()}
     return files, sorted(before - set(files))
 

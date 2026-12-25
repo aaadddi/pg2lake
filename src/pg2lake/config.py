@@ -154,7 +154,7 @@ def s3_login() -> dict[str, str]:
     """The S3 login and address: access_key_id, secret_access_key, session_token, region, endpoint, those that are set.
 
     AWS's own variables win over pg2lake.toml. The keys are taken from one place only, never mixed. Without any,
-    AWS's usual places are searched when connecting: ~/.aws, or the role of the machine.
+    s3.py asks AWS's command line tool, and then AWS's usual places: ~/.aws, or the role of the machine.
     """
     env, file = os.environ, config_file.load(_START_DIR)["s3"]
     keys = {k: env.get(f"AWS_{k.upper()}", "") for k in ("access_key_id", "secret_access_key", "session_token")}

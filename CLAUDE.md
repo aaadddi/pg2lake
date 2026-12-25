@@ -113,7 +113,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `PG2LAKE_*`, file. No login or address of a database in the code: new secrets (S3, Snowflake) go in the file too. Its password
   is only used with its own `url`. The tests point `PG2LAKE_CONFIG` at an empty file (`tests/conftest.py`).
 
-- S3 copies (2026-12-25): `s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then AWS's own chain) and
+- S3 copies (2026-12-25): `s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then the `aws` tool, then AWS's own chain) and
   `s3_copies.py`. `Conversion.location` is then the text `s3://...`: never `Path()` it (it becomes `s3:/`), test `catalog.is_s3` first.
   Its files are in `options["files"]`. Only DuckDB reads them (`Engine.skipped` holds why the others don't); no Vortex, Iceberg or
   Delta there yet. Tests: `tests/test_s3.py` with `PG2LAKE_TEST_S3`.

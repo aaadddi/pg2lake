@@ -403,7 +403,10 @@ pg2lake verify orders            # reads every row back from S3
 
 The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. This works for
 Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex, Iceberg and Delta in S3, and reading there with ClickHouse
-or Spark, aren't supported yet. It is tested with an S3-compatible server, not yet with AWS itself.
+or Spark, aren't supported yet. It is tested with AWS and with an S3-compatible server.
+
+The simplest login is AWS's own tool: run `aws login`, and set `AWS_PROFILE` if you gave the profile a name. pg2lake asks the tool
+for a new key before the current one ends.
 
 ## Documentation
 

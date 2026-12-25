@@ -28,7 +28,7 @@ summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 | Concurrency | Nothing prevents two exports of the same table at once |
 | Spark | Sees only copies inside the repository clone |
 
-Not tested: S3 on AWS itself (only an S3-compatible server), Spark reading CDC tables, CDC on Postgres versions other than 17, and managed Postgres services.
+Not tested: Spark reading CDC tables, CDC on Postgres versions other than 17, and managed Postgres services.
 
 The [project notes](https://github.com/aaadddi/pg2lake/blob/main/docs/PROJECT.md#15-known-issues) track every known issue.
 

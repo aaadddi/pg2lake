@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import catalog
+from . import catalog, s3
 from .compare import MAX_ROWS, RunResult, check_sql, run_lakehouse
 from .config import LOCAL_SPARK, Settings, spark_url
 from .export import PART_COL
@@ -75,9 +75,23 @@ class DuckDBEngine(Engine):
 
     def __init__(self, settings: Settings):
         super().__init__(settings)
+        self.s3_login = None                      # the login the copies in S3 were opened with
+        self._connect()
+
+    def _connect(self) -> None:
+        """Open every copy."""
         from .lakehouse import connect_all
 
-        self.con, self.targets = connect_all(settings, self.problems)
+        if any(catalog.is_s3(c.location) for c in catalog.current(self.settings.warehouse)):
+            self.s3_login = s3.login_name()
+        self.problems.clear()
+        self.con, self.targets = connect_all(self.settings, self.problems)
+
+    def refresh(self) -> None:
+        """Open the copies again if the S3 login they were opened with was replaced: some last only 15 minutes."""
+        if self.s3_login is not None and self.s3_login != s3.login_name():
+            self.con.close()
+            self._connect()
 
     def close(self):
         """Close the DuckDB connection."""
@@ -86,6 +100,7 @@ class DuckDBEngine(Engine):
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
         """Run through compare.run_lakehouse with the search_path set to `target`."""
         with self.lock:
+            self.refresh()
             return run_lakehouse(self.con, sql, runs=runs, target=target, engine=engine_label, warmup=warmup)
 
 
