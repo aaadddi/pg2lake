@@ -1,47 +1,40 @@
-title: What is pg2lake?
-summary: A tool that copies database tables into fast files for reports, and proves the copies are right.
+title: Overview
+summary: pg2lake copies Postgres tables into open file and table formats, verifies the copies row by row, and keeps Iceberg copies current from the WAL.
 
-pg2lake runs on your own computer or server. You connect it to your database and choose some tables. It then does four things:
+## Components
 
-1. **Copies** the tables into files that are small and quick to read.
-2. **Checks** that every row in the copy matches the original.
-3. **Updates** the copy as your database changes, and records each change.
-4. **Looks after** the files, so they stay quick to read.
+| Command | Job | Mechanism |
+|---|---|---|
+| `convert` | Export tables to Parquet, ORC, Avro, Vortex, Lance or Arrow IPC | DuckDB's Postgres scanner; streamed in 131,072-row batches |
+| `register` | Create Iceberg or Delta tables over the Parquet files | PyIceberg `add_files`, delta-rs `convert_to_deltalake`; metadata only |
+| `verify` | Prove copies match the source | 64-bit hash per row, summed; plus aggregates computed by Postgres |
+| `cdc` | Apply inserts, updates, deletes and truncates to Iceberg | Logical replication slot, `pgoutput`, copy-on-write commits |
+| `doctor` | Score and compact Iceberg tables | Manifest and snapshot metadata; fingerprinted rewrites |
+| `query`, `bench` | Compare latency and results across engines | The same SQL on Postgres, DuckDB, ClickHouse (chDB) and Spark |
 
-You can use it in the browser, from the command line, or from Python.
+`sync` is `convert` to Parquet, `register` and `verify` in one command.
 
-## Why make a copy?
-
-Postgres stores data **row by row**. That is ideal for an app, which usually needs one customer or one order at a time.
-
-A report is different. "Total sales per month" needs only two columns, but from every row. A row-by-row database has to read a lot of data it doesn't need, on the same machine your app depends on.
-
-The files pg2lake writes are mostly stored **column by column**. A report reads only the columns it needs. Values in one column are also alike, so they compress well and the files are small.
-
-## Where does it fit?
+## Architecture
 
 ```diagram
-your app  ──▶  Postgres  ──▶  pg2lake  ──▶  files  ──▶  reports, dashboards, Python
-              (the original)               (the copy)
+Postgres / MySQL
+   │  DuckDB ATTACH ... (READ_ONLY)
+   ▼
+SELECT with type casts, partition column, ORDER BY
+   │
+   ├─ COPY ─────────▶ out/parquet/<table>/ ──▶ Iceberg   warehouse/<schema>/<table>/metadata/
+   │                                      └──▶ Delta     out/parquet/<table>/_delta_log/
+   └─ Arrow batches ─▶ out/<format>/<table>/   ORC, Avro, Lance, Arrow IPC (Vortex through COPY)
 ```
 
-Postgres stays the original, and your app doesn't change. The copy is only for reading.
+Everything runs in one Python process. State lives in two SQLite files under `warehouse/`: `catalog.db` is the Iceberg catalog, and `pg2lake.db` records conversions, registrations, benchmarks and the CDC pipeline.
 
-## Who is it for?
+## Files on disk
 
-- **App developers and small teams** whose reports slow down the main database.
-- **Data engineers** who need tables as Parquet, Iceberg or Delta, with proof that they are correct.
-- **Analysts and data scientists** who want to use DuckDB or Python instead of querying the live database.
-- **People who run Iceberg tables themselves** and want to know when a table needs attention.
+Each database gets its own project folder, `pg2lake-data/<host>-<db>-<schema>-<id>/`, unless you set `--home`. A folder is tied to one source, so a second database can't overwrite the first one's copies.
 
-You need to be comfortable with typing a few commands to install it. After that, most things can be done in the browser.
+Iceberg metadata and the catalog store absolute paths. Moving the folder breaks them. To relocate copies, convert again with `--folder`.
 
-## When should you not use it?
+## Status
 
-- Your reports are already quick. A copy is one more thing to look after.
-- You mostly look up single records. Postgres does that much faster than any file.
-- You need the copy in cloud storage today. Only local folders work for now.
-
-## Next step
-
-[Get started](get-started.html) takes you from installing to a checked copy. If a word is new to you, look at [Words explained](words.html).
+Version 0.1, alpha. Tested on Postgres 17, MySQL 8.4 and MariaDB 11. Read [Security and limits](safety-and-limits.html) before pointing it at production.

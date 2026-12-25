@@ -1,37 +1,32 @@
-title: The interface
-summary: What each page does. Everything runs on your computer and opens in your browser.
+title: Web UI
+summary: A local Streamlit app over the same functions as the CLI.
 
 ```bash
 pg2lake ui
 ```
 
-The interface is called **Dr. Lake**. Every page works the same way: the key numbers are at the top, lists are tables, and a button on each row opens the details.
+![Overview page listing three tables with their number of copies.](../assets/screens/overview.webp)
 
-![The Overview page: three tables in Postgres, all copied, with a list of tables and buttons for what to do next.](../assets/screens/overview.webp)
-
-## Connect a database
-
-The first page lists your connections. Click **New connection**, choose Postgres or MySQL, and fill in the address and password.
-
-The list is saved, but **passwords are not**. After you reload the page, pg2lake asks again.
-
-## The pages
-
-| Page | What you can do there |
+| Page | Equivalent |
 |---|---|
-| Overview | See your tables, their copies, and what to do next |
-| Tables | Look inside a copy, find its folder, download it, or update it |
-| Replication | Keep copies up to date automatically |
-| Snapshots | See your data as it was at an earlier moment, or take a snapshot now |
-| Changes | See what was added, changed and removed, with the old and new values |
-| Convert | Make copies, in any format and folder, and check them |
-| Storage | Compare the size and number of files of each copy with Postgres |
-| Doctor | See the health of each Iceberg table, and fix it |
-| Query | Run a question on Postgres and every copy, and compare |
-| Benchmark | Run all example questions, or open an earlier result |
+| Connections | `--url`, `--kind`, `--schema`. Saved without passwords |
+| Overview, Tables | `tables`, `catalog`; preview, file list and download per copy |
+| Replication | `cdc check`, `init`, `run`, `set`, `drop` |
+| Snapshots | `cdc snapshot`, `history`; browse the data at each version |
+| Changes | `cdc changes`, with charts, filters and the decoded WAL message |
+| Convert | `convert`, `register`, `verify` |
+| Storage | `storage` |
+| Doctor | `doctor`, `--dry-run`, `--apply` |
+| Query, Benchmark | `query`, `bench` |
 
-For MySQL, the pages that only work with Postgres say so.
+Partitioning can't be set in the UI. Use `convert --partition-by`.
 
-## Keep it private
+![Doctor page: the orders table scores 60 out of 100, with 36 data files and two findings.](../assets/screens/doctor.webp)
 
-The interface has no login. Anyone who can open it can read your data. Use it on your own computer, and **don't make it reachable from the internet or an office network**.
+## Security
+
+There is no authentication. Queries run on DuckDB copies can also read any file the process can, for example with `read_text('/etc/hosts')`. Bind it to localhost only, and use an SSH tunnel for remote access:
+
+```bash
+pg2lake ui --server.address localhost
+```

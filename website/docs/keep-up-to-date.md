@@ -1,117 +1,93 @@
-title: Keep copies up to date
-summary: Copy once, then let pg2lake apply every change from Postgres, and look up any change later.
-
-This is called change data capture, or CDC. After the first copy, pg2lake reads Postgres's own log of changes and applies them to an Iceberg copy. It doesn't read the whole table again.
-
-It works for **Postgres**, writing to **Iceberg** tables in a **local folder**.
-
-## Before you start
-
-Postgres must be set to record enough detail in its log. Ask pg2lake to look. This changes nothing:
+title: Change data capture
+summary: Replicate Postgres changes into Iceberg through a logical slot, with history and point-in-time snapshots.
 
 ```bash
-pg2lake cdc check orders
-```
-
-It lists what is ready and what is missing. The two most common things to fix:
-
-- **`wal_level` must be `logical`.** Change it with the command below, then restart Postgres. Hosted databases have a setting for it.
-- **Your user needs permission to replicate**, and must own the tables.
-
-```sql
-ALTER SYSTEM SET wal_level = 'logical';
-```
-
-Your tables **don't need a primary key**.
-
-## Set it up
-
-In the interface, open **Replication** and follow the steps. Or use the command line:
-
-```bash
+pg2lake cdc check orders customers
 pg2lake cdc init orders customers --every 60s
-```
-
-This makes the first copy. Then start the updates, and leave this running:
-
-```bash
 pg2lake cdc run
 ```
 
-To catch up just once, for example from your own scheduler, use `pg2lake cdc run --once`.
+`check` only reads. `init` creates the publication and slot, and takes the first snapshot. `run` applies changes on the interval until stopped. Use `run --once` from cron or an orchestrator.
 
-If you start the schedule in the browser, it keeps running after you close the page. It doesn't start again by itself after the computer restarts.
+## Requirements
 
-> **If you stop using it, run `pg2lake cdc drop`.** Postgres keeps its log until pg2lake has read it. If nobody reads it, the log grows until the disk is full. `drop` tells Postgres to stop waiting. Your copies stay.
+- Postgres 12 or later with `wal_level = logical` (needs a restart) and a free replication slot. Tested on 17.
+- A role with `REPLICATION` (`rds_replication` on RDS) that owns the tables and has `CREATE` on the database.
+- Ordinary logged tables. Partitioned tables, generated columns and active row-level security are refused.
+- Supported column types. `interval`, ranges, composite and geometric types, `money`, domains, and arrays other than integer, text and boolean are refused.
 
-## What it changes in your database
+`cdc check` reports each of these per table.
 
-Setting up is the only time pg2lake writes to your database, and it never touches your data. It adds:
+## What it writes to Postgres
 
-- a **publication**: the list of tables to follow;
-- a **replication slot**: a bookmark for how far pg2lake has read;
-- for tables without a usable key, a setting that makes Postgres log complete rows. Postgres's log grows a little faster with it.
+One publication and one slot. Tables without a usable primary key also get `REPLICA IDENTITY FULL`, set before the table is published so application updates never fail. In a test with 40,278 updates on `lineitem`, that added 25% more WAL.
 
-`pg2lake cdc drop` removes the first two and puts the setting back.
+`pg2lake cdc drop` removes the publication and slot, and restores the replica identity.
 
-## See what changed
+> **An idle slot retains WAL until the disk fills.** If you stop running `cdc run`, run `cdc drop`. `cdc status` shows how much WAL the slot is holding. Setting `max_slot_wal_keep_size` in Postgres puts a limit on it; if the slot is invalidated, you need a new snapshot.
 
-The **Changes** page shows how many rows were added, changed and removed. Click through to a single change:
+## Consistency
 
-![The Changes page: 1,200 rows inserted, 451 updated and 81 deleted, with a chart over time and a table per database table.](../assets/screens/changes.webp)
+1. The slot is created first and exports a snapshot. The initial copy is read in that snapshot, so there is no gap or overlap with the WAL.
+2. Each round peeks at whole committed transactions and folds them to the final state per key.
+3. Each table's changes and the LSN are committed in one Iceberg commit.
+4. The slot advances only after every table has committed.
 
-For each change you see:
+| Crash | On the next run |
+|---|---|
+| During the first snapshot | `init` starts over and removes the old slot and publication |
+| Before a table's commit | The changes are read again; unreferenced files are cleaned up later |
+| After some tables committed | Changes replay; each table skips those at or below its own LSN |
 
-- when it happened, by Postgres's clock;
-- the old and the new values;
-- the original entry from Postgres's log, as proof.
+Tables commit separately. After a crash, two tables can sit at different LSNs until the next run.
 
-On the command line, this shows the history of order 42:
+Schema changes stop replication with the reason. Recover with `cdc drop`, then `cdc init --replace`.
+
+## Tables without a primary key
+
+These work. Each batch is reduced to how many copies of each distinct row were added or removed, so duplicates and NULLs are handled. If a removed row isn't in the copy, replication stops with an error instead of drifting.
+
+## Change log and snapshots
 
 ```bash
 pg2lake cdc changes orders --key 42
-```
-
-```text
-2026-12-25 14:17:57 IST  update    key {'id': '42'}  transaction 805
-    status: 'shipped' -> 'returned'
-    quantity: '2' -> '1'
-```
-
-## Go back to an earlier moment
-
-A snapshot is your tables as they were at one moment. pg2lake takes one each time it finds changes. You can also take one yourself, for example before a big import:
-
-```bash
 pg2lake cdc snapshot --name "before import"
+pg2lake cdc history
 ```
 
-Open the **Snapshots** page to see the data as it was.
+Each change is logged with its operation, key, before and after rows, commit time, transaction ID, LSN and the raw `pgoutput` message. Postgres doesn't send old values for keyed tables, so "before" comes from the copy.
 
-![The Snapshots page: a list of four snapshots with their time and number of changes, one of them named Before the sale.](../assets/screens/snapshots.webp)
+![Changes page: 1,200 rows inserted, 451 updated and 81 deleted, with totals per table.](../assets/screens/changes.webp)
 
-| What | Kept for | Change it with |
+Scheduled snapshots are Iceberg versions and expire. Manual ones are protected by an Iceberg tag.
+
+| Data | Default retention | Option |
 |---|---|---|
-| Data of automatic snapshots | 1 hour | `--retention` |
-| Data of your own snapshots | Until you delete them | |
-| The list of snapshots and changes | 30 days | `--history` |
+| Scheduled snapshots | 1 hour | `--retention` |
+| Manual snapshots | until deleted | |
+| Snapshot records and change log | 30 days | `--history` |
 
 ```bash
 pg2lake cdc set --every 15m --retention 1d --history 90d
 ```
 
-> **Deleted data stays in the history.** If a customer is deleted in Postgres, their old values remain in the change history until its time is up. Choose a shorter `--history` if personal data must go sooner.
+Rows deleted in Postgres stay in the change log for the `--history` period. Set it to match your data-retention rules. The log isn't signed: anyone with write access to `warehouse/` can alter it.
 
-## If something goes wrong
+## Cost
 
-**The computer crashed.** Start it again. Each table remembers how far it got, so nothing is missed or applied twice.
+6 million rows, 5 columns, keyed; Postgres 17 in Docker on an Apple silicon laptop, one run each:
 
-**The structure of a table changed.** If someone adds or renames a column, updates stop with a message instead of guessing. Set it up again with `pg2lake cdc drop`, then `pg2lake cdc init orders --replace`.
+| `cdc run --once` after | Time | Peak memory | Files rewritten | Written |
+|---|---|---|---|---|
+| 1 updated row | 1.0 s | 1.0 GB | 1 | 68 MB |
+| 10,000 inserts | 0.7 s | 240 MB | 0 | 29 KB |
+| 1,000 scattered updates | 1.4 s | 540 MB | 8 | 144 MB |
+| 1,000,000 updates in one transaction | 12.6 s | 2.9 GB | 5 | 72 MB |
 
-**The disk with the copies is missing.** Updates wait, and Postgres keeps its log meanwhile. They continue when the disk is back.
+- **Copy-on-write.** PyIceberg can't write delete files, so an update rewrites every data file it touches. The file target is 64 MB to limit this; change it with `--target-file-size` at `init`.
+- **A transaction is held in memory** until it is applied.
+- **Small files accumulate**, one or more per run with changes. Run [`doctor --apply`](doctor.html) between rounds.
 
-## What it can't do yet
+## Running it as a service
 
-- Write to Amazon S3 or Google Cloud Storage, or read changes from MySQL.
-- Follow partitioned tables, tables with generated columns, or a few column types such as `interval` and ranges. `cdc check` tells you.
-- Change part of a file. One changed row means one file is written again, so updates spread over a huge table take more work.
+`cdc run` is a foreground process, so any supervisor works. A schedule started from the web UI is a separate process that survives closing the browser, but not a reboot.

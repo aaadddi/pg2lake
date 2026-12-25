@@ -389,7 +389,7 @@ wins over the file.
 
 ## Documentation
 
-The website, with a guide in plain language, is in [website/](website/): `uv run --no-project website/build.py` builds it into
+The website, with the user documentation, is in [website/](website/): `uv run --no-project website/build.py` builds it into
 `website/_site`, and `.github/workflows/website.yml` publishes it to GitHub Pages from `main`.
 
 - [docs/PROJECT.md](docs/PROJECT.md): **start here**: how everything works, known issues, what is left, what CDC needs

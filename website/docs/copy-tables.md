@@ -1,112 +1,78 @@
-title: Copy your tables
-summary: Choose tables, a format and a folder. pg2lake reads your database and writes the files.
-
-## Make a copy
+title: Export and layout
+summary: Write tables to any supported format, control the file layout, and register Iceberg or Delta metadata.
 
 ```bash
-pg2lake convert orders customers
-```
-
-That writes Parquet files. To choose other formats, list them, or use `all`:
-
-```bash
-pg2lake convert orders --formats parquet,orc
-```
-
-In the interface, use the **Convert** page.
-
-If a copy fails halfway, your previous copy stays as it was. New files only replace the old ones once they are complete.
-
-## Which format should I choose?
-
-**Start with Parquet.** It is the default, it is small, and nearly every data tool reads it. Iceberg and Delta tables also need it.
-
-| Format | Choose it when |
-|---|---|
-| Parquet | You want one safe choice for reports |
-| ORC | Your other tools already use ORC, such as Hive |
-| Avro | Another system asks for it. It is slow to write and to query |
-| Vortex | You want the fastest DuckDB queries and don't need other engines |
-| Lance | You work with machine learning tools that use Lance |
-| Arrow IPC | You load data straight into Python or R |
-
-This is how much space 6 million order lines took. In Postgres, with indexes, they took 938.6 MB.
-
-| Format | Size | Compared with Postgres | Time to write |
-|---|---|---|---|
-| Parquet | 141.5 MB | 6.6 times smaller | 2.8 s |
-| ORC | 151.4 MB | 6.2 times smaller | 5.0 s |
-| Vortex | 160.7 MB | 5.8 times smaller | 7.3 s |
-| Avro | 226.2 MB | 4.2 times smaller | 90.2 s |
-| Arrow IPC | 228.9 MB | 4.1 times smaller | 4.4 s |
-| Lance | 268.4 MB | 3.5 times smaller | 4.7 s |
-
-## Turn it into a table
-
-A folder of Parquet files is just files. Iceberg and Delta add the information that makes them a proper table for other tools:
-
-```bash
+pg2lake convert orders customers --formats parquet,orc
+pg2lake convert orders --partition-by ordered_on --transform year --sort-by ordered_on
 pg2lake register orders --as all
 ```
 
-This doesn't copy your data again. Both use the Parquet files you already have.
+## Layout options
 
-If you copy the table to Parquet again, the old Iceberg or Delta table no longer fits the new files. pg2lake notices, stops using it, and asks you to register it again.
-
-## Copy, register and check in one go
-
-```bash
-pg2lake sync orders
-```
-
-`sync` makes the Parquet copy, registers it as an Iceberg table, and [checks every row](check-copies.html).
-
-## Arrange the files for your reports
-
-Two choices make reports faster. Both are optional.
-
-**Sort** by the column your reports filter on most. Similar values then sit together, and a report can skip the rest:
-
-```bash
-pg2lake convert orders --sort-by ordered_on
-```
-
-**Partition** a large table by date, so each year, month or day gets its own folder. This works for Parquet:
-
-```bash
-pg2lake convert orders --partition-by ordered_on --transform year
-```
-
-Don't split too finely. A small table split by month gives you many tiny files, which is worse than not splitting at all. If in doubt, use `year`, or leave it out. [The doctor](doctor.html) tells you if you went too far.
-
-pg2lake starts a new file at about 256 MB. Change that with `--target-file-size`.
-
-## Choose the folder
-
-Copies go into `pg2lake-data`, with a separate folder for each database. To put them somewhere else, such as another disk:
-
-```bash
-pg2lake convert orders --folder /Volumes/Data/copies
-```
-
-## Values that are stored differently
-
-Files support fewer kinds of values than Postgres does. pg2lake converts these, and tells you when it does:
-
-| In Postgres | In the copy |
+| Option | Effect |
 |---|---|
-| `uuid`, `enum`, `time`, `interval` | Text |
-| Lists (arrays) and composite types | Text in JSON form |
-| `numeric` without a fixed size | A decimal number with about 15 digits |
+| `--target-file-size` | Rolls to a new file at this size. Default `256MB`. Files roll between batches, so very small targets overshoot |
+| `--partition-by`, `--transform` | Hive folders by `year`, `month`, `day` or `identity`. Parquet only |
+| `--sort-by` | `ORDER BY` before writing, which tightens min/max statistics for file and row-group skipping |
+| `--folder` | Destination root. The default is `out/` in the project folder |
 
-> **Only the last one can lose anything.** If you store very long numbers, give the column a fixed size, such as `numeric(20, 4)`. It is then copied exactly.
+Prefer coarse partitions. TPC-H `lineitem` at SF1 split by month produces 84 files averaging 1.7 MB. By year, it produces 7 files of 20 MB.
 
-## Copy from MySQL or MariaDB
+## Formats
 
-Add `--kind mysql`, and name the database with `--schema`:
+6,001,215 `lineitem` rows; 938.6 MB in Postgres with indexes.
+
+| Format | Size | Ratio | Write time | Writer |
+|---|---|---|---|---|
+| Parquet (by year) | 141.5 MB | 6.6× | 2.8 s | DuckDB `COPY`, zstd |
+| ORC | 151.4 MB | 6.2× | 5.0 s | pyarrow, zstd |
+| Vortex | 160.7 MB | 5.8× | 7.3 s | DuckDB vortex extension |
+| Avro | 226.2 MB | 4.2× | 90.2 s | fastavro, deflate |
+| Arrow IPC | 228.9 MB | 4.1× | 4.4 s | pyarrow, zstd |
+| Lance | 268.4 MB | 3.5× | 4.7 s | pylance |
+
+Avro is slow because fastavro encodes one row at a time in Python.
+
+## Iceberg and Delta
+
+`register` adds metadata over the existing Parquet copy. Both formats share those files.
+
+| | Iceberg | Delta |
+|---|---|---|
+| Library | PyIceberg `add_files` | delta-rs `convert_to_deltalake` |
+| Metadata location | `warehouse/<schema>/<table>/metadata/` | `_delta_log/` in the Parquet folder |
+| Min/max for text columns | yes | no, so string predicates can't skip files |
+
+Converting to Parquet again replaces the files, often under the same names. Old metadata would then describe files that no longer exist, and file skipping could return wrong results. pg2lake compares file sizes and conversion IDs, marks such tables `stale` or `broken`, and leaves them out of queries until you register again.
+
+Re-registering Iceberg also discards a [`doctor --apply`](doctor.html) rewrite.
+
+## Type mapping
+
+Applied identically in every format, and reported by `convert`:
+
+| Source type | Stored as |
+|---|---|
+| `uuid`, enum, `time`, `interval`, `bit` | text |
+| Arrays, composite types | JSON text |
+| `numeric` without a precision | double. **Lossy** past about 15 digits; declare `numeric(p, s)` to keep it exact |
+| MySQL unsigned integers | the next larger signed type; 64-bit becomes `decimal(20,0)` |
+| MySQL `tinyint(1)`, `boolean` | small integer, since the column can hold values other than 0 and 1 |
+| MySQL `timestamp` | UTC |
+| MySQL zero dates (`0000-00-00`) | `NULL`, without a warning |
+
+Some formats return a different type for the same value: ORC timestamps come back in nanoseconds, Avro `smallint` as `integer`, and Avro `timestamptz` as a UTC timestamp without a zone.
+
+## Atomicity
+
+Each conversion writes to a hidden sibling folder and swaps it in at the end. A failed run leaves the previous copy in place. A killed process can leave a `.<table>.writing-<pid>` folder behind, which you can delete.
+
+Tables are exported one at a time, not in a shared snapshot, so two tables can reflect different moments. [CDC](keep-up-to-date.html) takes its first snapshot of all tables at one LSN.
+
+## MySQL and MariaDB
 
 ```bash
-pg2lake convert orders --kind mysql --url "mysql://me@localhost:3306" --schema shop -W
+pg2lake convert orders --kind mysql --url "mysql://me@db.example.com:3306/shop?ssl_mode=required" -W
 ```
 
-MySQL support is newer. Copying, checking and comparing sizes work. Automatic updates and live query comparisons don't yet. See [the limits](safety-and-limits.html#mysql-and-mariadb).
+`ssl_mode=verify_ca&ssl_ca=/path/ca.pem` also checks the certificate. The host name is never checked, because DuckDB's MySQL reader can't, so `verify_identity` is refused.
