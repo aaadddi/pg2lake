@@ -5,10 +5,12 @@ produce (integers, decimals, dates, timestamps with and without zone, text with 
 and non-ASCII, booleans, floats).
 """
 
+import re
 from pathlib import Path
 
 import duckdb
 import pytest
+from lake_fixture import ODD_NAMES, write_odd_names
 
 from pg2lake import catalog, formats, lakehouse
 from pg2lake.config import Settings
@@ -97,6 +99,32 @@ def test_partitioned_parquet(con, tmp_path):
 def test_partitioning_rejected_for_other_formats(con, tmp_path):
     with pytest.raises(ValueError, match="only supported for parquet"):
         formats.write(con, "SELECT * FROM src", "orc", tmp_path / "x", 1024, partition_col="day")
+
+
+@pytest.mark.parametrize("fmt", list(formats.FORMATS))
+def test_any_column_name_survives(con, tmp_path, fmt):
+    # Known limits (K34): characters Lance can't have in a name, and those DuckDB's Vortex writer changes.
+    names = [n for n in ODD_NAMES if not set({"lance": '."', "vortex": '"\\'}.get(fmt, "")) & set(n)]
+    src = formats.duckdb_source(con, fmt, write_odd_names(con, tmp_path, fmt, names), alias="__odd")
+    res = con.execute(f"SELECT * FROM {src}")
+    assert [d[0] for d in res.description] == names and res.fetchall() == [tuple(range(len(names)))]
+
+
+def test_avro_file_names():
+    names = formats.avro_safe_names(ODD_NAMES)
+    assert [names[i] for i in (0, 2, 4, 9)] == ["id", "a_b", "A_b_", "select"]          # valid ones stay as they are
+    assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n) for n in names)
+    assert len({n.lower() for n in names}) == len(names)                                # DuckDB ignores case
+
+
+def test_avro_files_open_in_other_tools(con, tmp_path):
+    fastavro = pytest.importorskip("fastavro")
+    path = next(write_odd_names(con, tmp_path, "avro").glob("*.avro"))
+    with open(path, "rb") as f:
+        reader = fastavro.reader(f)
+        assert [x["pg2lake_name"] for x in reader.writer_schema["fields"] if "pg2lake_name" in x] == \
+            [n for n in ODD_NAMES if not re.fullmatch(r"[A-Za-z_]\w*", n, re.ASCII)]
+        assert list(next(reader).values()) == list(range(len(ODD_NAMES)))
 
 
 def test_avro_schema_mapping():

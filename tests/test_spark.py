@@ -18,7 +18,7 @@ pytest.importorskip("pyspark.sql.connect")
 if not spark_reachable():
     pytest.skip("Spark is not running (docker compose up -d spark)", allow_module_level=True)
 
-from lake_fixture import CHECK, ROWS, build_lake  # noqa: E402
+from lake_fixture import CHECK, ODD_NAMES, ROWS, build_lake  # noqa: E402
 
 from pg2lake.engines import SparkEngine  # noqa: E402
 from pg2lake.runner import all_keys, unsupported_keys  # noqa: E402
@@ -31,7 +31,7 @@ def spark_lake():
     tag = f"pg2lake-test-{os.getpid()}"
     out, wh = REPO / "out" / tag, REPO / "warehouse" / tag
     try:
-        s, expected = build_lake(out, wh)
+        s, expected = build_lake(out, wh, odd_names=True)
         yield s, SparkEngine(s), expected
     finally:
         shutil.rmtree(out, ignore_errors=True)
@@ -54,6 +54,12 @@ def test_spark_matches_source_exactly(spark_lake, target):
     assert r.error is None, r.error
     n, ids, prices, d0, d1, names = r.rows[0]
     assert (n, ids, Decimal(prices), d0, d1, names) == expected
+
+
+def test_spark_keeps_any_avro_column_name(spark_lake):
+    r = spark_lake[1].run('SELECT * FROM "odd" WHERE "a b" = 1', "avro", runs=1)
+    assert r.error is None, r.error
+    assert r.columns == ODD_NAMES and r.rows == [tuple(range(len(ODD_NAMES)))]
 
 
 def test_spark_hides_partition_column_and_quotes_like_postgres(spark_lake):

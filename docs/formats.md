@@ -41,6 +41,13 @@ reader for it. These changes are listed in `formats.TYPE_CHANGES`:
 | Avro | `smallint` | `integer` | Avro has no 16-bit int |
 | Avro | `timestamptz` | `timestamp` (UTC) | DuckDB's Avro reader drops the zone |
 
+### Column names
+
+Every format keeps the column names of the source. Avro only allows letters, digits and `_`, so its files use a safe name
+(`Order Date` → `Order_Date`), and the field's `pg2lake_name` attribute holds the real one. DuckDB, ClickHouse and Spark
+show the real names (`formats.avro_renames`); other tools show the safe ones. Lance refuses a name with a dot and can't
+be queried with a double quote in one, and DuckDB's Vortex writer changes a double quote or backslash; `verify` reports both.
+
 ### Adding a file format
 
 1. Add a `Format(...)` to `formats.FORMATS` (name, label, layout, extension, how DuckDB reads it).

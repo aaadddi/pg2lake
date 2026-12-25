@@ -313,7 +313,8 @@ So the default test run never reads from a real source database. The interface t
 **Fixed on 2026-12-25:** K3 (unsigned integers failed in ORC, Avro and Iceberg), K4 (MySQL URLs were misread, and TLS
 options dropped), K6 (a password in an error message) and K18 (`public` as MySQL's default database). Also a MySQL
 password with a space, quote or `?` could never connect, a `tinyint(1)` such as 5 was copied as `true`, and a
-`timestamp` depended on the server's time zone. `verify` could see neither.
+`timestamp` depended on the server's time zone. `verify` could see neither. K32 (an Avro copy couldn't be read
+if a column name had a space or other special character).
 
 ### Fix first
 
@@ -341,7 +342,7 @@ password with a space, quote or `?` could never connect, a `tinyint(1)` such as 
 |---|---|
 | K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
-| K32 | Avro: a column whose name has a space or other special character gives a file DuckDB and ClickHouse can't read. The conversion succeeds; `verify` reports it |
+| K34 | Column names: Lance can't convert one with a dot (it says so) or be queried with a double quote in one, and Vortex changes a double quote or backslash (`verify` reports both) |
 | K33 | MySQL: zero dates (`0000-00-00`) become NULL, because no format can store them, and the conversion doesn't say so |
 | K31 | MySQL: the server's host name is never checked against its certificate (a limit of DuckDB's reader), so `verify_identity` is refused |
 | K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |

@@ -16,13 +16,13 @@ from pg2lake.runner import all_keys, make_key, split_key, target_label, unsuppor
 
 pytest.importorskip("chdb")
 
-from lake_fixture import CHECK, ROWS, build_lake
+from lake_fixture import CHECK, ODD_NAMES, ROWS, build_lake
 
 
 @pytest.fixture(scope="module")
 def lake(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("lake")
-    s, expected = build_lake(tmp / "out", tmp / "warehouse")
+    s, expected = build_lake(tmp / "out", tmp / "warehouse", odd_names=True)
     engines = {"duckdb": DuckDBEngine(s), "clickhouse": ClickHouseEngine(s)}
     yield s, engines, expected
 
@@ -45,6 +45,13 @@ def test_clickhouse_matches_source_exactly(lake, target):
     assert r.error is None, r.error
     n, ids, prices, d0, d1, names = r.rows[0]
     assert (n, ids, Decimal(prices), d0, d1, names) == expected
+
+
+@pytest.mark.parametrize("engine", ["duckdb", "clickhouse"])
+def test_avro_copies_keep_any_column_name(lake, engine):
+    r = lake[1][engine].run('SELECT * FROM "odd" WHERE "a b" = 1', "avro", runs=1)
+    assert r.error is None, r.error
+    assert r.columns == ODD_NAMES and r.rows == [tuple(range(len(ODD_NAMES)))]
 
 
 def test_both_engines_agree_on_every_shared_target(lake):
