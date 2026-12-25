@@ -20,14 +20,17 @@ from string import Template
 
 import markdown
 
+from latency_chart import latency_chart
+
 HERE = Path(__file__).parent
+BENCHMARK = HERE.parent / "benchmarks" / "2026-12-15-tpch-sf1" / "queries.csv"      # what the homepage plots
 OUT = HERE / "_site"
 
 # The order of the documentation menu: group title -> page names (docs/<name>.md).
 MENU = {
-    "Start here": ["index", "get-started", "words"],
-    "Using pg2lake": ["copy-tables", "check-copies", "keep-up-to-date", "doctor", "compare", "interface"],
-    "Reference": ["commands", "python", "safety-and-limits"],
+    "Introduction": ["index", "get-started"],
+    "Guides": ["copy-tables", "check-copies", "keep-up-to-date", "doctor", "compare"],
+    "Reference": ["commands", "python", "interface", "safety-and-limits"],
 }
 
 
@@ -91,7 +94,7 @@ def docs_html(pages: dict[str, Page], page: Page) -> str:
     menu = menu_html(pages, page.name)
     return (f'<div class="docs"><nav class="menu" aria-label="Documentation">{menu}</nav>'
             f'<details class="menu-small"><summary>Documentation menu</summary>{menu}</details>'
-            f'<main id="main" class="prose"><h1>{html.escape(page.title)}</h1><p class="lead">{html.escape(page.summary)}</p>'
+            f'<main id="main" class="prose"><h1>{html.escape(page.title)}</h1><p>{html.escape(page.summary)}</p>'
             f"{page.body}{neighbours_html(pages, page.name)}</main>{contents_html(page)}</div>")
 
 
@@ -125,9 +128,9 @@ def main() -> None:
     """Build every page, copy the assets, and check the links."""
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(HERE / "assets", OUT / "assets")
-    write(OUT / "index.html", "pg2lake: fast reports without slowing down your database",
-          "Copy Postgres tables into small, fast files, prove every row matches, and keep the copies up to date.",
-          (HERE / "home.html").read_text(), root="")
+    write(OUT / "index.html", "pg2lake: Postgres to Iceberg, verified row by row",
+          "Export Postgres tables to Parquet, Iceberg and Delta, hash every row against the source, and apply WAL changes.",
+          Template((HERE / "home.html").read_text()).substitute(latency_chart=latency_chart(BENCHMARK)), root="")
     names = [n for group in MENU.values() for n in group]
     unlisted = {p.stem for p in (HERE / "docs").glob("*.md")} - set(names)
     if unlisted:

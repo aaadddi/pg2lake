@@ -1,63 +1,68 @@
-title: Keep tables healthy
-summary: The doctor scores each Iceberg table from 0 to 100, explains the problems, and can fix them.
-
-## Why tables get slow
-
-A table is a set of files. If it is split too finely, or updated often, it can end up as hundreds of tiny ones. A reader has to open each file separately. On cloud storage, where every file is its own request, that takes time.
-
-The doctor spots this and similar problems. It only reads the table's metadata, so a check is quick even for a large table.
-
-## Check a table
+title: Table maintenance
+summary: Score an Iceberg table's physical layout from metadata alone, then compact, repartition and expire.
 
 ```bash
-pg2lake doctor orders
+pg2lake doctor orders                # score and recommendations
+pg2lake doctor orders --dry-run      # the plan
+pg2lake doctor orders --apply        # run it
+pg2lake doctor --json                # all tables, for monitoring
 ```
 
-Or open the **Doctor** page:
+## Checks
 
-![The Doctor page for the orders table: 60 out of 100, 36 data files, two checks that need attention, and advice.](../assets/screens/doctor.webp)
+Scoring reads manifests, snapshots and per-file statistics, never the data files.
 
-## What the score means
-
-Every table starts at 100 and loses points for problems:
-
-| Check | Most points lost | The question it answers |
+| Check | Weight | Loses points for |
 |---|---|---|
-| Small files | 30 | Are there more files than the data needs? |
-| Deleted rows | 20 | Do readers have to filter out deleted rows? |
-| Sorting | 20 | Can a search skip most files, or must it open them all? |
-| Partitioning | 15 | Is the table split into pieces that are too small? |
-| Snapshots | 10 | Are there old versions nobody needs? |
-| Manifests | 5 | Is the list of files itself in too many pieces? |
+| Small files | 30 | Files beyond what the data needs, including those that exist only because partitions are tiny |
+| Delete files | 20 | Deletes that readers have to merge |
+| Sort quality | 20 | Overlapping min/max ranges on the sort key |
+| Partitioning | 15 | Partitions under 16 MB, or heavy skew |
+| Snapshots | 10 | Snapshots past the retention period |
+| Manifests | 5 | Many small manifests |
 
-## Fix it
+The sort key is `--sort-key`, else the table's sort order, else its partition column. Without any of these, the check is shown but not scored.
 
-First see what would happen. This changes nothing:
+## Example
 
-```bash
-pg2lake doctor orders --dry-run
+```text
+orders: 60/100   3,000,000 rows, 36 files, 27.9 MB, partitioning month(ordered_on), sort order none
+  ✗ Small files   -30.0/30  36 files, median 0.8 MB, 100% under 16.0 MB; 35 more than the data needs
+  ✗ Partitioning  -10.5/15  36 partitions of month(ordered_on), median 0.8 MB, 100% under 16.0 MB
+  applying:
+    - Rewrite data: files near 256.0 MB, partitioning month(ordered_on) → none, sorted by ordered_on
+  result (1.4s):
+    score                         60/100  →  100/100
+    data files                        36  →  1
+    data size                    27.9 MB  →  34.0 MB
+    full scan                    34.2 ms  →  38.1 ms
+    ✓ rewrite: data identical before and after (fingerprint)
 ```
 
-Then do it:
+## What `--apply` does
 
-```bash
-pg2lake doctor orders --apply
-```
+1. **Rewrites** the current snapshot with deletes applied, sorted, near the target file size. The new partition spec, sort order and data go into one Iceberg transaction.
+2. **Expires** snapshots older than `--retention` (default `5d`). Tagged snapshots are kept.
+3. **Removes orphans**, only inside the table's own `data/` and `metadata/` folders.
 
-The repair writes the table again as fewer, sorted files. It then removes old versions and files that nothing uses. It only ever touches the table's own folder.
+The table is fingerprinted before and after the rewrite. On a mismatch, the catalog is pointed back at the previous `metadata.json` and the new files are deleted. Expired snapshots can't be recovered.
 
-**Your data is protected.** pg2lake takes a fingerprint of the data before and after. If they differ, it goes back to the old version.
+The shared Parquet copy is never modified, so Delta tables and plain Parquet readers see no change.
 
-> **Removing old versions can't be undone.** Versions older than 5 days are removed, except [snapshots you took yourself](keep-up-to-date.html#go-back-to-an-earlier-moment). To keep them for longer, add `--retention 30d`.
+## Does it make queries faster?
 
-## Does it make reports faster?
+**Not on local disk.** On SF1 `lineitem`, going from 84 files to 7 left scan times about the same or slightly worse, and size grew 17%, because pyarrow compresses less well than DuckDB's `COPY`:
 
-It depends on where the files are. In our test, a table went from 84 files to 7, and its score from 60 to 100. On a laptop's own disk, **reports did not get faster**, because opening small local files costs almost nothing. The repaired files were also 17% larger.
+| Query (DuckDB) | Before | After |
+|---|---|---|
+| TPC-H Q1, full scan | 25.2 ms | 30.2 ms |
+| TPC-H Q6, one year | 5.0 ms | 7.1 ms |
+| Lookup by `l_orderkey` | 6.4 ms | 11.9 ms |
 
-Fewer files should help when each one is a separate request, as in cloud storage. We haven't measured that yet.
+The file-count penalty should matter where each file is a separate request, as on object storage. That hasn't been measured with pg2lake.
 
-## Good to know
+## Limits
 
-- The doctor works on **Iceberg** tables. It can't check or repair Delta tables.
-- If you copy and register the table again, you get the original layout back. To avoid that, choose better settings when copying: see [Arrange the files for your reports](copy-tables.html#arrange-the-files-for-your-reports).
-- A repair loads the whole table into memory, so it needs enough of it.
+- Iceberg tables in pg2lake's own catalog only. It can't be pointed at an external catalog, and it doesn't check Delta.
+- A rewrite loads the whole table into memory.
+- Registering the table again returns it to the Parquet copy's layout.

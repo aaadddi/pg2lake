@@ -1,170 +1,120 @@
 <main id="main">
 
-<section class="hero">
+<section class="intro">
   <div>
-    <h1>Fast reports, without slowing down your app's database</h1>
-    <p class="lead">pg2lake copies your Postgres tables into small, fast files. It checks that every row matches, and keeps the copies up to date. Your reports run on the copy, and your app keeps the database to itself.</p>
-    <p class="actions"><a class="button" href="docs/get-started.html">Get started</a> <a href="docs/index.html">Read the docs</a></p>
+    <h1>Postgres to Iceberg, with every row checked against the source</h1>
+    <p>pg2lake exports Postgres tables to Parquet with explicit file size, partitioning and sort order. It registers them as Iceberg or Delta tables without rewriting data, then applies changes from the WAL to keep the Iceberg copy current.</p>
+    <p>It's a Python package with a CLI and a local web UI. DuckDB does the reading and writing in-process, so there is no JVM, Kafka or cluster to operate.</p>
+<pre><code>pip install "pg2lake[all] @ git+https://github.com/aaadddi/pg2lake.git"
+pg2lake sync orders --url "postgresql://me@host/shop" -W</code></pre>
+    <p><a href="docs/get-started.html">Quickstart</a>, or <a href="docs/safety-and-limits.html">read the limits first</a>.</p>
   </div>
-  <figure class="match">
-    <div class="match-grid" role="img" aria-label="Three orders shown in Postgres and in the copy. Every row is the same on both sides.">
-      <b>Postgres</b><span></span><b>The copy</b>
-      <code>41 paid 312.50</code><i>✓</i><code>41 paid 312.50</code>
-      <code>42 returned 87.10</code><i>✓</i><code>42 returned 87.10</code>
-      <code>43 shipped 640.00</code><i>✓</i><code>43 shipped 640.00</code>
-    </div>
-    <figcaption>Every row is compared in every column. If one value differs, pg2lake shows you which.</figcaption>
-  </figure>
-</section>
-
-<section class="split">
-  <h2>One database, two very different jobs</h2>
   <div>
-    <p>Your app asks Postgres small questions all day: find this customer, save this order. Postgres is excellent at that.</p>
-    <p>Reports ask big questions: total sales per month, for the last five years. To answer, Postgres reads millions of rows, and that work competes with your app.</p>
-    <p>pg2lake gives the big questions their own place. The copy is stored <b>by column instead of by row</b>, so a report about sales reads only the sales numbers. The files use open formats, so many other tools can read them too.</p>
+<pre><code class="language-text">-- swap one value between two rows
+UPDATE orders o SET total =
+  (SELECT total FROM orders WHERE id = 83 - o.id)
+WHERE id IN (41, 42);
+
+$$ pg2lake verify orders --formats parquet
+✗ orders [Parquet]: 3,000,000 rows in the source,
+  3,000,000 in the copy: 2 source rows are not in
+  the copy, 2 copy rows are not in the source.
+  First in the source:
+    (41, 15265, 237, returned, 5, <del>92.51</del>, 2023-01-01)
+  First in the copy:
+    (41, 15265, 237, returned, 5, <ins>268.11</ins>, 2023-01-01)
+$$ echo $$?
+1</code></pre>
+    <p class="note">COUNT, SUM, MIN and MAX are the same on both sides here, so a check on totals passes. pg2lake hashes whole rows. Output wrapped to fit.</p>
   </div>
 </section>
 
-<section id="what">
-  <h2>What pg2lake does</h2>
-
-  <article class="feature">
-    <div>
-      <h3>Copies your tables</h3>
-      <p>Pick your tables and a file format. pg2lake writes files of a sensible size, sorted and split the way your reports need them.</p>
-      <p>There are six formats to choose from. If you're not sure, use Parquet: it is the default, and most tools read it.</p>
-      <p><a href="docs/copy-tables.html">How copying works</a></p>
-    </div>
-    <img src="assets/screens/storage-close.webp" width="1300" height="933" loading="lazy" alt="The Storage page: a 299 MB Postgres database takes 23 to 65 MB as a copy, depending on the format.">
-  </article>
-
-  <article class="feature">
-    <div>
-      <h3>Proves the copy is right</h3>
-      <p>A wrong copy gives you wrong reports. So pg2lake compares every row with the original, and also checks the totals of each column against Postgres's own.</p>
-      <p>If anything is different, it tells you how many rows, and shows an example.</p>
-      <p><a href="docs/check-copies.html">How checking works</a></p>
-    </div>
-<pre><code class="language-text">$ pg2lake verify orders
-
-✓ orders [Parquet]
-  3,000,000 rows identical in all 7 columns
-  16 totals match Postgres's own
-✓ orders [Iceberg (Parquet)]
-  3,000,000 rows identical in all 7 columns
-  16 totals match Postgres's own</code></pre>
-  </article>
-
-  <article class="feature">
-    <div>
-      <h3>Keeps it up to date, and shows what changed</h3>
-      <p>After the first copy, pg2lake reads only what changed in Postgres, every minute or as often as you like.</p>
-      <p>You can look up any change: when it happened, the old value, the new value, and the entry in Postgres's own log that proves it.</p>
-      <p><a href="docs/keep-up-to-date.html">How updates work</a></p>
-    </div>
-    <img src="assets/screens/change-close.webp" width="1300" height="541" loading="lazy" alt="Details of one change: order 42 went from shipped to returned, and its quantity from 2 to 1, with the time of the change.">
-  </article>
-
-  <article class="feature">
-    <div>
-      <h3>Finds and fixes untidy tables</h3>
-      <p>Over time, a table can end up as hundreds of tiny files, which makes it slow to read from cloud storage. The doctor gives each table a health score from 0 to 100 and says what is wrong.</p>
-      <p>It can also do the repair. It checks that your data is the same afterwards, and undoes the repair if it isn't.</p>
-      <p><a href="docs/doctor.html">How the doctor works</a></p>
-    </div>
-    <img src="assets/screens/doctor-close.webp" width="1300" height="873" loading="lazy" alt="The Doctor page: the orders table scores 60 out of 100 because it has 36 small files, with advice on how to fix it.">
-  </article>
-</section>
-
-<section id="who">
-  <h2>Who it's for</h2>
-  <div class="fit">
-    <div>
-      <h3>A good fit if you</h3>
-      <ul class="yes">
-        <li><b>Run an app on Postgres</b> and your dashboards or reports are slowing it down.</li>
-        <li><b>Work with data</b> and want tables as files for DuckDB, Spark, ClickHouse or Python.</li>
-        <li><b>Look after Iceberg tables yourself</b> and want to know if they are healthy.</li>
-        <li><b>Are choosing a file format or query engine</b> and want numbers from your own data.</li>
-        <li><b>Need to show that a copy is correct</b>, and what changed and when.</li>
-      </ul>
-    </div>
-    <div>
-      <h3>Not the right tool if you</h3>
-      <ul class="no">
-        <li><b>Only have small tables.</b> If your reports are already quick, you don't need a copy.</li>
-        <li><b>Look up single records.</b> Postgres is much faster at that. Keep using it.</li>
-        <li><b>Need the copy in cloud storage today.</b> pg2lake writes to a local disk for now.</li>
-        <li><b>Want a hosted service.</b> You install and run pg2lake yourself.</li>
-      </ul>
-    </div>
+<section class="sheet" id="results">
+  <h2>Is a copy worth it?</h2>
+  <div>
+    <p>For scans, usually: nearly every columnar copy beats Postgres on DuckDB and ClickHouse, while Avro and some Spark runs lose. For indexed lookups, no. Each <ins>red dot</ins> is one file format read by one engine. The <del>blue line</del> is Postgres 17 on the same query. Log scale, further left is faster.</p>
+    $latency_chart
+    <p class="note">TPC-H SF1 (6 million <code>lineitem</code> rows), median of 5 runs after a warm-up run, one 10-core arm64 laptop with Postgres in Docker at default settings and copies on local SSD. All 108 results matched Postgres. <a href="docs/compare.html#reference-results">Numbers</a>, <a href="https://github.com/aaadddi/pg2lake/blob/main/benchmarks/2026-12-15-tpch-sf1/report.md">raw report</a>.</p>
   </div>
 </section>
 
-<section id="results">
-  <h2>What difference it makes</h2>
-  <p class="intro">We ran the same six questions on Postgres and on a Parquet copy, using a standard test database with 6 million order lines. Every answer matched. Shorter bars are better.</p>
-  <figure class="chart">
-    <p class="legend"><span class="pg">Postgres</span> <span class="lake">pg2lake copy</span></p>
-    <table>
-      <caption class="hidden">Time to answer, in thousandths of a second</caption>
-      <thead class="hidden"><tr><th scope="col">Question</th><th scope="col">Postgres and copy, milliseconds</th></tr></thead>
+<section class="sheet" id="what">
+  <h2>What it solves</h2>
+  <div>
+    <div class="table"><table class="stack">
+      <thead><tr><th scope="col">Problem</th><th scope="col">What pg2lake does</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Top 10 customers</th><td><span class="bar pg" style="--v:1215.3">1,215 ms</span><span class="bar lake" style="--v:18.6">19 ms</span></td></tr>
-        <tr><th scope="row">Price summary</th><td><span class="bar pg" style="--v:848.9">849 ms</span><span class="bar lake" style="--v:23.1">23 ms</span></td></tr>
-        <tr><th scope="row">Sales per month</th><td><span class="bar pg" style="--v:598.5">599 ms</span><span class="bar lake" style="--v:23.5">24 ms</span></td></tr>
-        <tr><th scope="row">Sales by shipping method</th><td><span class="bar pg" style="--v:344">344 ms</span><span class="bar lake" style="--v:12.9">13 ms</span></td></tr>
-        <tr><th scope="row">One year of discounts</th><td><span class="bar pg" style="--v:164">164 ms</span><span class="bar lake" style="--v:3.9">4 ms</span></td></tr>
-        <tr class="lost"><th scope="row">Find one order</th><td><span class="bar pg" style="--v:0.21">0.2 ms</span><span class="bar lake" style="--v:9.8">10 ms</span></td></tr>
+        <tr><th scope="row">Analytical scans compete with OLTP for I/O and buffer cache, and long queries hold back vacuum</th><td>Moves scans to columnar files. The source is read once in full, then only its WAL. <code>lineitem</code> with indexes went from 939 MB to 142 MB of zstd Parquet.</td></tr>
+        <tr><th scope="row">You can't show that an export is correct</th><td>Compares a hash of every row on both sides, plus per-column aggregates that Postgres computes itself. Exits non-zero on any difference. <a href="docs/check-copies.html">Verification</a></td></tr>
+        <tr><th scope="row">Nightly full exports are stale and expensive</th><td>Logical replication into Iceberg. Data and LSN go into the same commit, so a crash can't apply a change twice. <a href="docs/keep-up-to-date.html">CDC</a></td></tr>
+        <tr><th scope="row">Naive exports leave hundreds of small files</th><td>Target file size, partition transform and sort order at write time. <code>doctor</code> scores existing tables and compacts them. <a href="docs/doctor.html">Maintenance</a></td></tr>
+        <tr><th scope="row">Format and engine choice rests on other people's benchmarks</th><td>Runs your SQL on Postgres and on every format × engine pair, and checks that the results match. <a href="docs/compare.html">Benchmarks</a></td></tr>
       </tbody>
-    </table>
-  </figure>
-  <div class="takeaways">
-    <p><b>25 to 65 times faster</b> for the five report questions.</p>
-    <p><b>6.6 times smaller</b> on disk: 939 MB in Postgres, 142 MB as a copy.</p>
-    <p><b>Postgres won the last one.</b> Finding a single order is what it is built for.</p>
+    </table></div>
   </div>
-  <p class="small">Middle value of 5 runs on one laptop: Postgres 17 in Docker, DuckDB reading the copy from a local disk, TPC-H test data. Your numbers will differ, and pg2lake can <a href="docs/compare.html">measure them on your own tables</a>. <a href="https://github.com/aaadddi/pg2lake/blob/main/benchmarks/2026-12-15-tpch-sf1/report.md">Full report</a>.</p>
 </section>
 
-<section id="start">
-  <h2>Try it in three steps</h2>
-  <ol class="steps">
-    <li>
-      <h3>Install</h3>
-      <p>You need Python 3.12 or newer, and Git.</p>
-<pre><code>pip install "pg2lake[all] @ git+https://github.com/aaadddi/pg2lake.git"</code></pre>
-    </li>
-    <li>
-      <h3>Copy a table and check it</h3>
-      <p>Use your own database address and table name. pg2lake asks for the password.</p>
-<pre><code>pg2lake sync orders --url "postgresql://me@localhost:5432/shop" -W</code></pre>
-    </li>
-    <li>
-      <h3>Open the interface</h3>
-      <p>It opens in your browser. Choose <b>New connection</b>, enter the same address, and do the rest with clicks.</p>
-<pre><code>pg2lake ui</code></pre>
-    </li>
-  </ol>
-  <p><a href="docs/get-started.html">The full guide</a>, including sample data if you don't want to use your own.</p>
+<section class="sheet" id="how">
+  <h2>How it works</h2>
+  <div>
+<pre><code class="language-diagram">Postgres ──DuckDB postgres scanner──▶ Parquet ──add_files──────────▶ Iceberg
+   │                                     └──────convert_to_deltalake─▶ Delta
+   │                                  ORC, Avro, Vortex, Lance, Arrow IPC
+   │
+   └──logical slot (pgoutput)──▶ fold per key ──▶ Iceberg commit + LSN ──▶ advance slot</code></pre>
+    <ul>
+      <li><b>Export.</b> Each table is one <code>SELECT</code> through DuckDB. Files go to a hidden folder and are swapped in when complete, so a failed run leaves the previous copy in place.</li>
+      <li><b>Register.</b> Iceberg and Delta metadata point at the same Parquet files. For 6 million rows in 7 files, that is about 17 KB of Iceberg metadata.</li>
+      <li><b>Replicate.</b> The slot is created before the first snapshot, and the snapshot is read at the slot's exact position. Nothing falls between the two.</li>
+      <li><b>Commit.</b> Every table stores the LSN it has applied as a table property. After a crash, replayed changes at or below that LSN are skipped.</li>
+      <li><b>Compact.</b> Rewrites are fingerprinted before and after. If the data differs, the catalog goes back to the previous metadata file.</li>
+    </ul>
+  </div>
 </section>
 
-<section id="status">
-  <h2>What works today</h2>
-  <p class="intro">pg2lake is young. This is where each part stands.</p>
-  <div class="table" tabindex="0"><table>
-    <thead><tr><th scope="col">Part</th><th scope="col">Today</th><th scope="col">Not yet</th></tr></thead>
-    <tbody>
-      <tr><th scope="row">Copy from</th><td>Postgres; MySQL and MariaDB (newer, with fewer features)</td><td>MongoDB, Oracle, Snowflake, BigQuery</td></tr>
-      <tr><th scope="row">Copy to</th><td>Parquet, ORC, Avro, Vortex, Lance, Arrow; Iceberg and Delta tables; any local folder</td><td>Amazon S3, Google Cloud Storage</td></tr>
-      <tr><th scope="row">Automatic updates</th><td>Postgres to Iceberg</td><td>From MySQL, and to other formats</td></tr>
-      <tr><th scope="row">Ask questions with</th><td>DuckDB, ClickHouse, Spark</td><td></td></tr>
-      <tr><th scope="row">Use it from</th><td>The browser, the command line, Python</td><td></td></tr>
-      <tr><th scope="row">Install from</th><td>GitHub</td><td>PyPI, the usual Python package site. No licence has been chosen yet either</td></tr>
-    </tbody>
-  </table></div>
-  <p><a href="docs/safety-and-limits.html">All known limits, and how your data is protected</a></p>
+<section class="sheet" id="changes">
+  <h2>Audit trail</h2>
+  <div>
+    <p>Replication also keeps a change log: before and after values, commit time, transaction ID, LSN and the original <code>pgoutput</code> message for every change.</p>
+<pre><code class="language-text">$$ pg2lake cdc changes orders --key 42
+2026-12-25 14:17:57 IST  update    key {'id': '42'}  transaction 805  at 0/213A3000  snapshot #4
+    status: 'shipped' -&gt; 'returned'
+    quantity: '2' -&gt; '1'</code></pre>
+  </div>
+</section>
+
+<section class="sheet" id="support">
+  <h2>Formats and engines</h2>
+  <div>
+    <div class="table" tabindex="0"><table>
+      <thead><tr><th scope="col">Written as</th><th scope="col">DuckDB</th><th scope="col">ClickHouse (chDB)</th><th scope="col">Spark 4.1</th><th scope="col">CDC target</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Iceberg</th><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
+        <tr><th scope="row">Delta Lake</th><td>yes</td><td>no</td><td>yes</td><td>no</td></tr>
+        <tr><th scope="row">Parquet</th><td>yes</td><td>yes</td><td>yes</td><td>no</td></tr>
+        <tr><th scope="row">ORC</th><td>via pyarrow</td><td>yes</td><td>yes, except <code>timestamptz</code></td><td>no</td></tr>
+        <tr><th scope="row">Avro</th><td>yes</td><td>yes</td><td>yes</td><td>no</td></tr>
+        <tr><th scope="row">Vortex</th><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
+        <tr><th scope="row">Lance</th><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
+        <tr><th scope="row">Arrow IPC</th><td>via pyarrow</td><td>yes</td><td>no</td><td>no</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">This is what pg2lake's bundled engines read. Sources: Postgres; MySQL and MariaDB for export and verification only. Spark is optional and runs in Docker.</p>
+  </div>
+</section>
+
+<section class="sheet" id="who">
+  <h2>Who should use it</h2>
+  <div>
+    <p>Backend and data engineers who run their own Postgres and want lakehouse copies without running a streaming platform. Also anyone maintaining Iceberg tables without a managed service to compact them.</p>
+    <h3>Use something else if</h3>
+    <ul>
+      <li>you need S3 or GCS as the destination. pg2lake writes to a local filesystem path only;</li>
+      <li>you need latency in seconds or high update rates across a large table. CDC is copy-on-write, so one changed row rewrites its file (64 MB target);</li>
+      <li>your tables are partitioned in Postgres and need CDC. They can be exported, not replicated;</li>
+      <li>you need a stable, licensed dependency today. This is alpha software, and no licence has been chosen yet.</li>
+    </ul>
+  </div>
 </section>
 
 </main>

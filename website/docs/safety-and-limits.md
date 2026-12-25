@@ -1,49 +1,39 @@
-title: Safety and limits
-summary: How your data is protected, and what pg2lake can't do yet.
+title: Security and limits
+summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 
-## How your data is protected
+## Access to your database
 
-**Your database is only read.** Copying, checking and comparing can't change your data. The one exception is [automatic updates](keep-up-to-date.html#what-it-changes-in-your-database), which add a small amount of setup to Postgres when you turn them on. They never change your rows.
+- Export, verify and query connections are read-only. Postgres queries have a 120 s timeout; exports don't.
+- `cdc init` is the only operation that writes to the source: [a publication, a slot and, for some tables, the replica identity](keep-up-to-date.html#what-it-writes-to-postgres).
+- pg2lake never writes passwords to the catalog, the saved connections or the logs, and redacts them from connection errors. The one place a password can be stored is a [settings file](commands.html#settings-file) you fill in yourself, in plain text.
 
-**Your data stays with you.** pg2lake runs on your computer and writes to folders you choose. There is no pg2lake server or account.
+## Data at rest
 
-**Passwords aren't saved, unless you put one in the [settings file](commands.html#settings-you-can-store).** They aren't in the list of connections or in pg2lake's records. The browser interface forgets them when you reload the page.
-
-**A failed copy doesn't harm the old one.** New files replace the old ones only when they are complete.
-
-## What you should take care of
-
-- **Don't put the interface on a network.** It has no login.
-- **Protect the copies like the database.** They hold the same data, without the database's user permissions. Use an encrypted disk for sensitive data.
-- **Run `pg2lake cdc drop` when you stop using automatic updates.** Otherwise Postgres keeps its log until the disk is full.
-- **Don't move the folders by hand.** The tables store full paths. To change the place, copy again with `--folder`.
+- Copies are plain files with no access control beyond filesystem permissions. Postgres grants and row-level security don't carry over.
+- The CDC change log keeps old values, including those of deleted rows, for 30 days by default.
+- `verify` prints an example of differing rows.
+- The [web UI](interface.html#security) has no authentication.
 
 ## Known limits
 
-### All databases
+| Area | Limit |
+|---|---|
+| Destinations | Local filesystem only. No S3, GCS or external Iceberg catalog |
+| Export | Always a full scan. Tables aren't exported in one shared snapshot |
+| CDC | Postgres to Iceberg only. Copy-on-write, no partitioned tables, no automatic schema changes |
+| MySQL, MariaDB | Export, register, verify and storage only. No CDC, live queries or benchmarks |
+| Doctor | Iceberg only. Loads the table into memory to rewrite it |
+| Types | Unconstrained `numeric` becomes double. Infinite dates fail in Iceberg and Avro, infinite timestamps in Iceberg and ORC |
+| Empty tables | A partitioned export of an empty table writes no files and can't be registered |
+| Concurrency | Nothing prevents two exports of the same table at once |
+| Spark | Sees only copies inside the repository clone |
 
-- Copies go to a local disk. Amazon S3 and Google Cloud Storage aren't supported yet.
-- Without automatic updates, every copy reads the whole table again.
-- Different tables are copied one after another, so they can come from slightly different moments.
-- Dates of `infinity` can't go into every format.
-- Repairing a table with the doctor needs enough memory for the whole table.
+Not tested: Spark reading CDC tables, CDC on Postgres versions other than 17, and managed Postgres services.
 
-### MySQL and MariaDB
+The [project notes](https://github.com/aaadddi/pg2lake/blob/main/docs/PROJECT.md#15-known-issues) track every known issue.
 
-MySQL support is newer than Postgres support.
+## Project status
 
-- Automatic updates, live queries and benchmarks don't work yet.
-- `BOOLEAN` columns are copied as 0 and 1, because MySQL stores them as numbers.
-- Dates of `0000-00-00` become empty, and the check doesn't notice.
-- Encryption is only required if you add `?ssl_mode=required` to the address. pg2lake can check the server's certificate, but not that it belongs to that server's name.
+Version 0.1, alpha, not on PyPI. Commands and on-disk layout can change. **No licence has been chosen**, so the public source doesn't grant you rights to use or redistribute it. Ask the author first.
 
-### The project itself
-
-- This is version 0.1. Commands and settings may still change.
-- **No licence has been chosen yet.** The code is public to read, but ask the author before you use it in your own product.
-
-The [project notes](https://github.com/aaadddi/pg2lake/blob/main/docs/PROJECT.md#15-known-issues) have the full technical list.
-
-## Get help
-
-Something wrong or unclear? [Open an issue on GitHub](https://github.com/aaadddi/pg2lake/issues). Include the command you ran and the message you got, and remove any passwords or private data first.
+Report problems in [GitHub issues](https://github.com/aaadddi/pg2lake/issues). Remove connection strings and row data from the output you paste.

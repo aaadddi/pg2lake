@@ -1,42 +1,45 @@
-title: Check your copies
-summary: pg2lake compares every row with the original, so you don't have to trust the copy blindly.
-
-## Run a check
+title: Verification
+summary: How verify decides that a copy is identical, and what it can't prove.
 
 ```bash
-pg2lake verify orders
+pg2lake verify orders                                # every copy, every available engine
+pg2lake verify orders --formats iceberg --engines duckdb
 ```
 
-Without a table name, it checks every copy you have. In the interface, there is a button for it on the **Convert** page.
+Exits 1 on any difference, so it can gate a pipeline.
 
-A good result looks like this:
+## Two independent checks
+
+Both must pass.
+
+| Check | Compares | Computed by |
+|---|---|---|
+| Rows | A 64-bit hash of each whole row, summed over the table | DuckDB, reading the source and the copy |
+| Aggregates | Per column: sum, min, max, text length, true count, non-null count | Postgres itself, against each engine reading the copy |
+
+The row check catches missing, extra, duplicated and changed rows, including values swapped between rows, which leave every aggregate unchanged. The sum is order-independent, so nothing is sorted and memory stays flat.
+
+The aggregates exist because DuckDB also wrote the copy. A DuckDB read error would affect both sides of the row check, but not Postgres's own totals.
+
+Integers and decimals are compared exactly. An early version used a float tolerance, and it hid a +1 error in a sum of 22 billion.
+
+## Failure output
 
 ```text
-✓ orders [Parquet]: 3,000,000 rows identical in all 7 columns; 16 totals match Postgres's own.
+✗ orders [Parquet]: 3,000,000 rows in the source, 3,000,000 in the copy: 2 source rows are not in
+the copy, 2 copy rows are not in the source. First in the source: (41, 15265, 237, returned, 5,
+92.51, 2023-01-01). First in the copy: (41, 15265, 237, returned, 5, 268.11, 2023-01-01).
 ```
 
-If something is different, you see how many rows, and an example from each side. The command also ends with an error code, so a script can react to it.
+The example rows are real data. Keep that in mind when you ship the output to a log collector.
 
-## What is checked?
+## Cost
 
-Two separate checks run, and both must pass.
+On SF1 `lineitem` (6 million rows, 13 engine × copy pairs), `verify` takes 17.4 s, against 13.1 s with aggregates only. The source is scanned once per table for the row hash.
 
-**Every row.** pg2lake calculates a short fingerprint of each complete row, in the database and in the copy, and compares them. This finds rows that are missing, extra, doubled or changed, in any column.
+## Limits
 
-**The totals.** Postgres adds up its own columns: sums, smallest and largest values, text lengths, and how many values are filled in. The copy must give the same results. This is a second opinion, because Postgres does the counting itself.
-
-Whole numbers and fixed-size decimals must match exactly. No "close enough".
-
-## Why might a check fail?
-
-**Your database changed after the copy.** This is the usual reason. A check compares the copy with the table *as it is now*. If your app added an order a minute ago, the copy doesn't have it. Copy again, or [keep the copy up to date](keep-up-to-date.html).
-
-**The copy was damaged or edited.** Make it again with `convert` or `sync`.
-
-If neither explains it, please [report it](https://github.com/aaadddi/pg2lake/issues). A wrong copy is the most serious kind of bug here.
-
-## What isn't covered?
-
-- Numbers stored in a `numeric` column without a fixed size keep about 15 digits. The check compares them after that change, so it doesn't report the lost digits. See [Values that are stored differently](copy-tables.html#values-that-are-stored-differently).
-- For MySQL, there is no second opinion: pg2lake calculates the totals on both sides.
-- For ClickHouse and Spark, the rows in the files are proven, and what those engines read is checked by the totals.
+- `verify` compares with the live table. Writes since the export show up as differences.
+- Rows are compared after [type mapping](copy-tables.html#type-mapping), so digits lost from an unconstrained `numeric` aren't reported.
+- For ClickHouse and Spark, the row hash proves the files, and only the aggregates prove how those engines read them.
+- For MySQL, DuckDB computes the aggregates on both sides, so there is no independent check.
