@@ -89,6 +89,14 @@ def default_home(dsn: str, schema: str, kind: str = DEFAULT_KIND) -> Path:
     return start / "pg2lake-data" / f"{slug}-{hashlib.sha256(repr((kind, *ident)).encode()).hexdigest()[:6]}"
 
 
+def default_schema(kind: str) -> str:
+    """"public" for Postgres. MySQL has no usual database name, so one must be given."""
+    if kind == DEFAULT_KIND:
+        return "public"
+    raise ValueError(f"Which {sources.LABELS[kind]} database? Add it to the URL (mysql://user@host:3306/database) "
+                     "or pass --schema (schema= in Python)")
+
+
 def make_settings(url: str | None = None, password: str | None = None, schema: str | None = None,
                   home: str | Path | None = None, kind: str | None = None) -> Settings:
     """Settings from explicit values; anything left out comes from the environment, then defaults.
@@ -101,7 +109,10 @@ def make_settings(url: str | None = None, password: str | None = None, schema: s
     env = os.environ
     kind = kind or env.get("PG2LAKE_KIND") or DEFAULT_KIND
     dsn = build_dsn(url or env.get("PG2LAKE_PG_DSN") or (DEFAULT_DSN if kind == DEFAULT_KIND else ""), password, kind)
-    schema = schema or env.get("PG2LAKE_PG_SCHEMA") or "public"
+    # A MySQL URL can name the database. One in an explicit url wins over the environment's schema.
+    schema = (schema or (url and sources.get(kind).schema_in(url)) or env.get("PG2LAKE_PG_SCHEMA")
+              or sources.get(kind).schema_in(env.get("PG2LAKE_PG_DSN", ""))
+              or default_schema(kind))
     given = home or env.get("PG2LAKE_HOME")
     base = (Path(_START_DIR) / Path(given).expanduser() if given else default_home(dsn, schema, kind)).resolve()
     out = None if home else env.get("PG2LAKE_OUT")

@@ -34,13 +34,17 @@ pg2lake convert orders --formats all --url "postgresql://me@db.example.com:5432/
 pg2lake storage orders --url "postgresql://me@db.example.com:5432/shop"
 pg2lake ui      # click New connection to start
 
-# MySQL (or MariaDB): --kind picks the source, --schema is the database name
-pg2lake tables --kind mysql --url "mysql://me@db.example.com:3306" --schema shop -W
+# MySQL (or MariaDB): --kind picks the source, and the URL names the database
+pg2lake tables --kind mysql --url "mysql://me@db.example.com:3306/shop?ssl_mode=required" -W
 ```
 
 To avoid repeating `--url`, set `PG2LAKE_PG_DSN` (and `PG2LAKE_KIND=mysql` if it isn't Postgres). `PGPASSWORD`
 and `~/.pgpass` work as they do for `psql` (Postgres only). `--schema` picks a schema (Postgres) or database
-(MySQL) other than `public`.
+(MySQL) other than `public`, or than the one in a MySQL URL.
+
+For MySQL, `ssl_mode=required` insists on encryption, and `ssl_mode=verify_ca&ssl_ca=/path/to/ca.pem` also checks the
+server's certificate. The host name is never checked (DuckDB's MySQL reader can't), so `verify_identity` is refused.
+An option pg2lake doesn't know is an error, never ignored.
 
 Live SQL (Query and Benchmark) still only runs against Postgres today; Convert, Register, Verify, Storage
 and the pg2lake catalog work the same for either kind.
@@ -65,6 +69,7 @@ lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres 
 - **Passwords are not stored** or shown: not in the catalog, the logs or the UI, which keeps them in the browser session.
 - **Each database has its own folder**, `pg2lake-data/<host>-<db>-<schema>-<id>/`, or the one you pass as `--home`.
   pg2lake refuses to write a second database into a folder that already holds another one's copies.
+- **Unsigned integers (MySQL) become the next larger signed type**, because ORC, Avro and Iceberg have no unsigned ones.
 - **Types every format can't store become text**, the same way in every copy, and the conversion says so: uuid, enum,
   time and interval become text; arrays become JSON text. A `numeric` with no precision becomes a double (about 15
   digits), which is the one change that can lose digits: declare a precision (`numeric(20, 4)`) to keep it exact.

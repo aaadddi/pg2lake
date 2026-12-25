@@ -84,7 +84,7 @@ connection parsing, introspection (tables, columns, sizes), password redaction a
 |---|---|---|
 | Reads data through | DuckDB `postgres` extension | DuckDB `mysql` extension |
 | Introspection | psycopg (needed for exact, partition-aware sizes) | `information_schema`, through DuckDB |
-| `schema` means | a schema (default `public`) | a database; must be given explicitly |
+| `schema` means | a schema (default `public`) | a database, from the URL or `--schema`; no default |
 | Table sizes | exact | InnoDB's estimates |
 | Convert, Register, Verify, Storage, `tables` | yes | yes |
 | Doctor | yes | doesn't query the source, but untested with MySQL copies |
@@ -122,8 +122,9 @@ and is hidden from queries.
 |---|---|
 | uuid, enum, time, interval, bit, 128-bit integers | text |
 | arrays, composite types | JSON text |
-| Postgres `numeric` without a precision | double, about 15 digits. **The one conversion flagged as lossy** |
-| Unsigned integers (MySQL) | unchanged, which breaks some formats: see [K3](#15-known-issues) |
+| Postgres `numeric` without a precision | double, about 15 digits. **Lossy, and flagged** |
+| Unsigned integers (MySQL) | the next larger signed type; 64-bit becomes `decimal(20,0)` |
+| MySQL `decimal` of more than 38 digits | double, about 15 digits: lossy, and flagged |
 
 Some formats also return a different type for the same value: ORC timestamps become nanosecond, Avro `smallint` becomes
 `integer`, and Avro `timestamptz` loses its zone (`formats.TYPE_CHANGES`).
@@ -282,8 +283,7 @@ Defaults differ in one place: `verify` uses every available engine in the CLI, b
 
 - Source connections are read-only. Postgres queries also have a 120-second timeout.
 - Only one `SELECT` or `WITH` statement is accepted.
-- Passwords are kept out of the catalog and the UI, and redacted from connection errors, except in
-  [K6](#15-known-issues). The CLI passes them to the UI process through its environment, not its arguments.
+- Passwords are kept out of the catalog and the UI, and redacted from connection errors. The CLI passes them to the UI process through its environment, not its arguments.
 - **The UI is a local tool.** It has no login, and a query on a DuckDB copy can read any file the process can, for
   example with `read_text('/etc/hosts')`. Don't expose it on a network.
 
@@ -296,7 +296,7 @@ These need a server, and are skipped without one:
 |---|---|
 | `test_spark.py` | `docker compose up -d spark` |
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
-| `test_mysql.py` (convert, register, verify, a changed row) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
+| `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
 
 So the default test run never reads from a real source database. The interface tests run pages without a browser, and there is no CI.
 
@@ -307,19 +307,20 @@ So the default test run never reads from a real source database. The interface t
 **Fixed on 2026-12-23:** K1 (`verify` missed values swapped between rows, and other changes that kept the totals), K2
 (`verify` and `sync` failed for MySQL) and K7 (`doctor --apply` failed on column names with spaces).
 
+**Fixed on 2026-12-25:** K3 (unsigned integers failed in ORC, Avro and Iceberg), K4 (MySQL URLs were misread, and TLS
+options dropped), K6 (a password in an error message) and K18 (`public` as MySQL's default database). Also a MySQL
+password with a space, quote or `?` could never connect.
+
 ### Fix first
 
 | # | Problem | Evidence | Suggested fix |
 |---|---|---|---|
-| **K3** | **Unsigned integers fail.** ORC and Avro can't write them. Registering as Iceberg fails when a 32- or 64-bit value is above the signed maximum | Reproduced with DuckDB's unsigned types; not run against a MySQL server | In `portable_columns`, cast to the next larger signed type, and 64-bit to `DECIMAL(20,0)` |
-| **K4** | **MySQL URLs are misread.** `p%40ss` isn't decoded. A `/` in the password makes the user name the host. The database in the URL is ignored, and so are options such as `ssl_mode`, so **a TLS request is dropped silently** | Reproduced | Parse with `urllib.parse`, map the supported options, reject the rest |
 | **K5** | **Refreshing undoes repairs.** Converting Parquet again removes Delta's log, and registering Iceberg again discards the doctor's rewrite | Reproduced (table in section 6) | Re-register what was registered before; reuse the repaired layout for the next conversion |
 
 ### Fix soon
 
 | # | Problem | Evidence |
 |---|---|---|
-| K6 | A MySQL `key=value` string with no host puts the password in the error message | Reproduced |
 | K23 | A partitioned conversion of an empty table writes no files, so it can't be registered or queried | Reproduced |
 | K8 | Infinite dates and timestamps break Iceberg registration; infinite dates also break Avro, and infinite timestamps ORC | Reproduced with DuckDB values |
 | K9 | A Parquet column that DuckDB types as `JSON` can't be registered as Iceberg. Whether `json`/`jsonb` columns arrive that way needs a real Postgres to check | Reproduced with a DuckDB column |
@@ -336,7 +337,7 @@ So the default test run never reads from a real source database. The interface t
 |---|---|
 | K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
-| K18 | `--schema` defaults to `public` for MySQL too, where it is rarely right |
+| K31 | MySQL: the server's host name is never checked against its certificate (a limit of DuckDB's reader), so `verify_identity` is refused |
 | K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |
 | K20 | Delta has no min/max for text columns (a delta-rs limit), so string filters can't skip files |
 | K21 | Rewritten Iceberg files were 17% larger, because pyarrow compressed less well than DuckDB |

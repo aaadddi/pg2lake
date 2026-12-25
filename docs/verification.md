@@ -112,7 +112,8 @@ For each engine × target (and for Postgres):
 | `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
-| `test_mysql.py` | a real MySQL / MariaDB: every copy matches, and a changed row is found (needs `PG2LAKE_TEST_MYSQL`, else skipped) |
+| `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
+| `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |
 | `test_doctor.py` | doctor checks and score on hand-made table facts |
 | `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
 

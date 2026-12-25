@@ -20,7 +20,7 @@ from .formatting import plain
 
 ICONS = {"postgres": "🐘", "mysql": "🐬"}
 PLANNED = {"MongoDB": "🍃", "Oracle": "🏛️", "Snowflake": "❄️", "BigQuery": "🔎"}     # shown, but not built yet
-URL_PLACEHOLDER = {"postgres": "postgresql://user@host:5432/dbname", "mysql": "mysql://user@host:3306"}
+URL_PLACEHOLDER = {"postgres": "postgresql://user@host:5432/dbname", "mysql": "mysql://user@host:3306/database"}
 SCHEMA_LABEL = {"postgres": "Schema", "mysql": "Database"}
 PROBE_SECONDS = 4            # how long the list waits for databases that don't answer
 PROBE_TTL = 20               # and for how long an answer is believed
@@ -253,10 +253,12 @@ def _details(kind: str) -> None:
         url = st.text_input("URL", placeholder=URL_PLACEHOLDER[kind],
                             help="Add ?sslmode=require for most hosted databases. key=value strings "
                                  "(host=... user=...) work too." if kind == "postgres" else
-                                 "key=value strings (host=... user=...) work too.")
+                                 "Add ?ssl_mode=required to insist on TLS. key=value strings (host=... user=...) "
+                                 "work too.")
         password = st.text_input("Password", type="password",
                                  help="Kept in this browser session only. Leave empty if it's in the URL.")
-        schema = st.text_input(SCHEMA_LABEL[kind], "public" if kind == "postgres" else "")
+        schema = st.text_input(SCHEMA_LABEL[kind], "public" if kind == "postgres" else "",
+                               help=None if kind == "postgres" else "Leave empty if it's in the URL.")
         connect = st.form_submit_button("Connect", type="primary")
     if st.button("Back", icon=":material/arrow_back:"):
         _show("type")
@@ -286,14 +288,14 @@ def _password(settings: Settings) -> str:
     from .sources.mysql import _parse
 
     parts = _parse(settings.dsn)
-    return parts.get("password") or parts.get("passwd")
+    return parts.get("password")
 
 
 def _connect(kind: str, url: str, password: str, schema: str) -> Settings:
     """Settings for a database that answers and has tables, or an error saying what to change."""
     if not url.strip():
         raise ValueError(f"Enter a URL, e.g. {URL_PLACEHOLDER[kind]}")
-    schema = schema.strip() or ("public" if kind == "postgres" else "")
+    schema = schema.strip() or sources.get(kind).schema_in(url) or ("public" if kind == "postgres" else "")
     if not schema:
         raise ValueError(f"Enter a {SCHEMA_LABEL[kind].lower()} name.")
     dsn = build_dsn(url, password or None, kind)

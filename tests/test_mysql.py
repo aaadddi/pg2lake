@@ -5,12 +5,14 @@
 """
 
 import os
+from urllib.parse import quote
 
 import duckdb
 import pytest
 
 import pg2lake
-from pg2lake import formats
+from pg2lake import catalog
+from pg2lake.sources import mysql
 
 URL = os.environ.get("PG2LAKE_TEST_MYSQL")
 pytestmark = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_MYSQL to a disposable MySQL")
@@ -47,6 +49,52 @@ def test_every_copy_matches(lake):
     res = lake.verify(engines=["duckdb", "clickhouse"])
     assert [r for r in res if not r["ok"]] == []
     assert len(res) == 8 + 5
+
+
+@pytest.mark.parametrize("password", ["p@ss/w:rd?#", "sp ace", "quo'te", 'dq"x', "back\\slash", "a=b", "p%40", "é ñ"])
+def test_any_password_connects(lake, tmp_path, password):
+    user = f"u{os.getpid()}"
+    literal = password.replace("\\", "\\\\").replace("'", "''")
+    _run(f"CREATE OR REPLACE USER {user}@'%' IDENTIFIED BY '{literal}'", f"GRANT SELECT ON {DB}.* TO {user}@'%'")
+    parts = mysql._parse(URL)
+    address = f"{parts['host']}:{parts['port']}/{DB}"
+    try:
+        for url, pw in ((f"mysql://{user}:{quote(password, safe='')}@{address}", None),
+                        (f"mysql://{user}@{address}?ssl-mode=REQUIRED", password)):
+            with pg2lake.connect(url, password=pw, kind="mysql", home=tmp_path) as other:
+                assert other.settings.schema == DB and "orders" in other.tables()
+    finally:
+        _run(f"DROP USER {user}@'%'")
+
+
+def test_tls_option_reaches_the_server():
+    def cipher(mode):
+        con = duckdb.connect()
+        con.execute("LOAD mysql")
+        con.execute(f"ATTACH '{mysql.build_dsn(f'{URL} ssl_mode={mode}')}' AS m (TYPE mysql, READ_ONLY)")
+        return con.execute("SELECT * FROM mysql_query('m', ?)", ["SHOW STATUS LIKE 'Ssl_cipher'"]).fetchall()[0][1]
+
+    assert cipher("required") and not cipher("disabled")
+
+
+def test_unsigned_integers_keep_their_largest_values(lake, tmp_path):
+    _run(f"CREATE TABLE {DB}.uns (id INT PRIMARY KEY, a TINYINT UNSIGNED, b SMALLINT UNSIGNED, c MEDIUMINT UNSIGNED, "
+         "d INT UNSIGNED, e BIGINT UNSIGNED, f DECIMAL(65,30))",
+         f"INSERT INTO {DB}.uns VALUES (1, 0, 0, 0, 0, 0, 0.5), (2, NULL, NULL, NULL, NULL, NULL, NULL), "
+         "(3, 255, 65535, 16777215, 4294967295, 18446744073709551615, 1.5)")
+    try:
+        with pg2lake.connect(URL, schema=DB, kind="mysql", home=tmp_path) as other:
+            other.convert("uns", "all")
+            other.register("uns")
+            res = other.verify("uns", engines=["duckdb", "clickhouse"])
+            assert len(res) == 8 + 5 and [r for r in res if not r["ok"]] == []
+            for target in ("iceberg", "delta", "orc", "avro"):
+                row = other.sql("SELECT a, b, c, d, e FROM uns WHERE id = 3", target)[0]
+                assert [int(v) for v in row.values()] == [255, 65535, 16777215, 4294967295, 18446744073709551615]
+            notes = catalog.current(other.settings.warehouse, "uns", "parquet")[0].options["conversions"]
+            assert notes["e"] == "unsigned bigint → decimal(20,0)" and "about 15 digits" in notes["f"]
+    finally:
+        _run(f"DROP TABLE {DB}.uns")
 
 
 def test_changed_source_row_is_found(lake):

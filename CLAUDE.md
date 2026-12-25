@@ -128,6 +128,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   MariaDB container, not assumed. `src.information_schema.tables/columns` works through the attachment (no
   separate native client needed), but a nested path like `src.shop.information_schema` doesn't: DuckDB catalogs
   don't support nested schemas, query `src.information_schema` directly instead.
+- DuckDB's MySQL reader: only double quotes work in its connection string, and a `?` anywhere starts URL options, so the
+  login goes in a temporary secret (`sources/mysql.py` `attach`). It checks the server's certificate only when both
+  `ssl_ca` and `ssl_mode` are given, and never the host name (tested 2026-12-25). Tested on MariaDB 11, not on MySQL itself.
 - Iceberg file paths: use `f"file://{path}"`, not `Path.as_uri()` (`=` gets encoded to `%3D` and PyIceberg can't open it).
 - Postgres `DATE_TRUNC` on a date returns timestamptz; presets cast to `DATE` so results match DuckDB.
 - Monthly partitioning on small data → many sub-MB files. Prefer `--transform year` at SF ≤ 1.
