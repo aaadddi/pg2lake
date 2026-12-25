@@ -1,79 +1,49 @@
-title: Compare speed and size
-summary: Run the same question on Postgres and on every copy, and see what is faster and smaller for your data.
-
-Speed depends on your tables and your questions. pg2lake lets you measure instead of guess. These comparisons need a Postgres database.
-
-## Compare one question
+title: Queries and benchmarks
+summary: Run the same SQL on Postgres and on every engine × format pair, with results compared.
 
 ```bash
-pg2lake query "SELECT status, count(*) FROM orders GROUP BY status"
-```
-
-pg2lake runs it on Postgres and on every copy. For each one you see the time, and whether the answer was the same as Postgres's. In the interface, use the **Query** page.
-
-Each question runs once to warm up, then three more times. The result is the middle value, because a single run can be misleading. Use `--runs 10` for more.
-
-Only questions that read data are accepted, so a mistake can't change your database.
-
-No question in mind? Ask for examples made from your own tables:
-
-```bash
+pg2lake query "SELECT status, count(*) FROM orders GROUP BY status" --runs 5
 pg2lake query --list-presets
+pg2lake bench --engines duckdb,clickhouse --runs 5
+pg2lake storage --format markdown
 ```
 
-## Compare everything
+`bench` runs every preset query. Presets are generated from your schema, or the TPC-H ones if those tables exist. It writes `report.md`, `queries.csv`, `storage.csv` and `benchmark.json`.
 
-```bash
-pg2lake bench
-```
+## Method
 
-This runs all the example questions on every copy, and saves a report with tables you can share. It can take several minutes. In the interface, use the **Benchmark** page.
+- One separate first run, then N timed runs. The headline is the median, next to min and p95.
+- Timings include fetching the result.
+- Results are compared with Postgres, ignoring row order. Integers and decimals must match exactly; floats within 1e-9 relative. Results over 10,000 rows are timed but not compared.
+- `query` and `bench` exit 1 on a mismatch.
+- Only a single `SELECT` or `WITH` is accepted. The Postgres session is read-only with a 120 s timeout.
 
-## Compare sizes
+DuckDB and chDB run in-process. Spark is reached over Spark Connect, so its times include a round trip. DuckDB reads ORC and Arrow IPC through pyarrow, so those times partly measure pyarrow.
 
-```bash
-pg2lake storage
-```
+## Reference results
 
-![The Storage page: Postgres uses 299 MB, and the copies between 23 and 65 MB, with a chart of sizes and number of files.](../assets/screens/storage.webp)
+TPC-H SF1, median of 5 runs in ms. 10-core arm64 laptop, local SSD, Postgres 17 in Docker, DuckDB 2.0.1, chDB 4.5.1, Spark 4.1.4.
 
-Iceberg and Delta use the same files as the Parquet copy. Having all three takes hardly more space than having one.
+| Query | Postgres | DuckDB, Parquet | DuckDB, Iceberg | DuckDB, Vortex | ClickHouse, Parquet | Spark, Parquet |
+|---|---|---|---|---|---|---|
+| Top 10 customers (join) | 1,215.3 | 18.6 | 20.0 | **14.5** | 38.7 | 347.9 |
+| TPC-H Q1 | 848.9 | 23.1 | 26.1 | **22.5** | 48.9 | 770.8 |
+| Monthly revenue trend | 598.5 | 23.5 | 25.9 | **13.9** | 16.5 | 325.6 |
+| Revenue by ship mode | 344.0 | 12.9 | 14.5 | **4.6** | 22.0 | 290.4 |
+| TPC-H Q6 | 164.0 | 3.9 | 5.2 | **2.0** | 7.9 | 86.3 |
+| Lookup by `l_orderkey` | **0.21** | 9.8 | 10.4 | 5.2 | 8.2 | 85.6 |
 
-## Query engines
+- On the five scans, DuckDB on Parquet is 25 to 65 times faster than Postgres. With its index, Postgres is about 47 times faster on the lookup.
+- Iceberg adds 1 to 3 ms over plain Parquet at this size.
+- The reader matters as much as the format. On ORC, ClickHouse is 6 times faster than DuckDB for Q6.
+- Spark pays roughly 100 ms per query for planning and the round trip. SF1 is not what it's built for.
 
-An engine is the program that reads the files. pg2lake includes two, and can use a third:
+This is a small, warm, single-node test with Postgres at default settings. Run `bench` on your own tables before drawing conclusions. [Full report with every pair](https://github.com/aaadddi/pg2lake/blob/main/benchmarks/2026-12-15-tpch-sf1/report.md).
 
-| Engine | Setup | Reads |
-|---|---|---|
-| DuckDB | None | Every format |
-| ClickHouse | None, included in `[all]` | Parquet, ORC, Avro, Arrow IPC, Iceberg |
-| Spark | Runs in Docker | Parquet, ORC, Avro, Iceberg, Delta |
-
-To add Spark, start it from a copy of the pg2lake project folder:
+## Enabling Spark
 
 ```bash
 docker compose up -d spark
 ```
 
-Spark can only see copies stored inside that project folder.
-
-## What we measured
-
-Six questions on 6 million order lines, on one laptop. Times are in milliseconds, for DuckDB reading each kind of copy:
-
-| Question | Postgres | Parquet | Iceberg | Vortex |
-|---|---|---|---|---|
-| Top 10 customers | 1,215.3 | 18.6 | 20.0 | 14.5 |
-| Price summary | 848.9 | 23.1 | 26.1 | 22.5 |
-| Sales per month | 598.5 | 23.5 | 25.9 | 13.9 |
-| Sales by shipping method | 344.0 | 12.9 | 14.5 | 4.6 |
-| One year of discounts | 164.0 | 3.9 | 5.2 | 2.0 |
-| Find one order | **0.21** | 9.8 | 10.4 | 5.2 |
-
-What this tells you:
-
-- **Reports are much faster on a copy.** Parquet was 25 to 65 times faster than Postgres here.
-- **Looking up one record is much faster in Postgres.** It has an index that leads straight to the row.
-- **Iceberg costs little extra** compared with plain Parquet.
-
-All 108 combinations of question, format and engine gave the same answer as Postgres. The [full report](https://github.com/aaadddi/pg2lake/blob/main/benchmarks/2026-12-15-tpch-sf1/report.md) has every number and the computer we used.
+Run it from a clone of the repository. pg2lake offers Spark when `sc://localhost:15002` answers, or the address in `PG2LAKE_SPARK_URL`. The container mounts the clone's `out/`, `warehouse/` and `pg2lake-data/` read-only at the same absolute paths, so it can't see copies elsewhere.
