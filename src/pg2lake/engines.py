@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import catalog
 from .compare import MAX_ROWS, RunResult, check_sql, run_lakehouse
-from .config import Settings
+from .config import LOCAL_SPARK, Settings, spark_url
 from .export import PART_COL
 from .formats import FORMATS, avro_renames, parquet_files
 
@@ -237,7 +237,6 @@ class ClickHouseEngine(Engine):
         """Nothing to release: the chDB session is shared for the life of the process."""
 
 
-SPARK_URL = os.environ.get("PG2LAKE_SPARK_URL", "sc://localhost:15002")
 SPARK_UNSUPPORTED = {
     "arrow": "Spark has no Arrow IPC file reader",
     "lance": "needs the lance-spark connector (not installed)",
@@ -263,12 +262,12 @@ def spark_mounts(container: str = "pg2lake-spark") -> list[str] | None:
         return None
 
 
-def spark_reachable(url: str = SPARK_URL, timeout: float = 0.5) -> bool:
+def spark_reachable(url: str | None = None, timeout: float = 0.5) -> bool:
     """Whether something answers on the Spark Connect port (a TCP connect, no Spark session)."""
     import socket
     from urllib.parse import urlparse
 
-    u = urlparse(url.replace("sc://", "http://", 1))
+    u = urlparse((url or spark_url()).replace("sc://", "http://", 1))
     try:
         with socket.create_connection((u.hostname or "localhost", u.port or 15002), timeout=timeout):
             return True
@@ -293,12 +292,13 @@ class SparkEngine(Engine):
         self.lock = SparkEngine._lock
         from pyspark.sql import SparkSession
 
-        self.spark = SparkSession.builder.remote(SPARK_URL).getOrCreate()
+        url = spark_url()
+        self.spark = SparkSession.builder.remote(url).getOrCreate()
         # Postgres semantics for "quoted" identifiers (verify_sql and user SQL quote that way).
         self.spark.conf.set("spark.sql.ansi.doubleQuotedIdentifiers", "true")
         self.spark.conf.set("spark.sql.session.timeZone", "UTC")
         self.unsupported = dict(SPARK_UNSUPPORTED)
-        self._mounts = spark_mounts() if SPARK_URL == "sc://localhost:15002" else None
+        self._mounts = spark_mounts() if url == LOCAL_SPARK else None
         self._sources: dict[str, dict[str, callable]] = {}
         self._active: str | None = None
         read = self.spark.read

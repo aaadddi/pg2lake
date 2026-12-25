@@ -1,10 +1,11 @@
 """Connecting to any Postgres: URLs, passwords that stay secret, one folder per database."""
 
 import datetime as dt
+from pathlib import Path
 
 import pytest
 
-from pg2lake import catalog, cli, config
+from pg2lake import catalog, cli
 from pg2lake.config import build_dsn, default_home, describe, make_settings, redact, source_id
 
 PW = "p@ss'w:rd/ 1"
@@ -52,9 +53,9 @@ def test_each_database_gets_its_own_folder():
     assert a != b and a != home("postgresql://u@h1/shop", "app")
     assert a == home("postgresql://other:pw@h1:5432/shop")           # same database, other login
     assert a.parent.name == "pg2lake-data" and a.name.startswith("h1-shop-public-")
-    # the local Docker default keeps out/ and warehouse/ in the start folder, however it's written
-    start = default_home(config.DEFAULT_DSN, "public")
-    assert home("postgresql://postgres:pg@127.0.0.1:5432/postgres") == start == make_settings().home
+    # the README's local Postgres keeps out/ and warehouse/ in the start folder, however it's written
+    start = default_home("host=localhost dbname=postgres", "public")
+    assert home("postgresql://postgres:pg@127.0.0.1:5432/postgres") == start == Path.cwd()
 
 
 def test_explicit_home_wins(tmp_path, monkeypatch):

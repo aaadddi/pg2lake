@@ -9,14 +9,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .config import Settings, make_settings, to_environment
+from .config import NoDatabase, Settings, make_settings, to_environment
 
 # --url / --password / --schema / --home of the running command (set by main).
 _CONNECTION: dict = {}
 
 
 def get_settings() -> Settings:
-    """Settings for this command: its connection options, then the environment."""
+    """Settings for this command: its connection options, then the environment, then pg2lake.toml."""
     return make_settings(**_CONNECTION)
 
 
@@ -346,7 +346,7 @@ def _doctor_apply(s, report, args) -> None:
 
 
 def _examples() -> dict[str, dict]:
-    """Example queries for the connected database; the TPC-H ones if it can't be reached."""
+    """Example queries for the connected database; the TPC-H ones without one, or if it can't be reached."""
     import psycopg
 
     from . import presets, sources
@@ -354,7 +354,7 @@ def _examples() -> dict[str, dict]:
     try:
         s = get_settings()
         return presets.for_tables(s, sources.list_tables(s))
-    except (psycopg.Error, ConnectionError):
+    except (NoDatabase, psycopg.Error, ConnectionError):
         return presets.PRESETS
 
 
@@ -553,6 +553,16 @@ def cmd_cdc(args) -> None:
     cli_cdc.run(get_settings(), args)
 
 
+def cmd_config(args) -> None:
+    """`pg2lake config`: show the settings in use, or create the settings file (see cli_config.py)."""
+    from . import cli_config
+
+    if args.init:
+        cli_config.create()
+    else:
+        cli_config.show(get_settings)
+
+
 def cmd_ui(args) -> None:
     """`pg2lake ui`: start the Streamlit interface; extra arguments go to `streamlit run`."""
     import importlib.util
@@ -562,8 +572,10 @@ def cmd_ui(args) -> None:
         raise ValueError('The interface needs the ui extra: pip install "pg2lake[ui]"')
     app = Path(__file__).with_name("app.py")
     # The connection goes through the environment, not the arguments: those show up in `ps`.
-    s = get_settings()
-    env = {**os.environ, **to_environment(s)}
+    try:
+        env = {**os.environ, **to_environment(get_settings())}
+    except NoDatabase:          # the interface can connect to one itself
+        env = dict(os.environ)
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *args.extra], env=env))
 
 
@@ -682,18 +694,22 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--once", action="store_true", help="run: catch up once and exit")
     p.set_defaults(func=cmd_cdc)
 
+    p = sub.add_parser("config", help="show the settings in use, or create the settings file (pg2lake.toml)")
+    p.add_argument("--init", action="store_true", help="create pg2lake.toml from the template, for you to fill in")
+    p.set_defaults(func=cmd_config)
+
     p = sub.add_parser("ui",help="open the comparison interface in your browser (extra options go to streamlit)")
     p.set_defaults(func=cmd_ui)
 
     for p in {id(p): p for p in sub.choices.values()}.values():
         g = p.add_argument_group("connection")
         g.add_argument("--kind", choices=["postgres", "mysql"],
-                       help="which kind of database --url points at (default: $PG2LAKE_KIND, else postgres)")
+                       help="which kind of database --url points at (default: $PG2LAKE_KIND, then pg2lake.toml, else postgres)")
         g.add_argument("--url", metavar="URL", help="postgresql://user@host:5432/dbname, or mysql://user@host:3306/db, "
-                                                   "or \"host=... dbname=...\" (default: $PG2LAKE_PG_DSN, else the "
-                                                   "local Docker Postgres)")
+                                                   "or \"host=... dbname=...\" (default: $PG2LAKE_PG_DSN, then "
+                                                   "pg2lake.toml)")
         g.add_argument("-W", "--password", action="store_true", dest="ask_password",
-                       help="ask for the password (keeps it out of your shell history; $PGPASSWORD works too)")
+                       help="ask for the password (keeps it out of your shell history; $PG2LAKE_PASSWORD and pg2lake.toml work too)")
         g.add_argument("--schema", help="schema (Postgres) or database (MySQL) to read (default: public; for MySQL, "
                                        "the database in the URL)")
         g.add_argument("--home", metavar="DIR", help="folder for copies and catalogs (default: one per database "

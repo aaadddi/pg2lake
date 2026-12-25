@@ -55,7 +55,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   SF1 result: 60 → 100, 84 → 7 files, but local queries not faster (honest; small files hurt on object storage).
 - Phase 8 done (2026-12-16, new direction: a pip library for anyone's Postgres): `api.py` (`pg2lake.connect()` → `Lake`),
   `config.make_settings(url, password, schema, home)`, `--url/-W/--schema/--home` on every command, UI connection form
-  (session only). Each database gets `pg2lake-data/<slug>/`; the local Docker default keeps `./out` + `./warehouse`.
+  (session only). Each database gets `pg2lake-data/<slug>/`; the local Docker Postgres keeps `./out` + `./warehouse`.
   `catalog.claim` stops two databases sharing a folder. `storage.py` + Storage tab: size and file counts. UI tabs: Query,
   Storage, Benchmark (was Compare), Convert (was Formats), Doctor. Optional packages are extras: import them lazily.
 - UI (2026-12-18): sidebar navigation (`st.navigation`/`st.Page`, position sidebar) replaced the top `st.tabs`; the
@@ -108,6 +108,10 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
 `docs/PROJECT.md` is the overview and holds the numbered known-issues list (K1...): update it when one is fixed or found.
+
+- Settings file (2026-12-25): `config_file.py` reads `pg2lake.toml` (ignored by Git; `pg2lake config --init`). Order: options,
+  `PG2LAKE_*`, file. No login or address of a database in the code: new secrets (S3, Snowflake) go in the file too. Its password
+  is only used with its own `url`. The tests point `PG2LAKE_CONFIG` at an empty file (`tests/conftest.py`).
 
 ## Gotchas learned
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
@@ -169,7 +173,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup
-Postgres in Docker: container `pg`, password `pg`, port 5432, TPC-H loaded via `sql/01_load_tpch.sql`.
+Postgres in Docker: container `pg`, password `pg`, port 5432, TPC-H loaded via `sql/01_load_tpch.sql`
+(password from `PGPASSWORD`). `pg2lake.toml` in the repository root, not in Git, points at it.
 Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate`,
 `uv run pg2lake sync orders customer`, `uv run pg2lake ui`.
 
