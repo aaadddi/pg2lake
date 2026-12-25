@@ -118,8 +118,8 @@ Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see a
 |---|---|
 | `pg2lake export TABLE... [--target-file-size 256MB] [--partition-by COL --transform year\|month\|day\|identity] [--sort-by COL1,COL2]` | Postgres → Parquet in `out/parquet/<table>/`, with layout decisions: file size, partitioning, sort order. |
 | `pg2lake register TABLE... [--as iceberg,delta\|all]` | The Parquet copy → Iceberg and/or Delta table, reusing its partitioning. Metadata only: the Parquet files are not copied or rewritten, and both table formats share them. |
-| `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB]` | Postgres → each file format in `out/<format>/<table>/`, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
-| `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--engines duckdb,clickhouse,spark] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and on every engine × converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Pairs an engine can't read are listed as "not supported" with the reason. Exits 1 on any mismatch or error. `--list-presets` shows the example queries. |
+| `pg2lake convert TABLE... --formats parquet,orc,avro,vortex,lance,arrow\|all [--sort-by COL] [--target-file-size 256MB] [--folder PATH]` | Postgres → each file format in `out/<format>/<table>/`, or in the folder you choose, recorded in the pg2lake catalog with files, bytes, metadata and write time. (`export` is the same command; partitioning applies to Parquet only.) |
+| `pg2lake query "SQL" \| --preset NAME \| --file PATH [--targets parquet,orc,...] [--engines duckdb,clickhouse,spark] [--runs N] [--format table\|markdown\|json\|csv]` | Runs one query on Postgres and on every engine × converted copy: a separate first run, then N timed runs → median, min, p95, and whether each result matches Postgres. Pairs an engine can't read are listed as "not supported", and formats a table was never copied to as "no copy", with the reason. Exits 1 on any mismatch or error, or if a target named with `--targets` has no copy. `--list-presets` shows the example queries. |
 | `pg2lake bench [--queries all\|q6,q1,...] [--engines ...] [--targets ...] [--runs 5] [--label TEXT] [--out DIR]` | Every preset query on Postgres and every engine × target, plus storage per format. Saved in the catalog (`--history`, `--export ID`) and written as `report.md`, `queries.csv`, `storage.csv`, `benchmark.json` to `benchmarks/<timestamp>/`. Exits 1 on any mismatch. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [--as ...] [layout options]` | Convert to Parquet + `register` + `verify`. |
@@ -310,14 +310,15 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
   `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page.
 - **Open** a connection to get the pages below, starting with an **Overview** of its tables and copies. For MySQL,
   the pages that need Postgres say "Coming soon".
-- **Tables** (or click a table on the Overview): each copy's first rows, folder and files on disk, and a download in that
-  format. A copy that is out of date is explained there, with a button to update it.
+- **Tables** (or **Details** on the Overview): a table's copies. **Details** opens one: its folder, files, first rows, and a
+  download in that format. A copy that is out of date is explained there, with a button to update it.
 - **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([docs/cdc.md](docs/cdc.md)).
-- **Snapshots:** every capture with its time; open the data as it was, or take one now.
-- **Changes:** every change with its time, old and new values, and Postgres's own log entry.
+- **Snapshots:** every capture with its time; open one to see the data as it was, or take one now.
+- **Changes:** how much changed, over time and per table. Click through to each change: its time, old and new values, and
+  Postgres's own log entry.
 - **Query:** run the same SQL on Postgres and on every engine (DuckDB, ClickHouse via chDB, Spark in Docker) × converted copy
   (Iceberg, Delta, Parquet, ORC, Avro, Vortex, Lance, Arrow IPC). Pick engines and formats; pairs an engine can't
-  read are listed as not supported. Each target runs once as a separate first run, then N timed runs give median, min and p95.
+  read, and formats the table was never copied to, are listed under **Can't run**. Each target runs once as a separate first run, then N timed runs give median, min and p95.
   Every result is compared with Postgres. A table and a chart (median bar, one dot per run, log scale) show the
   timings, and you can view any target's result rows.
 - **Storage:** disk use and number of files (data and metadata) per format next to Postgres, for one table or all
@@ -328,7 +329,7 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
 - **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts. A button checks
   every copy against Postgres.
-- The **Convert** tab also has a **Table formats** section: Iceberg, Delta and Lance state for the table
+- The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
   Register / Re-register buttons.
 - **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button

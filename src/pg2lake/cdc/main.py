@@ -25,9 +25,10 @@ import psycopg
 
 from ..config import Settings, redact, source_id
 from ..doctor import parse_size
+from ..folders import create_folder
 from . import change_log, history, iceberg, postgres, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
-from .destination import check_unused, create_folder, resolve_folder
+from .destination import check_unused, resolve_folder
 from .pgoutput import decode, lsn_to_str
 from .recorder import Recorder, record_first_snapshot, recover
 

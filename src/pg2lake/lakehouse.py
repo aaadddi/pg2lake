@@ -208,34 +208,6 @@ def _local_path(uri: str) -> str:
     return uri.removeprefix("file://")
 
 
-def connect(settings: Settings, only: str | None = None) -> tuple[duckdb.DuckDBPyConnection, str]:
-    """DuckDB connection where each lakehouse table is a view with its Postgres name.
-
-    That lets the exact same SQL run against Postgres and against the lakehouse.
-    Returns (connection, how) where `how` says which reader is in use. `only` limits it to one table.
-    """
-    con = connect_duckdb()
-    catalog = get_catalog(settings)
-    names = [name for _, name in catalog.list_tables(settings.namespace) if only in (None, name)]
-    try:
-        load_extension(con, "iceberg")
-        how = "iceberg_scan"
-    except Exception:
-        how = "read_parquet (iceberg extension unavailable)"
-
-    for name in names:
-        tbl = catalog.load_table((settings.namespace, name))
-        if how == "iceberg_scan":
-            src = f"iceberg_scan('{_local_path(tbl.metadata_location)}')"
-        else:
-            # Fallback: read the current snapshot's data files directly.
-            # Correct only while the table has no delete files.
-            paths = [_local_path(t.file.file_path) for t in tbl.scan().plan_files()]
-            src = f"read_parquet({paths!r}, hive_partitioning = false)"
-        con.execute(f'CREATE OR REPLACE VIEW "{name}" AS SELECT * FROM {src}')
-    return con, how
-
-
 def connect_all(settings: Settings, problems: dict | None = None,
                 only: str | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
@@ -247,6 +219,8 @@ def connect_all(settings: Settings, problems: dict | None = None,
     Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
     to get {"iceberg.<table>": reason} for them. `only` limits it to one table.
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
+    Never put a table's views in `main`: DuckDB always looks there too, so a query on a target without the
+    table would read that copy instead of failing.
     Query this connection directly, not through cursors: ORC and Arrow IPC are pyarrow
     datasets registered on this connection only.
     Returns (connection, {target: [tables]}).
@@ -255,17 +229,23 @@ def connect_all(settings: Settings, problems: dict | None = None,
     from .export import PART_COL
 
     problems = {} if problems is None else problems
-    con, how = connect(settings, only)
+    con = connect_duckdb()
     targets: dict[str, list[str]] = {}
     for name in list_tables(settings):
         if only not in (None, name):
             continue
         st = tableformats.status(settings, name, "iceberg")
-        if not st.ok or how != "iceberg_scan":
-            problems[f"iceberg.{name}"] = st.detail or how
+        if not st.ok:
+            problems[f"iceberg.{name}"] = st.detail
             continue
+        try:
+            load_extension(con, "iceberg")
+        except Exception as e:
+            problems[f"iceberg.{name}"] = f"DuckDB's iceberg extension can't be loaded: {str(e).splitlines()[0]}"
+            continue
+        metadata = _local_path(get_catalog(settings).load_table((settings.namespace, name)).metadata_location)
         con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
-        con.execute(f'CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM main."{name}"')
+        con.execute(f"""CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM iceberg_scan('{metadata}')""")
         targets.setdefault("iceberg", []).append(name)
     for c in catalog.current(settings.warehouse, only, "parquet"):
         if not (Path(c.location) / "_delta_log").exists():

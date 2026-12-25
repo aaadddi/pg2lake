@@ -3,15 +3,27 @@
 import time
 from datetime import UTC, datetime
 
+PERIODS = {"Last hour": 3600, "Last 24 hours": 86400, "Last 7 days": 7 * 86400, "All": None}
+
 
 def counted(count: int, noun: str) -> str:
     """A number with its noun: "1 change", "2,000 changes"."""
     return f"{count:,} {noun}{'' if count == 1 else 's'}"
 
 
+def period_start(period: str) -> float | None:
+    """When one of PERIODS began, in seconds since 1970; None for all of them."""
+    return time.time() - PERIODS[period] if PERIODS[period] else None
+
+
 def shorten(text: str, length: int = 60) -> str:
     """Text cut to a length that fits in a table cell."""
     return text if len(text) <= length else text[:length].rstrip() + "…"
+
+
+def plain(text: str) -> str:
+    """Text from the database, with the characters escaped that Markdown would act on."""
+    return "".join("\\" + c if c in "\\`*_{}[]()<>#+-.!|~$:" else c for c in shorten(text, 80))
 
 
 def local_time(moment: datetime | float) -> str:

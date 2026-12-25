@@ -28,7 +28,7 @@ from pathlib import Path
 from .config import Settings
 from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
-from .runner import all_keys, run_all, split_key, summary_rows, unsupported_keys
+from .runner import NO_COPY, NOT_RUN, NOT_SUPPORTED, all_keys, run_all, split_key, summary_rows, unsupported_keys
 from .storage import rows as storage
 
 BENCH_SCHEMA = """
@@ -64,7 +64,7 @@ class Benchmark:
 
     @property
     def mismatches(self) -> list[dict]:
-        """Query rows that differ from Postgres or failed (not supported pairs don't count)."""
+        """Query rows that differ from Postgres or failed (pairs that weren't run don't count)."""
         return [q for q in self.queries if q["match"] in ("no", "error")]
 
 
@@ -119,8 +119,8 @@ def run(settings: Settings, engines: dict[str, Engine], queries: dict[str, str],
         runs: int = 5, warmup: bool = True, label: str = "", on_progress=None) -> Benchmark:
     """Run every query on Postgres and on every key, and collect storage and environment.
 
-    `keys` defaults to every engine x target that has all the tables (see runner.all_keys);
-    pairs an engine can't read are recorded as "not supported". `on_progress(done, total, text)`
+    `keys` defaults to every engine x target (see runner.all_keys); pairs an engine can't read are recorded as
+    "not supported", and pairs without a copy of a query's table as "no copy". `on_progress(done, total, text)`
     is called before each query and target.
     """
     start = time.perf_counter()
@@ -223,7 +223,7 @@ def _human(n: float | None) -> str:
 def query_matrix(b: Benchmark, query: str) -> tuple[list[str], list[list[str]]]:
     """For one query: header and rows of a target x engine table of medians (ms).
 
-    Cells say "not supported" for pairs an engine can't read, and carry a ✗ for mismatches.
+    Cells say "not supported" or "no copy" for pairs that weren't run, and carry a ✗ for mismatches.
     The fastest cell is in bold. Postgres is the last row.
     """
     qrows = [q for q in b.queries if q["query"] == query]
@@ -235,8 +235,8 @@ def query_matrix(b: Benchmark, query: str) -> tuple[list[str], list[list[str]]]:
     def cell(q):
         if q is None:
             return ""
-        if q["match"] == "not supported":
-            return "not supported"
+        if q["match"] in NOT_RUN:
+            return q["match"]
         if q["match"] == "error":
             return "error"
         text = _fmt_ms(q["median_ms"])
@@ -310,10 +310,15 @@ def markdown(b: Benchmark) -> str:
         out += [f"### {name}", "", "```sql", sql.strip(), "```", ""]
         out += [_md_table(*query_matrix(b, name)), ""]
 
-    reasons = {(q["engine"], q["format"]): q["error"] for q in b.queries if q["match"] == "not supported"}
+    reasons = {(q["engine"], q["format"]): q["error"] for q in b.queries if q["match"] == NOT_SUPPORTED}
     if reasons:
         out += ["## Not supported", ""]
         out += [f"- {e} · {f}: {why.removeprefix('not supported: ')}" for (e, f), why in sorted(reasons.items())]
+        out.append("")
+    absent = [q for q in b.queries if q["match"] == NO_COPY]
+    if absent:
+        out += ["## No copy", ""]
+        out += [f"- {q['query']} · {q['target']}: {q['error'].removeprefix('no copy: ')}" for q in absent]
         out.append("")
     return "\n".join(out)
 

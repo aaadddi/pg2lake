@@ -106,8 +106,10 @@ def _row(r: sqlite3.Row) -> Conversion:
     return Conversion(**d)
 
 
-def current(warehouse: Path, table: str | None = None, fmt: str | None = None) -> list[Conversion]:
-    """Latest conversion per (table, format) whose files still exist."""
+def latest(warehouse: Path, table: str | None = None, fmt: str | None = None) -> list[Conversion]:
+    """Latest conversion per (table, format), whether or not its files can be found."""
+    if not (warehouse / "pg2lake.db").exists():       # nothing converted: don't create the catalog just to look
+        return []
     sql = """
         SELECT * FROM conversions c
         WHERE id = (SELECT MAX(id) FROM conversions WHERE source_table = c.source_table AND format = c.format)
@@ -120,8 +122,12 @@ def current(warehouse: Path, table: str | None = None, fmt: str | None = None) -
         sql += " AND format = ?"
         args.append(fmt)
     with _connect(warehouse) as con:
-        rows = [_row(r) for r in con.execute(sql + " ORDER BY source_table, format", args)]
-    return [c for c in rows if Path(c.location).exists()]
+        return [_row(r) for r in con.execute(sql + " ORDER BY source_table, format", args)]
+
+
+def current(warehouse: Path, table: str | None = None, fmt: str | None = None) -> list[Conversion]:
+    """Latest conversion per (table, format) whose files still exist."""
+    return [c for c in latest(warehouse, table, fmt) if Path(c.location).exists()]
 
 
 def history(warehouse: Path, table: str | None = None) -> list[Conversion]:

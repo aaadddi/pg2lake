@@ -12,7 +12,8 @@ import streamlit as st
 from psycopg.conninfo import conninfo_to_dict
 
 from . import app_cdc_setup
-from .app_utils import duration_select, show_error
+from .app_change_details import LABELS
+from .app_utils import duration_select, figures, show_error
 from .cdc import CDC, background, history, state
 from .cdc.batch import LoggedChange
 from .cdc.pgoutput import lsn_to_str
@@ -66,15 +67,17 @@ def _live(settings: Settings) -> None:
         st.error(f"Can't read the current state: {redact(str(error), settings.dsn, settings.kind)}")
     running = state.runner_active(settings.warehouse)
     latest = next(iter(history.snapshots(settings.warehouse, limit=1)), None)
-    first, second, third, fourth = st.columns(4)
-    first.metric("Schedule", "Running" if running else "Not running",
-                 help=f"A snapshot every {duration_label(pipeline.every_s)}")
-    second.metric("Last checked", time_ago(pipeline.last_run["at"]) if pipeline.last_run else "—",
-                  help="When Postgres's log was last read, whether or not anything had changed")
-    third.metric("Last snapshot", time_ago(latest.captured_at) if latest else "—",
-                 help=local_time(latest.captured_at) if latest else None)
-    fourth.metric("Waiting in the log", human(now["behind_bytes"]) if now else "—",
-                  help="Log written since it was last read, for the whole database, so it includes other tables")
+    figures({
+        "Schedule": "Running" if running else "Not running",
+        "Last checked": time_ago(pipeline.last_run["at"]) if pipeline.last_run else "—",
+        "Last snapshot": time_ago(latest.captured_at) if latest else "—",
+        "Waiting in the log": human(now["behind_bytes"]) if now else "—",
+    }, {
+        "Schedule": f"A snapshot every {duration_label(pipeline.every_s)}",
+        "Last checked": "When Postgres's log was last read, whether or not anything had changed",
+        "Last snapshot": local_time(latest.captured_at) if latest else None,
+        "Waiting in the log": "Log written since it was last read, for the whole database, so it includes other tables",
+    })
     if now and now["slot_state"] in ("missing", "lost"):
         st.error("The replication slot is gone, so changes were lost. Stop replicating, then set it up again.")
     if pipeline.last_error:
@@ -106,8 +109,7 @@ def _start_or_stop(settings: Settings) -> None:
 
 def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
     """How often to take snapshots, and how long to keep what."""
-    st.markdown("#### Snapshot settings")
-    with st.form("cdc_settings"):
+    with st.expander("Snapshot settings"), st.form("cdc_settings", border=False):
         first, second, third = st.columns(3)
         with first:
             every = duration_select("Take a snapshot every", EVERY_CHOICES, pipeline.every_s, "cdc_set_every")
@@ -133,11 +135,11 @@ def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
 
 def _postgres_log(settings: Settings) -> None:
     """Where pg2lake is in Postgres's write-ahead log, and what is waiting there."""
-    st.markdown("#### Postgres's log (WAL)")
-    st.caption("Postgres writes every change to this log first. pg2lake reads changes from it, not from your tables.")
-    _log_positions(settings)
-    if st.button("Show the changes waiting", help="Only looks: nothing is applied"):
-        _waiting_changes(settings)
+    with st.expander("Postgres's log (WAL)"):
+        st.caption("Postgres writes every change to this log first. pg2lake reads changes from it, not from your tables.")
+        _log_positions(settings)
+        if st.button("Show the changes waiting", help="Only looks: nothing is applied"):
+            _waiting_changes(settings)
 
 
 @st.fragment(run_every=5)
@@ -172,7 +174,7 @@ def _waiting_changes(settings: Settings) -> None:
         st.info("Nothing is waiting: the copies have every change to the replicated tables.")
         return
     st.dataframe(pd.DataFrame([{
-        "committed at": local_time(change.entry.commit_time_us / 1e6), "table": table, "change": change.operation,
+        "committed at": local_time(change.entry.commit_time_us / 1e6), "table": table, "change": LABELS[change.operation],
         "row": _row_text(change), "transaction": change.entry.transaction_id,
         "position": lsn_to_str(change.entry.lsn)} for table, change in waiting]), hide_index=True, width="stretch")
     if len(waiting) >= WAITING_SHOWN:

@@ -88,8 +88,10 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   Convert, Replication, Query, Benchmark, Storage, Doctor; the live-SQL ones only for `LIVE_QUERY_KINDS`).
   `connections.py` saves the list in `pg2lake-data/connections.json`, never a password. Tests: `tests/test_app_home.py`.
 - UI Tables page (2026-12-24): `copies.py` lists a table's copies with path, preview and download. Read copies by their full
-  name (`iceberg."t"`): with only `search_path` set, DuckDB falls back to the `main` views, i.e. an old Iceberg table.
+  name (`iceberg."t"`).
   No warning banners for stale copies: a short status on the Overview, the explanation and Update button on Tables.
+- One UI pattern for every page (2026-12-24, the user asked for it): numbers first, lists as tables, details after a click.
+  See "Interface pattern" in `docs/architecture.md`; use `app_utils.figures/table_with_button/table_with_more` and `app_charts`.
 - Snapshot history + change log (2026-12-24): `cdc/history.py` (records), `change_log.py` (Parquet in `warehouse/cdc-log/`:
   before/after, commit time, xid, LSN, raw pgoutput message), `versions.py` (Iceberg tags keep manual snapshots; every
   expiry must skip `refs`, PyIceberg raises on tagged ones), `recorder.py` (crash repair by table LSN), `background.py`
@@ -100,6 +102,8 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   *before* publishing (else the app's updates fail) and `_undo` restores it after. Tests: `tests/test_cdc_no_key.py`.
 - CDC tables can live in any local folder (`Pipeline.folder`, `cdc/destination.py`): never assume `warehouse/<ns>/<table>`,
   use the table's own location. `lakehouse.missing_tables` finds those whose disk is away; `app.py` `make_page` explains it.
+- Converted copies can live in any folder too (`copy_destination.py`, `options["folder"]`): use `Conversion.location`, never
+  `out_dir`. `formats.write` deletes its target, so `check_unused` must run first. `folders.py` has the shared path checks.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
@@ -110,6 +114,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   arrays become JSON. A new type goes into `cdc/postgres.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
 - Streamlit reloads edited modules in the running UI, so process-wide objects can't live in a module global: the chDB
   session is kept on the `chdb` module. A keyless widget whose default is its own last value drops clicks: give it a key.
+- DuckDB always searches `main` too, whatever `search_path` says: `connect_all` must never create a table's view there, or a
+  format without that table reads another copy and shows a false match. `runner.missing_copies` marks such pairs "no copy".
+- `st.column_config.ButtonColumn`: AppTest can't click it (use the `press` fixture in `tests/conftest.py`), and in a browser
+  tool move the pointer over the button before clicking, or the first click is ignored.
+- `st.metric` cuts long numbers off in narrow columns: `figures` uses boxes as wide as their content that wrap.
+- Altair bars with `x`/`x2` times and a quantitative `y` need `mark_bar(orient="vertical")`, and times as epoch ms.
 - `TRUNCATE` of one partition isn't replicated with `publish_via_partition_root`: why CDC refuses partitioned tables.
 - MySQL/MariaDB binaries renamed `mysql`→`mariadb`, `mysqladmin`→`mariadb-admin` in newer MariaDB images (11+):
   `docker exec` with the old names fails with "executable file not found".

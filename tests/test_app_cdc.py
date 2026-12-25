@@ -81,7 +81,7 @@ def test_setup_run_and_stop(src):  # noqa: F811
     before = lakehouse.versions(s)
     src.sql("UPDATE t SET v = 'x' WHERE id < 4")
     click(at, "Show the changes waiting")
-    assert list(at.dataframe[-1].value["change"]) == ["update"] * 3
+    assert list(at.dataframe[-1].value["change"]) == ["Updated"] * 3
     src.cdc.run_once()
     assert lakehouse.versions(s) != before                         # what makes the other pages reload
     src.same("t")

@@ -30,14 +30,20 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import app_cdc, app_changes, app_home, app_missing_tables, app_roadmap, app_snapshots
-from pg2lake import benchmark, catalog, config, copies, doctor, lakehouse, maintenance, presets, sources, storage
+from pg2lake import app_cdc, app_changes, app_convert_form, app_home, app_missing_tables, app_roadmap, app_snapshots
+from pg2lake import app_tables, app_utils
+from pg2lake import benchmark, catalog, config, copy_destination, doctor, lakehouse, maintenance, presets
+from pg2lake import sources, storage
 from pg2lake.cli import human
 from pg2lake.compare import LIVE_QUERY_KINDS
 from pg2lake.config import describe, source_id
-from pg2lake.formats import FORMATS, TYPE_CHANGES, writable
+from pg2lake.formats import FORMATS, TYPE_CHANGES
 from pg2lake.engines import ENGINE_LABELS, available, open_engines
-from pg2lake.runner import all_keys, read_via, run_all, split_key, target_label, unsupported_keys, verify_all
+from pg2lake.app_charts import main_color, series_colors
+from pg2lake.app_utils import figures, table_with_button, table_with_more
+from pg2lake.formatting import local_time, plain
+from pg2lake.runner import (NOT_RUN, all_keys, missing_copies, read_via, run_all, split_key, target_label,
+                            unsupported_keys, verify_all)
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -136,18 +142,26 @@ def show_table(name: str):
 def render_overview():
     """The connection at a glance: counts, what each page does, and every table's state."""
     label = sources.LABELS[settings.kind]
-    st.title(app_home.name_of(settings))
-    st.caption(f"{label} · `{describe(settings)}` · {app_home.SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
+    st.title("Overview")
+    st.caption(f"{plain(app_home.name_of(settings))} · {label} · `{describe(settings)}` · {app_home.SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
     if source_error:
         st.error(f"{label} can't be reached: {config.redact(str(source_error), settings.dsn, settings.kind)}")
     if lake_error:
         st.error(f"The copies can't be opened: {lake_error}")
 
     pipeline = app_home.replicated(settings)
-    c1, c2, c3 = st.columns(3)
-    c1.metric(f"Tables in {label}", len(source_tables) if not source_error else "—")
-    c2.metric("Tables copied", len({t for ts in targets.values() for t in ts}))
-    c3.metric("Tables replicated", len(pipeline))
+    figures({f"Tables in {label}": f"{len(source_tables):,}" if not source_error else "—",
+             "Tables copied": f"{len({t for ts in targets.values() for t in ts}):,}",
+             "Tables replicated": f"{len(pipeline):,}"})
+
+    names = sorted({*source_tables, *(t for ts in targets.values() for t in ts)})
+    if names:
+        st.subheader("Tables")
+        clicked = table_with_button([{
+            "table": n, "copies": sum(n in ts for ts in targets.values()),
+            "status": table_status(n, n in pipeline) or "—"} for n in names], "Details", key="overview_tables")
+        if clicked is not None:
+            show_table(names[clicked])
 
     st.subheader("What do you want to do?")
     for row in (ACTIONS[i:i + 3] for i in range(0, len(ACTIONS), 3)):
@@ -158,17 +172,7 @@ def render_overview():
                 if st.button("Open", key=f"open_{page.title}", icon=page.icon, width="stretch"):
                     st.switch_page(page)
 
-    st.subheader("Tables")
-    names = sorted({*source_tables, *(t for ts in targets.values() for t in ts)})
-    if names:
-        st.caption("Click a table to see its rows, find its files or download a copy.")
-        picked = st.dataframe(pd.DataFrame([{
-            "table": n, "copies": ", ".join(target_label(t) for t, ts in targets.items() if n in ts) or "—",
-            "status": table_status(n, n in pipeline)} for n in names]), hide_index=True, width="stretch",
-            on_select="rerun", selection_mode="single-cell", key="overview_tables")
-        if cells := picked.selection.cells:
-            show_table(names[cells[0][0]])
-    with st.expander("Details"):
+    with st.expander("Technical details"):
         st.markdown(f"**Copies in:** `{settings.home}`")
         if engines:
             st.markdown("**Engines:** " + ", ".join(e.label for e in engines.values()))
@@ -182,99 +186,20 @@ def render_overview():
 
 # ---- Tables page ----------------------------------------------------------------------------
 def render_tables():
-    """One table's copies: where they are, their first rows, and downloads."""
-    st.title("Tables")
+    """The Tables page (app_tables.py)."""
     if lake_error:
+        st.title("Tables")
         st.error(f"The copies can't be opened: {lake_error}")
         return
     names = sorted({*source_tables, *(t for ts in targets.values() for t in ts), *(p.split(".", 1)[1] for p in problems)})
-    if not names:
-        st.info("There are no tables to show.")
-        return
-    if st.session_state.get("table_pick") not in names:
-        st.session_state.table_pick = names[0]
-    table = st.selectbox("Table", names, key="table_pick")
-    duck = engines["duckdb"]
-    found = {c.format: c for c in copies.list_copies(settings, table, duck)}
-    if not found:
-        st.info("This table has no copies yet.")
-        if st.button("Make a copy", type="primary"):
-            st.switch_page(convert_page)
-        return
-    first = next((f for f, c in found.items() if c.ready), next(iter(found)))
-    picked = st.pills("Copy", list(found), default=first, required=True, key=f"copy_{table}",
-                      format_func=lambda f: found[f].label + ("" if found[f].ready else " · needs an update"))
-    c = found[picked]
-    if not c.ready:
-        explain_copy(c)
-
-    st.markdown("**Where it is on this computer**")
-    st.code(str(c.path), language=None, wrap_lines=True)
-    if c.files and not c.files[0][0].is_relative_to(c.path):
-        st.caption(f"This folder holds the {c.label} metadata. The rows are in the Parquet copy's files: `{c.files[0][0].parent}`")
-    if not c.ready:
-        return
-    with st.expander(f"{len(c.files)} data file{'s' if len(c.files) != 1 else ''}, {human(c.bytes)}"):
-        st.dataframe(pd.DataFrame([{"file": str(p), "size": human(n)} for p, n in c.files]), hide_index=True,
-                     width="stretch")
-
-    name = copies.download_name(c)
-    if c.bytes > copies.MAX_DOWNLOAD:
-        st.caption(f"At {human(c.bytes)} this is too big to download through the browser: copy the folder above.")
-    else:
-        st.download_button(f"Download {name}", lambda: copies.download(duck, c), file_name=name, on_click="ignore",
-                           icon=":material/download:", type="primary", key=f"download_{table}_{picked}")
-        st.caption({
-            "iceberg": "The table's current rows as one Parquet file. An Iceberg folder only works where it was made, "
-                       "because its metadata holds full file paths.",
-            "delta": "The whole Delta table, zipped.", "lance": "The whole Lance dataset, zipped.",
-        }.get(picked, "" if len(c.files) == 1 else f"All {len(c.files)} files, zipped."))
-
-    st.markdown("**First 100 rows**")
-    try:
-        st.dataframe(copies.preview(duck, c), hide_index=True, width="stretch")
-    except Exception as e:
-        st.error(f"This copy can't be read: {e}")
-
-
-def explain_copy(c: copies.Copy):
-    """What is wrong with a copy, in plain words, next to the button that fixes it."""
-    with st.container(border=True):
-        if not c.detail:
-            st.markdown(f"**This {c.label} copy was made after the page loaded.**")
-            if st.button("Load it", type="primary"):
-                reload_lake()
-                st.rerun()
-            return
-        st.markdown(f"**The {c.label} copy needs an update.**")
-        if not c.fixable:
-            st.markdown(f"It can't be used right now: {c.detail}")
-            return
-        st.markdown(f"It no longer fits the Parquet files it is built on, usually because `{c.table}` was converted again. "
-                    "Update it before relying on query results from it.")
-        if st.button(f"Update {c.label}", type="primary", help=f"Details: {c.detail}"):
-            from pg2lake.tableformats import register
-
-            try:
-                with st.spinner("Updating…"):
-                    register(settings, c.table, c.format)
-            except Exception as e:
-                st.error(str(e))
-                return
-            reload_lake()
-            st.rerun()
-        st.caption("Takes a moment and copies no data: it points the table at the current Parquet files.")
+    app_tables.render(settings, names, engines["duckdb"], reload_lake, lambda: st.switch_page(convert_page))
 
 
 # ---- Query page -----------------------------------------------------------------------------
 def render_query():
     """Run one query on the database and on the copies, and compare times and results."""
     st.title("Query")
-    st.caption(
-        "The same SQL, run by Postgres on its own tables and by DuckDB on each converted copy: "
-        "Iceberg, Parquet, ORC, Avro, Vortex, Lance and Arrow IPC. Every result is checked against Postgres. "
-        "Read-only: only SELECT queries are allowed."
-    )
+    st.caption("Run the same SELECT on Postgres and on the copies, and compare times and results.")
 
     names = list(examples) + ["Custom query"]
 
@@ -305,12 +230,15 @@ def render_query():
     picked_engines = {n: engines[n] for n in chosen_engines}
     chosen = [k for k in all_keys(picked_engines) if split_key(k)[1] in chosen_targets]
     unsupported = unsupported_keys(picked_engines, chosen_targets)
-    if unsupported:
-        st.caption("Not supported, shown but not run: " + "; ".join(
-            f"{target_label(k)} ({why})" for k, why in unsupported.items()))
-    n_total = (len(chosen) + 1) * (runs + warmup)
-    if st.button(f"Run on Postgres + {len(chosen)} engine × format pairs ({n_total} executions)", type="primary",
-                 disabled=not engines or not source_tables or not chosen):
+    missing = missing_copies(picked_engines, st.session_state.sql, chosen)
+    if not_run := {**missing, **unsupported}:
+        with st.expander(f"Can't run ({len(not_run)})"):
+            st.dataframe(pd.DataFrame([{"format and engine": target_label(k), "why": why} for k, why in not_run.items()]),
+                         hide_index=True, width="stretch")
+    n_run = len(chosen) - len(missing)
+    n_total = (n_run + 1) * (runs + warmup)
+    if st.button(f"Run on Postgres + {n_run} engine × format pairs ({n_total} executions)", type="primary",
+                 disabled=not engines or not source_tables or not n_run):
         bar = st.progress(0.0, text="Starting…")
 
         def progress(i, n, what):
@@ -327,25 +255,25 @@ def render_query():
     if "multi" in st.session_state:
         res = st.session_state.multi["results"]
         pg_run = res[0].result
-        others = [r for r in res[1:] if r.supported]
+        others = [r for r in res[1:] if r.ran]
         if pg_run.error:
             st.error(f"Postgres: {pg_run.error}")
 
         matched = sum(r.match is True for r in others)
-        ok_runs = [r for r in res if r.supported and not r.result.error]
+        ok_runs = [r for r in res if r.ran and not r.result.error]
         if ok_runs:
             fastest = min(ok_runs, key=lambda r: r.result.median)
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Match Postgres", f"{matched} / {len(others)}")
-            c2.metric(f"Fastest (median {ms(fastest.result.median)})", fastest.label)
+            numbers = {"Match Postgres": f"{matched} / {len(others)}",
+                       f"Fastest (median {ms(fastest.result.median)})": fastest.label}
             if not pg_run.error and fastest.target != "postgres":
-                c3.metric("vs Postgres", f"{pg_run.median / fastest.result.median:,.1f}× faster")
+                numbers["vs Postgres"] = f"{pg_run.median / fastest.result.median:,.1f}× faster"
             elif not pg_run.error:
                 runner_up = min((r for r in ok_runs if r.target != "postgres"), key=lambda r: r.result.median,
                                 default=None)
                 if runner_up:
-                    c3.metric(f"Next best: {runner_up.label}",
-                              f"{runner_up.result.median / pg_run.median:,.1f}× slower than Postgres")
+                    numbers[f"Next best: {runner_up.label}"] = (
+                        f"{runner_up.result.median / pg_run.median:,.1f}× slower than Postgres")
+            figures(numbers)
 
         rows = []
         for r in res:
@@ -353,8 +281,8 @@ def render_query():
             vs = None
             if not x.error and not pg_run.error and x.median:
                 vs = pg_run.median / x.median
-            if not r.supported:
-                match = "not supported"
+            if not r.ran:
+                match = r.not_run
             else:
                 match = "reference" if r.target == "postgres" else ("✓" if r.match else "✗")
             rows.append({
@@ -371,11 +299,11 @@ def render_query():
                 "error": x.error or ("" if r.match is True or r.target == "postgres" else r.match_msg),
             })
         df = pd.DataFrame(rows)
-        df = df.assign(_ns=df["match"] == "not supported").sort_values(
+        df = df.assign(_ns=df["match"].isin(NOT_RUN)).sort_values(
             ["_ns", "median ms"], na_position="last").drop(columns="_ns")
-        st.dataframe(
-            df, hide_index=True, width="stretch",
-            column_config={
+        table_with_more(
+            df, ["target", "match", "median ms", "speed vs Postgres", *(["error"] if df["error"].any() else [])],
+            key="query_results", column_config={
                 "median ms": st.column_config.NumberColumn(format="%.1f"),
                 "min ms": st.column_config.NumberColumn(format="%.1f"),
                 "p95 ms": st.column_config.NumberColumn(format="%.1f"),
@@ -388,7 +316,7 @@ def render_query():
         # Median as a bar, every timed run as a dot.
         runs_df = pd.DataFrame([
             {"target": r.label, "run": i + 1, "ms": t * 1000, "engine": r.engine}
-            for r in res if r.supported and not r.result.error for i, t in enumerate(r.result.times)
+            for r in res if r.ran and not r.result.error for i, t in enumerate(r.result.times)
         ])
         if not runs_df.empty:
             order = list(df.dropna(subset=["median ms"])["target"])
@@ -398,7 +326,8 @@ def render_query():
             # A log axis has no zero, so bars start just below the fastest run instead.
             med["base"] = runs_df["ms"].min() / 2 if log else 0
             bars = alt.Chart(med).mark_bar(opacity=0.75).encode(
-                y=alt.Y("target:N", sort=order, title=None), x=x, x2="base:Q", color="engine:N",
+                y=alt.Y("target:N", sort=order, title=None), x=x, x2="base:Q",
+                color=alt.Color("engine:N", title=None, scale=alt.Scale(range=series_colors())),
                 tooltip=["target", "engine", alt.Tooltip("ms:Q", title="median ms", format=",.1f")])
             dots = alt.Chart(runs_df).mark_circle(color="#9e9e9e", size=30, opacity=0.9).encode(
                 y=alt.Y("target:N", sort=order), x=x, tooltip=["target", "run", alt.Tooltip("ms:Q", format=",.1f")])
@@ -408,11 +337,12 @@ def render_query():
         for r in mismatches:
             st.error(f"**{r.label}:** {r.result.error or r.match_msg}")
 
-        show = st.selectbox("Show result from", [r.label for r in res if r.supported])
-        picked = next(r for r in res if r.label == show)
-        if not picked.result.error:
-            st.dataframe(pd.DataFrame(picked.result.rows, columns=picked.result.columns),
-                         width="stretch", height=300, hide_index=True)
+        with st.expander("Result rows"):
+            show = st.selectbox("Show result from", [r.label for r in res if r.ran])
+            picked = next(r for r in res if r.label == show)
+            if not picked.result.error:
+                st.dataframe(pd.DataFrame(picked.result.rows, columns=picked.result.columns),
+                             width="stretch", height=300, hide_index=True)
 
         with st.expander("How fair is this comparison?"):
             st.markdown(
@@ -462,15 +392,14 @@ def render_storage():
     small, big = own.loc[own["total_bytes"].idxmin()], own.loc[own["total_bytes"].idxmax()]
     most = copies.loc[copies["total_files"].idxmax()]
     pg_row = sdf[sdf["format"] == "postgres"]
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(sources.LABELS[settings.kind], human(pg_row["total_bytes"].iloc[0]) if len(pg_row) else "—",
-              help="Table and indexes")
     vs = small["smaller_than_postgres"]
-    k2.metric(f"Smallest: {small['label']}", human(small["total_bytes"]),
-              f"{vs:.1f}× smaller than the source" if pd.notna(vs) else None, delta_color="off",
-              delta_arrow="off")
-    k3.metric(f"Largest: {big['label']}", human(big["total_bytes"]))
-    k4.metric(f"Most files: {most['label']}", f"{int(most['total_files']):,}")
+    source_label = sources.LABELS[settings.kind]
+    figures({source_label: human(pg_row["total_bytes"].iloc[0]) if len(pg_row) else "—",
+             "Smallest copy": human(small["total_bytes"]), "Largest copy": human(big["total_bytes"]),
+             "Most files": f"{int(most['total_files']):,}"},
+            {source_label: "Table and indexes",
+             "Smallest copy": small["label"] + (f", {vs:.1f}× smaller than the source" if pd.notna(vs) else ""),
+             "Largest copy": big["label"], "Most files": most["label"]})
 
     order = sdf.sort_values("total_bytes")["label"].tolist()
     left, right = st.columns(2)
@@ -479,8 +408,9 @@ def render_storage():
         size_df = sdf.assign(MB=sdf["total_bytes"] / 2**20, size=sdf["total_bytes"].map(human))
         bars = alt.Chart(size_df).encode(
             y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=220)),
-            x=alt.X("MB:Q", title=None), tooltip=["label", "size"])
-        st.altair_chart((bars.mark_bar() + bars.mark_text(align="left", dx=4, color="#888").encode(
+            # Room at the right for the longest bar's label.
+            x=alt.X("MB:Q", title=None, scale=alt.Scale(domainMax=size_df["MB"].max() * 1.35)), tooltip=["label", "size"])
+        st.altair_chart((bars.mark_bar(color=main_color()) + bars.mark_text(align="left", dx=4, color="#888").encode(
             text="size:N")).properties(height=32 * len(order) + 30), width="stretch")
     with right:
         st.markdown("**Files generated**")
@@ -490,7 +420,8 @@ def render_storage():
         st.altair_chart(alt.Chart(files).mark_bar().encode(
             y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=220)),
             x=alt.X("files:Q", title=None, axis=alt.Axis(tickMinStep=1)),
-            color=alt.Color("kind:N", title=None, legend=alt.Legend(orient="bottom")),
+            color=alt.Color("kind:N", title=None, legend=alt.Legend(orient="top"),
+                            scale=alt.Scale(domain=["data", "metadata"], range=series_colors()[:2])),
             tooltip=["label", "kind", "files"]).properties(height=32 * len(copies) + 100), width="stretch")
 
     table_df = pd.DataFrame({
@@ -502,18 +433,20 @@ def render_storage():
         "avg data file": sdf["avg_file_bytes"].map(lambda v: human(v) if pd.notna(v) else "—"),
         "metadata size": sdf["metadata_bytes"].map(lambda v: human(v) if pd.notna(v) else "—"),
         "write s": sdf["write_seconds"], "layout": sdf["options"]})
-    st.dataframe(table_df, hide_index=True, width="stretch", column_config={
+    main = ["format", "total size", "× smaller than source", "data files", "metadata files"]
+    table_with_more(table_df, main, key="storage_table_columns", column_config={
         "× smaller than source": st.column_config.NumberColumn(format="%.1f×"),
         "write s": st.column_config.NumberColumn(format="%.2f")})
-    if sdf["shares_parquet_files"].any():
-        st.caption("\\* Iceberg and Delta use the Parquet copy's data files. Keeping them next to Parquet "
-                   "adds only their metadata, not another full copy.")
-    for label, lacks in missing.items():
-        st.caption(f"Not in the total: {label} (no copy of {', '.join(lacks)}).")
-    st.caption("Files roll over at the target size (256 MB by default), and partitioning adds at least one "
-               "file per partition. The source database has no file count: its files don't map to "
-               "open-format files. CLI: `pg2lake storage`.")
-    st.download_button("storage.csv", pd.DataFrame(per_table).to_csv(index=False), "storage.csv", "text/csv")
+    with st.expander("About these numbers"):
+        if sdf["shares_parquet_files"].any():
+            st.caption("\\* Iceberg and Delta use the Parquet copy's data files. Keeping them next to Parquet "
+                       "adds only their metadata, not another full copy.")
+        for label, lacks in missing.items():
+            st.caption(f"Not in the total: {label} (no copy of {', '.join(lacks)}).")
+        st.caption("Files roll over at the target size (256 MB by default), and partitioning adds at least one "
+                   "file per partition. The source database has no file count: its files don't map to "
+                   "open-format files. CLI: `pg2lake storage`.")
+    st.download_button("Download storage.csv", pd.DataFrame(per_table).to_csv(index=False), "storage.csv", "text/csv", icon=":material/download:")
 
 
 def short_query(name: str) -> str:
@@ -525,9 +458,7 @@ def short_query(name: str) -> str:
 def render_benchmark():
     """Run the saved queries on every engine and format, and show earlier runs."""
     st.title("Benchmark")
-    st.markdown("### Query benchmark")
-    st.caption("Every preset query on Postgres and on every engine × format, N timed runs each after a "
-               "separate first run. Runs are saved, so you can come back to them. CLI: `pg2lake bench`.")
+    st.caption("Time every example query on Postgres and on every engine and format. Runs are saved.")
     with st.expander("Run a new benchmark", expanded=not benchmark.history(settings.warehouse)):
         with st.form("bench"):
             picked_q = st.multiselect("Queries", list(examples), default=list(examples), format_func=short_query)
@@ -557,9 +488,9 @@ def render_benchmark():
     ids = [bid for bid, _, _ in saved]
 
     def run_name(bid, created, label):
-        """\"#3 · SF1 laptop · 2026-12-15 02:33\" (local time; the label alone if it already is the time)."""
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(created))
-        return f"#{bid} · {label}" if label == when else f"#{bid} · {label} · {when}"
+        """\"#3 · SF1 laptop · 2026-12-15 02:33:10 IST\" (without the label if it is only the time)."""
+        unnamed = label == time.strftime("%Y-%m-%d %H:%M", time.localtime(created))
+        return f"#{bid} · {local_time(created)}" if unnamed else f"#{bid} · {label} · {local_time(created)}"
 
     names = {bid: run_name(*row) for row in saved for bid in [row[0]]}
     default = ids.index(st.session_state.get("bench_id", ids[0])) if st.session_state.get(
@@ -567,19 +498,16 @@ def render_benchmark():
     bid = st.selectbox("Saved run", ids, index=default, format_func=names.get)
     b = benchmark.load(settings.warehouse, bid)
     qd = pd.DataFrame(b.queries)
-    ran = qd[(qd["key"] != "postgres") & (qd["match"] != "not supported")]
+    ran = qd[(qd["key"] != "postgres") & ~qd["match"].isin(NOT_RUN)]
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Queries", len(b.sql))
-    m2.metric("Engine × format pairs", ran["key"].nunique())
-    m3.metric("Match Postgres", f"{(ran['match'] == 'yes').sum()} / {len(ran)}")
-    m4.metric("Took", f"{b.seconds:,.0f} s", help=f"{b.runs} timed runs per pair"
-              f"{', after a first run' if b.warmup else ''}")
+    figures({"Queries": f"{len(b.sql):,}", "Engine × format": f"{ran['key'].nunique():,}",
+             "Match Postgres": f"{(ran['match'] == 'yes').sum()} / {len(ran)}", "Took": f"{b.seconds:,.0f} s"},
+            {"Took": f"{b.runs} timed runs per pair{', after a first run' if b.warmup else ''}"})
     for q in b.mismatches:
         st.error(f"**{short_query(q['query'])} · {q['target']}:** {q['error']}")
 
     # Heatmap: rows = format · engine, columns = queries; colour = speed vs Postgres (log scale).
-    heat = qd[qd["match"] != "not supported"].assign(
+    heat = qd[~qd["match"].isin(NOT_RUN)].assign(
         q=lambda d: d["query"].map(short_query),
         ms=lambda d: d["median_ms"],
         speed=lambda d: d["vs_postgres"].clip(lower=1e-3))
@@ -596,10 +524,9 @@ def render_benchmark():
     text = base.mark_text(fontSize=11).encode(
         text=alt.Text("ms:Q", format=",.1f"),
         color=alt.condition("datum.speed > 20 || datum.speed < 0.05", alt.value("white"), alt.value("black")))
-    st.markdown("**Median ms per query** · colour: how many times faster than Postgres (blue) or slower (red)")
+    st.subheader("Median ms per query")
+    st.caption("Blue is faster than Postgres, red is slower. Rows are ordered by their average speed-up.")
     st.altair_chart((rect + text).properties(height=26 * len(order) + 60), width="stretch")
-    st.caption("Rows are ordered by geometric mean speed-up over all queries. Not supported pairs are left out "
-               "of the chart and listed below.")
 
     best = []
     for name in b.sql:
@@ -612,28 +539,30 @@ def render_benchmark():
                      "median ms": top["median_ms"],
                      "Postgres ms": pg_ms.iloc[0] if len(pg_ms) else None,
                      "× vs Postgres": (pg_ms.iloc[0] / top["median_ms"]) if len(pg_ms) else None})
-    st.markdown("**Fastest per query**")
-    st.dataframe(pd.DataFrame(best), hide_index=True, width="stretch", column_config={
+    st.subheader("Fastest per query")
+    main = ["query", "fastest", "median ms", "× vs Postgres"]
+    table_with_more(pd.DataFrame(best, columns=[*main[:2], "engine", "median ms", "Postgres ms", main[3]]), main,
+                    key="fastest_columns", column_config={
         "median ms": st.column_config.NumberColumn(format="%.2f"),
         "Postgres ms": st.column_config.NumberColumn(format="%.2f"),
         "× vs Postgres": st.column_config.NumberColumn(format="%.1f×")})
 
-    one = st.selectbox("Format × engine table for", list(b.sql), format_func=short_query)
-    header, mrows = benchmark.query_matrix(b, one)
-    st.dataframe(pd.DataFrame([[c.replace("**", "") for c in r] for r in mrows], columns=header),
-                 hide_index=True, width="stretch")
-    nots = sorted({(q["engine"], q["target"], q["error"].removeprefix("not supported: "))
-                   for q in b.queries if q["match"] == "not supported"})
-    if nots:
-        st.caption("Not supported: " + "; ".join(f"{t} ({why})" for _, t, why in nots))
-
-    d1, d2, d3, d4 = st.columns(4)
-    stem = f"pg2lake-bench-{b.id}"
-    d1.download_button("report.md", benchmark.markdown(b), f"{stem}.md", "text/markdown")
-    d2.download_button("queries.csv", benchmark.queries_csv(b), f"{stem}-queries.csv", "text/csv")
-    d3.download_button("storage.csv", benchmark.storage_csv(b), f"{stem}-storage.csv", "text/csv")
-    d4.download_button("benchmark.json", json.dumps(asdict(b), indent=2, default=str), f"{stem}.json",
-                       "application/json")
+    with st.expander("One query on every engine and format"):
+        one = st.selectbox("Format × engine table for", list(b.sql), format_func=short_query)
+        header, mrows = benchmark.query_matrix(b, one)
+        st.dataframe(pd.DataFrame([[c.replace("**", "") for c in r] for r in mrows], columns=header),
+                     hide_index=True, width="stretch")
+        not_run = [q for q in b.queries if q["query"] == one and q["match"] in NOT_RUN]
+        if not_run:
+            st.dataframe(pd.DataFrame([{"format and engine": q["target"], "why": q["error"]} for q in not_run]),
+                         hide_index=True, width="stretch")
+    with st.popover("Download", icon=":material/download:"):
+        stem = f"pg2lake-bench-{b.id}"
+        st.download_button("report.md", benchmark.markdown(b), f"{stem}.md", "text/markdown")
+        st.download_button("queries.csv", benchmark.queries_csv(b), f"{stem}-queries.csv", "text/csv")
+        st.download_button("storage.csv", benchmark.storage_csv(b), f"{stem}-storage.csv", "text/csv")
+        st.download_button("benchmark.json", json.dumps(asdict(b), indent=2, default=str), f"{stem}.json",
+                           "application/json")
 
 
 # ---- Convert page ---------------------------------------------------------------------------
@@ -641,33 +570,12 @@ def render_convert():
     """Make copies, register them as Iceberg or Delta, and verify them."""
     st.title("Convert")
     with st.expander(f"Convert a {sources.LABELS[settings.kind]} table", expanded=not targets):
-        with st.form("convert"):
-            c1, c2 = st.columns(2)
-            conv_tables = c1.multiselect("Tables", source_tables, default=source_tables[:1])
-            conv_formats = c2.multiselect("Formats", writable(), default=writable(),
-                                          format_func=lambda f: FORMATS[f].label)
-            c3, c4 = st.columns(2)
-            size = c3.text_input("Target file size", "256MB")
-            sort_by = c4.text_input("Sort by (comma-separated columns, optional)", "")
-            submitted = st.form_submit_button("Convert", type="primary", disabled=not source_tables)
-        if submitted:
-            from pg2lake.export import export_table
-
-            jobs = [(t, f) for t in conv_tables for f in conv_formats]
-            bar = st.progress(0.0)
-            for i, (t, f) in enumerate(jobs):
-                bar.progress(i / len(jobs), text=f"{t} → {FORMATS[f].label}…")
-                try:
-                    cols = {c for c, _ in sources.columns(settings, t)}
-                    sort_cols = [c.strip() for c in sort_by.split(",") if c.strip() in cols] or None
-                    r = export_table(settings, t, fmt=f, target_file_size=size, sort_by=sort_cols)
-                    st.write(f"✓ {t} → {FORMATS[f].label}: {r.rows:,} rows, {r.files} files, "
-                             f"{human(r.bytes)} in {r.seconds:.1f}s")
-                except Exception as e:
-                    st.error(f"{t} → {f}: {e}")
-            bar.empty()
+        if app_convert_form.render(settings, source_tables):
             reload_lake()
             st.button("Show the new datasets")
+    for folder, names in copy_destination.missing_copies(settings).items():
+        st.caption(f"Copies of {', '.join(names)} in `{folder}` can't be found. If that folder is on a disk that isn't "
+                   "connected, connect it and reload the page. Converting again makes new copies.")
 
     changed = {c.source_table: c.options["conversions"] for c in catalog.current(settings.warehouse)
                if c.options.get("conversions")}
@@ -709,37 +617,33 @@ def render_convert():
         shown[col] = shown[col].map(lambda v: human(v) if pd.notna(v) else "—")
     for col in ["data files", "metadata files"]:
         shown[col] = shown[col].astype("Int64")  # blank instead of "None" for the source row
-    st.dataframe(shown, hide_index=True, width="stretch", column_config={
+    main = ["format", "rows", "data files", "data", "smaller than source", "write s"]
+    table_with_more(shown, main, key="convert_columns", column_config={
         "rows": st.column_config.NumberColumn(format="localized",
                                               help=f"{source_label}: row estimate from its own statistics"),
         "write s": st.column_config.NumberColumn(format="%.1f"),
         "smaller than source": st.column_config.NumberColumn(format="%.1f×"),
     })
 
-    if changed.get(table):
-        st.info(f"Stored differently from {source_label}, because not every format has the type: "
-                + "; ".join(f"`{c}` {note}" for c, note in changed[table].items()))
+    with st.expander("Size and write time"):
+        chart_df = fdf.assign(MB=fdf["data"] / (1024 * 1024), meta_KB=fdf["metadata"] / 1024)
+        a, b = st.columns(2)
+        with a:
+            st.markdown("**Size on disk (MB)**")
+            st.altair_chart(alt.Chart(chart_df).mark_bar(color=main_color()).encode(
+                y=alt.Y("format:N", sort="x", title=None), x=alt.X("MB:Q"),
+                tooltip=["format", alt.Tooltip("MB:Q", format=",.1f")]).properties(height=260), width="stretch")
+        with b:
+            st.markdown(f"**Write time from {source_label} (s)**")
+            wt = chart_df.dropna(subset=["write s"])
+            st.altair_chart(alt.Chart(wt).mark_bar(color=main_color()).encode(
+                y=alt.Y("format:N", sort="x", title=None), x=alt.X("write s:Q"),
+                tooltip=["format", alt.Tooltip("write s:Q", format=",.1f")]).properties(height=260), width="stretch")
+            st.caption("Avro is written by fastavro one row at a time in Python, so its time measures that writer.")
 
-    chart_df = fdf.assign(MB=fdf["data"] / (1024 * 1024), meta_KB=fdf["metadata"] / 1024)
-    a, b = st.columns(2)
-    with a:
-        st.markdown("**Size on disk (MB)**")
-        st.altair_chart(alt.Chart(chart_df).mark_bar().encode(
-            y=alt.Y("format:N", sort="x", title=None), x=alt.X("MB:Q"),
-            tooltip=["format", alt.Tooltip("MB:Q", format=",.1f")]).properties(height=260), width="stretch")
-    with b:
-        st.markdown(f"**Write time from {source_label} (s)**")
-        wt = chart_df.dropna(subset=["write s"])
-        st.altair_chart(alt.Chart(wt).mark_bar().encode(
-            y=alt.Y("format:N", sort="x", title=None), x=alt.X("write s:Q"),
-            tooltip=["format", alt.Tooltip("write s:Q", format=",.1f")]).properties(height=260), width="stretch")
-        st.caption("Avro is written by fastavro one row at a time in Python, so its time measures that writer.")
-
-    st.markdown("#### Table formats")
-    st.caption("Iceberg and Delta are metadata over the Parquet copy's files: registering copies no data. "
-               "Both take Parquet only, and reuse the Parquet copy's partitioning. A Lance dataset is "
-               "already its own table format. Re-converting the Parquet copy replaces its files, so "
-               "register again afterwards.")
+    st.subheader("Table formats")
+    st.caption("Iceberg and Delta use the Parquet copy's files: registering copies no data. Register again after "
+               "converting to Parquet again.")
     from pg2lake.tableformats import TABLE_FORMATS, register, status
 
     has_parquet = any(c.source_table == table and c.format == "parquet" for c in conversions)
@@ -755,8 +659,8 @@ def render_convert():
     for col in ["data files", "metadata files", "versions"]:
         tdf[col] = tdf[col].astype("Int64")
     tdf["register s"] = pd.to_numeric(tdf["register s"])  # None → blank
-    st.dataframe(tdf, hide_index=True, width="stretch",
-                 column_config={"register s": st.column_config.NumberColumn(format="%.2f")})
+    table_with_more(tdf, ["table format", "state", "data files", "versions"], key="table_format_columns",
+                    column_config={"register s": st.column_config.NumberColumn(format="%.2f")})
     cols = st.columns(len(["iceberg", "delta"]) + 1)
     for col, tf in zip(cols, ["iceberg", "delta"]):
         verb = "Register" if statuses[tf].state == "not registered" else "Re-register"
@@ -774,9 +678,8 @@ def render_convert():
         st.caption("Note: delta-rs records no min/max stats for text columns, so Delta can't skip files "
                    "on string filters; Iceberg can.")
 
-    st.markdown(f"#### Does every copy match {source_label}?")
-    st.caption("Every row is compared, in all columns. Each engine's totals per column (sum, min/max, text length, "
-               "non-null count) must match too.")
+    st.subheader(f"Does every copy match {source_label}?")
+    st.caption("Compares every row, in all columns, and each engine's totals per column.")
     verify_targets = all_keys(engines, table)
     if st.button(f"Verify {len(verify_targets)} engine × copy pairs of {table}",
                  disabled=not engines or not source_stats):
@@ -787,7 +690,10 @@ def render_convert():
                             for t, ok, msg in st.session_state.verify[1]])
         st.dataframe(vdf, hide_index=True, width="stretch")
 
-    with st.expander("Type changes on the way back"):
+    with st.expander("Type changes"):
+        if changed.get(table):
+            st.markdown(f"`{table}` is stored differently from {source_label}, because not every format has the type: "
+                        + "; ".join(f"`{c}` {note}" for c, note in changed[table].items()))
         st.markdown("Values are identical in every format, but some types come back different:")
         for fmt, changes in TYPE_CHANGES.items():
             st.markdown(f"- **{FORMATS[fmt].label}:** " + "; ".join(f"`{a}` → `{b}`" for a, b in changes.items()))
@@ -801,10 +707,10 @@ def render_doctor():
     if not lake_tables:
         st.info("No Iceberg tables yet. Run `pg2lake sync lineitem`.")
         return
-    st.caption("Health of each Iceberg table, from its metadata only, and a one-click fix. "
-               "CLI: `pg2lake doctor TABLE [--dry-run | --apply]`.")
+    st.caption("The health of each Iceberg table, and fixes for it.")
     t = st.selectbox("Iceberg table", lake_tables)
-    d1, d2, d3 = st.columns(3)
+    with st.expander("Settings"):
+        d1, d2, d3 = st.columns(3)
     retention = d1.text_input("Snapshot retention", "5d", help="snapshots older than this can be expired "
                                                                 "(e.g. 5d, 12h, 0)")
     small_txt = d2.text_input("Small file under", "16MB")
@@ -814,11 +720,9 @@ def render_doctor():
     facts = doctor.gather(tbl, name=t)
     rep = doctor.diagnose(facts, sort_key=sort_key or None, small_file_size=small, retention_s=retention_s)
 
-    s1, s2, s3, s4 = st.columns(4)
-    s1.metric("Health score", f"{rep.score}/100")
-    s2.metric("Data files", f"{len(facts.data_files):,}")
-    s3.metric("Partitioning", rep.overview["partitioning"])
-    s4.metric("Snapshots", len(facts.snapshots))
+    figures({"Health score": f"{rep.score}/100", "Data files": f"{len(facts.data_files):,}",
+             "Snapshots": f"{len(facts.snapshots):,}", "Need attention": f"{sum(c.status != 'ok' for c in rep.checks):,}"},
+            {"Data files": f"Partitioning: {rep.overview['partitioning']}", "Need attention": "Checks below without a ✓"})
     icons = {"ok": "✓", "warn": "!", "bad": "✗"}
     st.dataframe(pd.DataFrame([{
         "": icons[c.status], "check": c.title,
@@ -828,7 +732,7 @@ def render_doctor():
         st.markdown(f"{i}. {rec}")
 
     actions = maintenance.plan(facts, rep, retention_s=retention_s, small_file_size=small)
-    st.markdown("#### Fix it")
+    st.subheader("Fix it")
     if not actions:
         st.success("Nothing to do.")
     else:
@@ -870,26 +774,26 @@ def render_doctor():
     if past:
         with st.expander(f"Earlier fixes of {t} ({len(past)})"):
             st.dataframe(pd.DataFrame([{
-                "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(r.created_at)),
+                "when": local_time(r.created_at),
                 "score": f"{r.before['score']} → {r.after['score']}",
                 "files": f"{r.before['files']} → {r.after['files']}",
                 "partitioning": f"{r.before['partitioning']} → {r.after['partitioning']}",
                 "verified": "rolled back" if r.rolled_back else "✓",
                 "seconds": r.seconds} for r in past]), hide_index=True, width="stretch")
 
-    st.markdown("#### File sizes")
-    sizes_mb = pd.Series([f.size for f in facts.data_files]) / (1024 * 1024)
-    if not sizes_mb.empty:
-        bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
-        labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
-        hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
-        hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
-        st.altair_chart(
-            alt.Chart(hist_df).mark_bar()
-            .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
-            .properties(height=220),
-            width="stretch",
-        )
+    with st.expander("File sizes"):
+        sizes_mb = pd.Series([f.size for f in facts.data_files]) / (1024 * 1024)
+        if not sizes_mb.empty:
+            bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
+            labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
+            hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
+            hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
+            st.altair_chart(
+                alt.Chart(hist_df).mark_bar(color=main_color())
+                .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
+                .properties(height=220),
+                width="stretch",
+            )
 
 
 # ---- navigation inside a connection --------------------------------------------------------------
@@ -919,7 +823,7 @@ def render_snapshots():
     """The Snapshots page, with links to the two pages it refers to."""
     def open_changes(snapshot_id: int):
         """Open the Changes page for one snapshot."""
-        app_changes.show_snapshot(snapshot_id)
+        app_changes.open_list(changes_snapshot=snapshot_id)
         st.switch_page(changes_page)
 
     app_snapshots.render(settings, lambda: st.switch_page(replication_page), open_changes)
@@ -960,6 +864,7 @@ nav = st.navigation({
     "Copies": [convert_page, storage_page, doctor_page],
     "Compare": [query_page, benchmark_page],
 })
+app_utils.forget_view_of_other_page(nav.url_path)
 if st.session_state.pop("just_opened", False):
     st.switch_page(overview_page)
 with st.sidebar:

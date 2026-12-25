@@ -80,14 +80,18 @@ def test_unreachable_and_locked_connections_are_listed():
     connections.add(make_settings("postgresql://me@localhost:1/gone"), "Gone")
     connections.add(make_settings(f"postgresql://me@localhost:1/locked", PW, "app"), "Locked")
     at = app()
-    text = " ".join(m.value for m in at.markdown)
-    assert "Not reachable" in text and "Password needed" in text
+    assert dict(at.dataframe[0].value[["name", "status"]].values) == {"🐘 Gone": "Not reachable",
+                                                                      "🐘 Locked": "Password needed"}
+    assert PW not in str(at.caption) and "Gone can't be reached" in at.caption[0].value
+    at.selectbox[0].select_index(1).run()
+    click(at, "Remove")
+    assert [c.name for c in connections.load()] == ["Gone"] and "Removed Locked" in at.success[0].value
     connections._path().write_text("{broken")
     assert "can't be read" in app().error[0].value
 
 
 @pytest.mark.skipif(not PG, reason="set PG2LAKE_TEST_CDC_PG or PG2LAKE_TEST_PG to a disposable Postgres")
-def test_connect_open_leave_and_unlock(folder):
+def test_connect_open_leave_and_unlock(folder, press):
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
 
@@ -102,21 +106,22 @@ def test_connect_open_leave_and_unlock(folder):
             fill(at, Name="Shop", Schema=schema)
             assert at.success[0].value == "Connected to Shop"
             c, = connections.load()
-            assert "Connected" in " ".join(m.value for m in at.markdown)
+            assert at.dataframe[0].value[["status", "tables"]].values.tolist() == [["Connected", "1"]]
 
-            click(at, f"open_{c.id}")
-            assert at.title[0].value == "Shop" and at.metric[0].value == "1"
+            press(at)
+            assert at.title[0].value == "Overview" and "Shop" in at.caption[0].value and at.metric[0].value == "1"
             assert {b.key for b in at.button} >= {f"open_{p}" for p in
                                                   ("Convert", "Replication", "Query", "Benchmark", "Storage", "Doctor")}
             click(at, "open_Convert")
             assert at.title[0].value == "Convert"
 
             fresh = app()                              # a refresh forgets the password, not the connection
+            press(fresh)                               # asks for the password
             fresh.text_input[0].input("wrong")
             click(fresh, "Open")
             assert fresh.error and "settings" not in fresh.session_state
             fresh.text_input[0].input(parts["password"])
             click(fresh, "Open")
-            assert fresh.title[0].value == "Shop"
+            assert fresh.title[0].value == "Overview"
         finally:
             con.execute(f"DROP SCHEMA {schema} CASCADE")

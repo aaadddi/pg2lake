@@ -68,7 +68,7 @@ def test_an_outdated_copy_is_listed_but_never_read(lake):
     duck.close()
 
 
-def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch):
+def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch, press):
     settings, _ = lake
     _reconvert(settings)
     monkeypatch.setattr(sources, "list_tables", lambda s: ["never_copied", "t"])
@@ -77,23 +77,30 @@ def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch):
     at.run()
     assert not at.exception and not at.warning and not at.error
     status = at.dataframe[0].value.set_index("table")["status"]
-    assert status["never_copied"] == "" and "Iceberg (Parquet) needs an update" in status["t"]
+    assert status["never_copied"] == "—" and "Iceberg (Parquet) needs an update" in status["t"]
 
     # What a click on the table's row does; AppTest can only switch to pages that are files.
     at.session_state["table_pick"] = "t"
     at._page_hash = next(h for h, p in at._registered_pages.items() if p.get("url_pathname") == "tables")
     at.run()
     assert not at.exception and at.title[0].value == "Tables"
-    assert at.pills[0].value == "parquet"                            # a usable copy first
+    listed = at.dataframe[0].value
+    row = {copy: i for i, copy in enumerate(listed["copy"])}
+    assert listed["status"][row["Iceberg (Parquet)"]] == "needs an update" and listed["status"][row["Parquet"]] == "ready"
+    press(at, row["Parquet"])
     assert at.code[0].value == catalog.current(settings.warehouse, "t", "parquet")[0].location
-    assert len(at.dataframe[-1].value) == 100
+    at.toggle[0].set_value(True).run()
+    assert len(at.dataframe[0].value) == 100
 
-    at.pills[0].set_value("iceberg").run()
-    assert "needs an update" in at.markdown[0].value + at.markdown[1].value
+    next(b for b in at.button if b.label == "All copies").click().run()
+    press(at, row["Iceberg (Parquet)"])
+    assert "needs an update" in at.markdown[0].value
     next(b for b in at.button if b.label == "Update Iceberg (Parquet)").click()
     at.run()
     assert not at.exception and not at.error
-    assert at.pills[0].value == "iceberg" and len(at.dataframe[-1].value) == 100
+    assert at.subheader[0].value == "Iceberg (Parquet)"
+    at.toggle[0].set_value(True).run()
+    assert len(at.dataframe[0].value) == 100
     assert not any(b.label.startswith("Update") for b in at.button)
 
     at.selectbox[0].set_value("never_copied").run()

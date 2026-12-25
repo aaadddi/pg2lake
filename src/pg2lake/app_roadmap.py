@@ -40,7 +40,7 @@ def show_coming_soon(page: str) -> None:
     if not features:
         return
     st.divider()
-    st.markdown("**Coming soon**")
+    st.subheader("Coming soon")
     for column, (feature, description) in zip(st.columns(3), features):
         with column.container(border=True, height="stretch"):
             st.markdown(f":gray[{feature}]")

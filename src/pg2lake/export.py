@@ -16,8 +16,10 @@ from pathlib import Path
 
 from . import catalog, formats, sources
 from .config import Settings, source_id
+from .copy_destination import check_unused, choose_folder
 from .doctor import parse_size
 from .duck import connect_with_source
+from .folders import create_folder
 
 TRANSFORMS = {
     "year": "strftime({col}, '%Y')",
@@ -109,12 +111,14 @@ def export_table(
     partition_by: str | None = None,
     transform: str = "month",
     sort_by: list[str] | None = None,
+    folder: str = "",
 ) -> ExportResult:
     """Convert one source table to `fmt` and record it in the catalog.
 
     Checks the column names first, so a typo fails before any data is read. The write is
     atomic (formats.write): if it fails, the previous copy stays in place. Returns what was
-    written; the same numbers go into the pg2lake catalog.
+    written; the same numbers go into the pg2lake catalog. `folder` is where to keep the copy
+    (copy_destination.py); a copy already kept elsewhere is left there, but no longer used.
     """
     formats.get_format(fmt)
     if "/" in table or "\\" in table or '"' in table or table.startswith("."):
@@ -128,7 +132,10 @@ def export_table(
         raise ValueError(f"transform must be one of {', '.join(TRANSFORMS)}")
 
     catalog.claim(settings.warehouse, source_id(settings))
-    dest = formats.location(settings.out_dir, fmt, table)
+    root = choose_folder(settings, table, fmt, folder)
+    check_unused(settings, root, table, fmt)
+    create_folder(root)
+    dest = formats.location(root, fmt, table)
     # Every source attaches as `src`, with its schema (Postgres) or database (MySQL) one level down.
     src = f"src.{_quote(settings.schema)}.{_quote(table)}"
 
@@ -149,7 +156,8 @@ def export_table(
         source_table=table, format=fmt, location=str(dest),
         options={"target_file_size": target_file_size, "sort_by": sort_by,
                  "partition_by": partition_by, "transform": transform if partition_by else None,
-                 "conversions": notes},
+                 "conversions": notes,
+                 **({"folder": str(root)} if root != settings.out_dir else {})},
         rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
         metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"],
         write_seconds=seconds, pg_total_bytes=stats["total_bytes"],

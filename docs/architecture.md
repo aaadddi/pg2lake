@@ -41,6 +41,8 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
 | `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
 | `maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
+| `folders.py` | Checks for folders a user chooses. |
+| `copy_destination.py` | Where converted copies go: the chosen folder, or `out/`. |
 | `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
 | `app.py` | The Streamlit interface. |
@@ -48,12 +50,27 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
 | `copies.py` | One table's copies for the Tables page: where they are, first rows, download. |
 | `app_cdc.py`, `app_cdc_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
-| `app_snapshots.py`, `app_changes.py` | Its Snapshots and Changes pages. |
+| `app_tables.py` | Its Tables page: a table's copies, and one copy's details. |
+| `app_snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
+| `app_changes.py`, `app_change_list.py`, `app_change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
 | `app_folder_picker.py` | A folder field with a "Browse" button. |
+| `app_convert_form.py` | The form on its Convert page. |
 | `app_missing_tables.py` | What pages show when a table's files can't be found. |
 | `app_roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |
+| `app_charts.py` | The chart colours, the same on every page. |
 | `app_utils.py`, `formatting.py` | Helpers shared by the pages; times, durations and counts as text, also for the command line. |
 | `cli_cdc.py` | The `pg2lake cdc` commands, one function each. |
+
+### Interface pattern
+
+Every page is built the same way. Use the shared helpers instead of drawing these again:
+
+- **Numbers first**, at most four: `app_utils.figures`.
+- **Lists are tables.** With something behind a row: `table_with_button`, labelled "Details" (or "Open", "See changes").
+  With many columns: `table_with_more` shows the main ones and a "Show all columns" switch.
+- **Details after a click**: the same page with a back button named after the list ("All copies", "All snapshots"), kept in
+  `PAGE_VIEW_KEY`. Settings and background information go into closed expanders.
+- Sections use `st.subheader`; times `formatting.local_time` or `time_ago`; errors `show_error`; chart colours `app_charts`.
 
 ## On disk
 

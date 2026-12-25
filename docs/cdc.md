@@ -28,12 +28,14 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 
 - **Replication → Set up replication** (after opening a connection): tables (with the checks, and why a table
   is refused), format, destination, schedule, first snapshot. Nothing is created in Postgres before the last button.
-- **Replication**, once set up: start and stop the schedule, how often to take a snapshot, how long to keep past data and
-  the change log, positions in Postgres's log, and the changes waiting in it (read without applying them).
-- **Snapshots**: every capture with its time, kind, name and number of changes. Opening one shows the data as it was.
-  **Take a snapshot now** makes a manual one.
-- **Changes**: every insert, update, delete and truncate with its commit time and the old and new values. **See the log
-  entry** shows the evidence, **History of this row** every change to one key.
+- **Replication**, once set up: whether the schedule runs, and when it last looked. **Snapshot settings** sets how often to
+  take a snapshot, and how long to keep past data and the change log. **Postgres's log (WAL)** shows the positions, and the
+  changes waiting (read without applying them).
+- **Snapshots**: totals and a table of captures. **Details** opens one: rows, changes, and the data as it was.
+  **Take snapshot** makes a manual one.
+- **Changes**: how many rows were inserted, updated and deleted, over time and per table. **See changes** lists them with
+  their commit time, **Details** shows the old and new values, **History of this row** every change to one key, and
+  **Proof from Postgres's log** the evidence.
 - **Other pages** use the latest table version on the next click. Storage lists replicated tables.
 
 The schedule is a process of its own (`cdc/background.py`), so closing the page or the interface doesn't stop it. A
@@ -60,7 +62,7 @@ restart of the computer does: start it again, or run `cdc run` as a service. It 
 log always stay in `warehouse/`.
 
 - A folder that already has files where a table would go is refused: clean-up deletes files the table doesn't use, so two
-  projects may not share a table folder. `* ? [ ] { } ' " \ # %` in the path are refused, because the engines read them as
+  projects may not share a table folder. `* ? [ ] { } ' " \ # % =` in the path are refused, because the engines read them as
   patterns.
 - To move the tables, stop replicating and set it up again with the other folder.
 - If the folder goes missing, such as on a disk that isn't connected, runs fail and nothing is written elsewhere. Postgres

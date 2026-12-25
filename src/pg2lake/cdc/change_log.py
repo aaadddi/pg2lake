@@ -230,21 +230,22 @@ def _json_sql(layout: TableLayout, values: list[str]) -> str:
 # ---------------------------------------------------------------- reading
 
 def read(settings: Settings, table: str, snapshot_id: int | None = None, operations: list[str] | None = None,
-         key: str | None = None, limit: int = 200) -> list[Change]:
+         key: str | None = None, limit: int = 200, since: float | None = None) -> list[Change]:
     """A table's changes, newest first.
 
     snapshot_id   only those captured in this snapshot
     operations    only these kinds
     key           only the row with this key value (any key column, before or after the change); without a
                   primary key, rows with this value in any column
+    since         only those committed after this time (seconds since 1970)
     """
     try:
-        return _read(settings, table, snapshot_id, operations, key, limit)
+        return _read(settings, table, snapshot_id, operations, key, limit, since)
     except duckdb.IOException:       # a run merged the files between listing and opening them
-        return _read(settings, table, snapshot_id, operations, key, limit)
+        return _read(settings, table, snapshot_id, operations, key, limit, since)
 
 
-def _read(settings, table, snapshot_id, operations, key, limit) -> list[Change]:
+def _read(settings, table, snapshot_id, operations, key, limit, since) -> list[Change]:
     """Read files from the newest until there are enough changes."""
     files = [f for f in history.change_files(settings.warehouse, table)
              if snapshot_id is None or f.first_snapshot <= snapshot_id <= f.last_snapshot]
@@ -255,6 +256,9 @@ def _read(settings, table, snapshot_id, operations, key, limit) -> list[Change]:
     if operations:
         conditions.append(f"operation IN ({', '.join('?' * len(operations))})")
         values += operations
+    if since is not None:
+        conditions.append("epoch_us(committed_at) >= ?")
+        values.append(int(since * 1e6))
     if key:
         has_value = "coalesce(list_contains(json_extract_string({}, '$.*'), ?), false)"
         conditions.append(f"({has_value.format('key')} OR {has_value.format('old_key')} OR (key IS NULL "
@@ -271,6 +275,32 @@ def _read(settings, table, snapshot_id, operations, key, limit) -> list[Change]:
             found += [_to_change(table, row) for row in rows]
             if len(found) >= limit:
                 break
+    return found
+
+
+def count_by_minute(settings: Settings, since: float | None = None) -> list[tuple[str, str, float, int, float]]:
+    """(table, operation, minute, number of changes, time of the last one) for every minute with changes, over all
+    tables. Times are in seconds since 1970. `since` limits it to changes committed after that time."""
+    try:
+        return _count_by_minute(settings, since)
+    except duckdb.IOException:       # a run merged the files between listing and opening them
+        return _count_by_minute(settings, since)
+
+
+def _count_by_minute(settings: Settings, since: float | None) -> list[tuple[str, str, float, int, float]]:
+    """Count in the log files themselves: snapshot records can be deleted, the log stays."""
+    since_us = int(since * 1e6) if since is not None else 0
+    paths: dict[str, list[str]] = {}
+    for file in history.change_files(settings.warehouse):
+        if file.newest_commit_us >= since_us:
+            paths.setdefault(file.table, []).append(file.path)
+    found = []
+    with connect_duckdb() as con:
+        for table, files in paths.items():
+            found += [(table, *row) for row in con.execute(
+                "SELECT operation, (epoch_us(committed_at) // 60000000 * 60)::DOUBLE AS minute, count(*), "
+                "max(epoch_us(committed_at)) / 1e6 FROM read_parquet(?) WHERE epoch_us(committed_at) >= ? "
+                "GROUP BY ALL ORDER BY minute, operation", [files, since_us]).fetchall()]
     return found
 
 

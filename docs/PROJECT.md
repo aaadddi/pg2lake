@@ -155,7 +155,7 @@ right names and different contents, and file skipping could then return wrong an
 ## 7. Catalog and files on disk
 
 ```
-out/<format>/<table>/                 converted files (Lance: out/lance/<table>.lance/)
+out/<format>/<table>/                 converted files (Lance: out/lance/<table>.lance/); or in a chosen folder
 out/parquet/<table>/_delta_log/       Delta's log
 warehouse/catalog.db                  Iceberg catalog (PyIceberg, SQLite)
 warehouse/pg2lake.db                  pg2lake catalog (SQLite)
@@ -190,7 +190,8 @@ Plain table names resolve to one copy at a time, so the same SQL text runs every
   during each call, because `icebergLocal` only reads below the current directory.
 - **Spark** is offered only when port 15002 answers. Its container sees only this repository's `out/`, `warehouse/`
   and `pg2lake-data/`; copies elsewhere are reported as problems.
-- Pairs an engine can't read are listed as "not supported", with the reason. A failed query is stored in the result, so
+- Pairs an engine can't read are listed as "not supported", and formats a table in the query was never copied to as
+  "no copy", with the reason. A failed query is stored in the result, so
   one broken copy doesn't stop a comparison.
 
 ## 9. Verification
@@ -272,7 +273,8 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
   `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
 - **UI:** the home page lists the connections (`app_home.py`, saved without passwords by `connections.py`). Opening one gives
   Overview, Tables (rows, files and downloads per copy, `copies.py`), Replication, Snapshots, Changes, Convert, Storage, Doctor, Query and
-  Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
+  Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). Every page follows one pattern
+  ([architecture.md](architecture.md#interface-pattern)). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
 
 Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
 
@@ -296,7 +298,7 @@ These need a server, and are skipped without one:
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
 | `test_mysql.py` (convert, register, verify, a changed row) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
 
-So the default test run never reads from a real source database. There are no UI tests and no CI.
+So the default test run never reads from a real source database. The interface tests run pages without a browser, and there is no CI.
 
 ## 15. Known issues
 
@@ -340,7 +342,6 @@ So the default test run never reads from a real source database. There are no UI
 | K21 | Rewritten Iceberg files were 17% larger, because pyarrow compressed less well than DuckDB |
 | K24 | CDC rewrites whole files, because PyIceberg can't write delete files: one changed row rewrote 68 MB |
 | K25 | CDC refuses partitioned tables, tables with generated columns, and `interval`, range, composite and most array types |
-| K26 | DuckDB queries on a table missing from a format fall back to its old Iceberg table and report success, where other engines report an error (`lakehouse.connect_all` leaves views in `main`) |
 | K27 | The CDC change log is evidence, not tamper-proof: files in `warehouse/cdc-log` aren't signed |
 | K28 | The change log more than doubled the memory for a 1,000,000-row transaction (1.3 → 2.9 GB) |
 | K29 | The schedule started from the UI doesn't survive a restart of the computer |

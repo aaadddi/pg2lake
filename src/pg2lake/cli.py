@@ -38,6 +38,12 @@ def _layout_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _folder_arg(p: argparse.ArgumentParser) -> None:
+    """Add --folder, where to keep the copies, to a subcommand."""
+    p.add_argument("--folder", default="", help="full path of the folder to keep the copies in "
+                                                "(default: where they are now, or the project's out/)")
+
+
 def cmd_export(args) -> None:
     """`pg2lake convert`: each table x each format, then print rows, sizes and the ratio to Postgres."""
     from .export import export_table
@@ -55,6 +61,7 @@ def cmd_export(args) -> None:
                 partition_by=part,
                 transform=args.transform,
                 sort_by=args.sort_by.split(",") if args.sort_by else None,
+                folder=args.folder,
             )
             avg = r.bytes / r.files if r.files else 0
             ratio = r.pg_total_bytes / r.bytes if r.bytes else 0
@@ -384,7 +391,7 @@ def cmd_query(args) -> None:
     import csv
     import json
 
-    from .runner import all_keys, run_all, split_key, unsupported_keys
+    from .runner import NO_COPY, NOT_RUN, all_keys, run_all, split_key, unsupported_keys
 
     if args.list_presets:
         for name, p in _examples().items():
@@ -447,7 +454,7 @@ def cmd_query(args) -> None:
               f"vs Postgres = Postgres median ÷ target median.")
         for r in rows:
             if r["error"]:
-                mark = "·" if r["match"] == "not supported" else "✗"
+                mark = "·" if r["match"] in NOT_RUN else "✗"
                 print(f"{mark} {r['target']}: {r['error']}")
         if args.show_rows:
             res = results[0].result
@@ -457,7 +464,10 @@ def cmd_query(args) -> None:
                 for row in res.rows[: args.show_rows]:
                     print("  " + " | ".join(str(v) for v in row))
 
-    if any(r["match"] in ("no", "error") for r in rows):
+    # A target asked for by name that couldn't be compared is a failure too, and so is comparing nothing at all.
+    not_run = [r for r in rows if r["match"] == NO_COPY]
+    if any(r["match"] in ("no", "error") for r in rows) or not any(r["match"] == "yes" for r in rows) or (
+            wanted is not None and not_run):
         sys.exit(1)
 
 
@@ -486,13 +496,13 @@ def cmd_bench(args) -> None:
 
     from . import benchmark
     from .presets import for_tables
-    from .runner import all_keys, split_key
+    from .runner import NOT_RUN, all_keys, split_key
 
     s = get_settings()
     if args.history:
         for bid, created, label in benchmark.history(s.warehouse):
             b = benchmark.load(s.warehouse, bid)
-            pairs = {q["key"] for q in b.queries if q["key"] != "postgres" and q["match"] != "not supported"}
+            pairs = {q["key"] for q in b.queries if q["key"] != "postgres" and q["match"] not in NOT_RUN}
             print(f"{bid:>4}  {_time.strftime('%Y-%m-%d %H:%M', _time.localtime(created))}  {label[:30]:<32}"
                   f"{len(b.sql)} queries, {len(pairs)} engine × target pairs, {b.runs} runs, "
                   f"{len(b.mismatches)} mismatches")
@@ -523,10 +533,10 @@ def cmd_bench(args) -> None:
     out = Path(args.out) if args.out else s.home / "benchmarks" / _time.strftime(
         "%Y%m%d-%H%M%S", _time.localtime(b.created_at))
     paths = benchmark.export(b, out)
-    ran = {q["key"] for q in b.queries if q["key"] != "postgres" and q["match"] != "not supported"}
-    skipped = {q["key"] for q in b.queries if q["match"] == "not supported"}
+    ran = {q["key"] for q in b.queries if q["key"] != "postgres" and q["match"] not in NOT_RUN}
+    skipped = {q["key"] for q in b.queries if q["match"] in NOT_RUN} - ran
     print(f"✓ benchmark {b.id} ({b.label}): {len(b.sql)} queries × {len(ran)} engine × target pairs"
-          f"{f' ({len(skipped)} not supported)' if skipped else ''}, {b.runs} runs, {b.seconds:,.0f} s")
+          f"{f' ({len(skipped)} not run)' if skipped else ''}, {b.runs} runs, {b.seconds:,.0f} s")
     for name, p in paths.items():
         print(f"   {p}")
     for q in b.mismatches:
@@ -570,6 +580,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--target-file-size", default="256MB", help="roll over to a new file at this size (default 256MB)")
     p.add_argument("--sort-by", metavar="COL1,COL2", help="sort rows before writing (tighter min/max stats)")
     _layout_args(p)
+    _folder_arg(p)
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("register", help="Parquet copy → Iceberg and/or Delta table (no data copied)")
@@ -584,6 +595,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--sort-by", metavar="COL1,COL2")
     p.add_argument("--no-verify", action="store_true")
     _layout_args(p)
+    _folder_arg(p)
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("verify", help="check every converted copy matches the source, row by row")

@@ -13,8 +13,10 @@ from dataclasses import replace
 import streamlit as st
 
 from . import catalog, connections, lakehouse, sources
+from .app_utils import table_with_button
 from .cdc import state
 from .config import DEFAULT_DSN, Settings, build_dsn, default_home, describe, get_settings, make_settings, redact, source_id
+from .formatting import plain
 
 ICONS = {"postgres": "🐘", "mysql": "🐬"}
 PLANNED = {"MongoDB": "🍃", "Oracle": "🏛️", "Snowflake": "❄️", "BigQuery": "🔎"}     # shown, but not built yet
@@ -149,7 +151,7 @@ def _list() -> None:
         st.success(message)
     if not items:
         with st.container(border=True, horizontal_alignment="center"):
-            st.markdown("#### No connections yet")
+            st.subheader("No connections yet")
             st.caption("Connect a database to copy its tables, compare formats and keep the copies up to date.")
             if st.button("New connection", type="primary", icon=":material/add:"):
                 _show("type")
@@ -159,48 +161,59 @@ def _list() -> None:
 
     with st.spinner("Checking connections…"):
         answers = _probe_all({i: s for i, (_, s, locked) in items.items() if not locked})
-    for i, (name, settings, locked) in items.items():
-        _card(i, name, settings, answers.get(i), can_remove=i in saved and i != start_id)
+    clicked = table_with_button([_table_row(name, settings, answers.get(i)) for i, (name, settings, _) in items.items()],
+                                "Open", key="connections")
+    if clicked is not None:
+        i, (name, settings, locked) = list(items.items())[clicked]
+        if locked:
+            _ask_password(i, name, settings)
+        else:
+            open_(settings, name)
+    for i, (name, _, _) in items.items():
+        if i in answers and not answers[i][0]:
+            st.caption(f"{plain(name)} can't be reached: {answers[i][1]}")
+    removable = {i: (name, settings) for i, (name, settings, _) in items.items() if i in saved and i != start_id}
+    if removable:
+        with st.popover("Remove a connection"):
+            _remove_form(removable)
 
 
-def _card(i: str, name: str, settings: Settings, answer: tuple[bool, str] | None, can_remove: bool) -> None:
-    """One connection: its state, and the buttons to open and remove it. `answer` is None if its password is needed."""
-    pipeline = replicated(settings)
-    with st.container(border=True):
-        what, status, buttons = st.columns([5, 3, 2], vertical_alignment="center")
-        what.markdown(f"**{ICONS[settings.kind]} {name}**")
-        what.caption(f"{sources.LABELS[settings.kind]} · {describe(settings)} · {SCHEMA_LABEL[settings.kind].lower()} "
-                     f"{settings.schema}")
-        if answer is None:
-            status.markdown(":orange[● Password needed]")
-        elif answer[0]:
-            status.markdown(f":green[● Connected] · {answer[1]}")
-        else:
-            status.markdown(":red[● Not reachable]", help=answer[1])
-        copied = _copied(settings)
-        facts = [f"{copied} copied" if copied else "", f"{len(pipeline)} replicated" if pipeline else ""]
-        if any(facts):
-            status.caption(" · ".join(f for f in facts if f))
-        if answer is not None:
-            if buttons.button("Open", key=f"open_{i}", width="stretch"):
-                open_(settings, name)
-        else:
-            with buttons.popover("Open", width="stretch"), st.form(f"unlock_{i}", border=False):
-                password = st.text_input("Password", type="password", key=f"password_{i}")
-                if st.form_submit_button("Open", type="primary"):
-                    _unlock(i, name, settings, password)
-        if can_remove:
-            with buttons.popover("Remove", width="stretch"):
-                if pipeline:
-                    st.write("Its tables are being replicated. Open it and use **Stop replicating** first, or Postgres "
-                             "keeps its log for them.")
-                else:
-                    st.write("Remove it from this list? The copies on disk stay.")
-                    if st.button("Remove", key=f"remove_{i}"):
-                        connections.remove(i)
-                        st.session_state.get("passwords", {}).pop(i, None)
-                        st.session_state.home_message = f"Removed {name} from the list"
-                        st.rerun()
+def _table_row(name: str, settings: Settings, answer: tuple[bool, str] | None) -> dict:
+    """One connection as a table row. `answer` is None if its password is needed."""
+    status = "Password needed" if answer is None else "Connected" if answer[0] else "Not reachable"
+    return {"name": f"{ICONS[settings.kind]} {name}", "type": sources.LABELS[settings.kind], "address": describe(settings),
+            "schema": settings.schema, "status": status, "tables": answer[1].split()[0] if answer and answer[0] else "—",
+            "copied": _copied(settings), "replicated": len(replicated(settings))}
+
+
+def _ask_password(i: str, name: str, settings: Settings) -> None:
+    """Ask for the password of a saved connection, then open it."""
+    @st.dialog(f"Open {name}")
+    def ask() -> None:
+        """The dialog's contents."""
+        with st.form(f"unlock_{i}", border=False):
+            password = st.text_input("Password", type="password", key=f"password_{i}",
+                                     help="Kept in this browser session only.")
+            if st.form_submit_button("Open", type="primary"):
+                _unlock(i, name, settings, password)
+
+    ask()
+
+
+def _remove_form(removable: dict[str, tuple[str, Settings]]) -> None:
+    """Take a connection off the list."""
+    i = st.selectbox("Connection", list(removable), format_func=lambda i: removable[i][0], key="remove_pick")
+    name, settings = removable[i]
+    if replicated(settings):
+        st.write("Its tables are being replicated. Open it and use **Stop replicating** first, or Postgres keeps its log "
+                 "for them.")
+        return
+    st.write("Remove it from this list? The copies on disk stay.")
+    if st.button("Remove", key=f"remove_{i}"):
+        connections.remove(i)
+        st.session_state.get("passwords", {}).pop(i, None)
+        st.session_state.home_message = f"Removed {name} from the list"
+        st.rerun()
 
 
 def _unlock(i: str, name: str, settings: Settings, password: str) -> None:

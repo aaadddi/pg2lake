@@ -4,42 +4,18 @@ Each table gets <folder>/<schema>/<table>/ with its data and Iceberg metadata. T
 records and the change log stay in the project's warehouse folder.
 """
 
-import os
-import tempfile
 from pathlib import Path
 
 from pyiceberg.exceptions import NoSuchTableError
 
+from .. import folders
 from ..config import Settings
 from ..lakehouse import get_catalog
 
-# These have a special meaning in file patterns or URLs for DuckDB, ClickHouse or PyIceberg.
-UNSAFE_CHARACTERS = "*?[]{}'\"\\#%"
-
 
 def resolve_folder(settings: Settings, text: str) -> Path:
-    """The folder a user typed, as an absolute path; empty means the default. Raises ValueError with the reason
-    if tables can't be written there. Creates nothing."""
-    text = text.strip()
-    if not text:
-        return settings.warehouse
-    folder = Path(text).expanduser()
-    if not folder.is_absolute():
-        raise ValueError("Use a full path, such as /Users/me/lake or ~/lake")
-    if bad := sorted(set(text) & set(UNSAFE_CHARACTERS)):
-        raise ValueError(f"The path can't contain {' '.join(bad)}")
-    folder = folder.resolve()
-    if folder == settings.warehouse:
-        return folder
-    for own in (settings.warehouse, settings.out_dir):
-        if folder.is_relative_to(own):
-            raise ValueError(f"{own} is managed by pg2lake: choose a folder outside it")
-    existing = next(parent for parent in (folder, *folder.parents) if parent.exists())
-    if not existing.is_dir():
-        raise ValueError(f"{existing} is a file, not a folder")
-    if not os.access(existing, os.W_OK | os.X_OK):
-        raise ValueError(f"pg2lake may not write in {existing}")
-    return folder
+    """The folder a user typed, by default the project's warehouse. Raises ValueError if it can't be used."""
+    return folders.resolve_folder(settings, text, default=settings.warehouse)
 
 
 def table_folder(settings: Settings, folder: Path, table: str) -> Path:
@@ -65,15 +41,5 @@ def check_unused(settings: Settings, folder: Path, tables: list[str]) -> None:
                 continue
         except (NoSuchTableError, FileNotFoundError):       # no earlier version, or its files are gone
             pass
-        if target.exists() and (not target.is_dir() or any(p.is_file() for p in target.rglob("*"))):
+        if folders.holds_files(target):
             raise ValueError(f"{target} already has files that don't belong to this project. Choose another folder.")
-
-
-def create_folder(folder: Path) -> None:
-    """Create the folder and prove that files can be written in it."""
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryFile(dir=folder):
-            pass
-    except OSError as error:
-        raise ValueError(f"Can't write in {folder}: {error.strerror}") from None

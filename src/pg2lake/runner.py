@@ -3,16 +3,23 @@
 A key names what to run on: "parquet" is DuckDB on the Parquet copy, "clickhouse:parquet"
 is ClickHouse on the same files. Each key runs once to warm up (timed separately as
 "first run"), then `runs` timed runs give median, min and p95. Every result is compared
-with Postgres's. Pairs an engine can't read come back as "not supported", with the reason.
+with Postgres's. Pairs that can't run are listed with the reason: "not supported" when the engine
+can't read the format, "no copy" when a table in the query was never copied to it.
 """
 
 from dataclasses import dataclass
+
+import duckdb
 
 from . import sources
 from .compare import RunResult, compare, run_postgres
 from .config import Settings, redact
 from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
+
+# Why a pair wasn't run; also the "match" value of its row in summaries and saved benchmarks.
+NOT_SUPPORTED, NO_COPY = "not supported", "no copy"
+NOT_RUN = (NOT_SUPPORTED, NO_COPY)
 
 TARGET_LABELS = {"postgres": "Postgres", "iceberg": "Iceberg (Parquet)", "delta": "Delta Lake (Parquet)"}
 
@@ -72,14 +79,43 @@ def unsupported_keys(engines: dict[str, Engine], wanted_targets: list[str]) -> d
     return out
 
 
+def tables_in(sql: str) -> set[str]:
+    """The tables a query reads, without schema names. Empty if DuckDB can't parse it (e.g. syntax only Postgres
+    has): the query then runs, and each engine reports its own error."""
+    with duckdb.connect() as con:
+        try:
+            return con.get_table_names(sql)
+        except duckdb.Error:
+            return set()
+
+
+def missing_copies(engines: dict[str, Engine], sql: str, keys: list[str]) -> dict[str, str]:
+    """{key: reason} for the keys whose target lacks a table the query reads."""
+    wanted, out = sorted(tables_in(sql)), {}
+    for key in keys:
+        engine, target = split_key(key)
+        have = {t.lower() for t in engines[engine].targets.get(target, [])}
+        lacks = [t for t in wanted if t.lower() not in have]
+        if lacks:
+            # A copy that exists but can't be used (out of date, files gone) has its own reason.
+            out[key] = "; ".join(engines[engine].problems.get(f"{target}.{t}") or f"{t} has no copy in this format"
+                                 for t in lacks)
+    return out
+
+
 @dataclass
 class TargetRun:
     """One row of a comparison: a key, its RunResult and whether it matched Postgres."""
     target: str                     # key, e.g. "orc" or "clickhouse:orc"
     result: RunResult
-    match: bool | None = None       # vs Postgres; None for Postgres itself, errors and unsupported pairs
+    match: bool | None = None       # vs Postgres; None for Postgres itself, errors and pairs not run
     match_msg: str = ""
-    supported: bool = True
+    not_run: str = ""               # NOT_SUPPORTED or NO_COPY; match_msg has the reason
+
+    @property
+    def ran(self) -> bool:
+        """Whether the query was sent to this target."""
+        return not self.not_run
 
     @property
     def label(self) -> str:
@@ -94,8 +130,11 @@ class TargetRun:
 
 def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list[str], runs: int = 3,
             warmup: bool = True, on_progress=None, unsupported: dict[str, str] | None = None) -> list[TargetRun]:
-    """Postgres first (the reference), then each key in order; `unsupported` keys are listed, not run."""
+    """Postgres first (the reference), then each key in order. `unsupported` keys, and keys without a copy of a
+    table in the query, are listed at the end, not run."""
     out = []
+    missing = missing_copies(engines, sql, keys)
+    keys = [k for k in keys if k not in missing]
     steps = len(keys) + 1
     if on_progress:
         on_progress(0, steps, "Postgres")
@@ -112,9 +151,9 @@ def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list
         elif r.error:
             tr.match_msg = r.error
         out.append(tr)
-    for key, why in (unsupported or {}).items():
-        out.append(TargetRun(key, RunResult(engine=target_label(key)), match_msg=f"not supported: {why}",
-                             supported=False))
+    for kind, reasons in ((NO_COPY, missing), (NOT_SUPPORTED, unsupported or {})):
+        for key, why in reasons.items():
+            out.append(TargetRun(key, RunResult(engine=target_label(key)), match_msg=f"{kind}: {why}", not_run=kind))
     if on_progress:
         on_progress(steps, steps, "done")
     return out
@@ -177,8 +216,8 @@ def summary_rows(results: list[TargetRun]) -> list[dict]:
     rows = []
     for r in results:
         x = r.result
-        if not r.supported:
-            match = "not supported"
+        if not r.ran:
+            match = r.not_run
         elif x.error:
             match = "error"
         else:
@@ -197,4 +236,4 @@ def summary_rows(results: list[TargetRun]) -> list[dict]:
             "runs_ms": [ms(t) for t in x.times],
             "error": x.error or ("" if r.match is True or r.target == "postgres" else r.match_msg),
         })
-    return sorted(rows, key=lambda d: (d["match"] == "not supported", d["median_ms"] is None, d["median_ms"] or 0))
+    return sorted(rows, key=lambda d: (d["match"] in NOT_RUN, d["median_ms"] is None, d["median_ms"] or 0))

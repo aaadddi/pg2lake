@@ -3,7 +3,7 @@
 ## File formats
 
 `pg2lake convert TABLE --formats parquet,orc,avro,vortex,lance,arrow` (or `all`) writes each table
-into `out/<format>/<table>/`. Every writer works the same way:
+into `out/<format>/<table>/`, or `<folder>/<format>/<table>/` with `--folder`. Every writer works the same way:
 
 1. DuckDB reads the source through its `postgres` or `mysql` extension (`duck.connect_with_source`).
 2. `export.source_query` builds the SELECT: the table, an optional `ORDER BY` (`--sort-by`) and,
@@ -51,6 +51,18 @@ reader for it. These changes are listed in `formats.TYPE_CHANGES`:
    `engines.py`. Otherwise, add a reason to their `*_UNSUPPORTED` dicts.
 5. `tests/test_formats.py` round-trips every entry of `FORMATS` automatically. If a type changes,
    add it to `TYPE_CHANGES`.
+
+### Keeping copies in another folder
+
+Chosen on the Convert page, with `--folder`, or with `lake.convert(folder=...)`. The rules are in `copy_destination.py`, and
+the path checks shared with replication in `folders.py`.
+
+- The list of copies and the Iceberg metadata stay in `warehouse/`. Everything reads a copy from its recorded location.
+- Converting replaces everything at the target, so outside `out/` a place with files this project didn't write is refused.
+- Without `--folder`, a copy stays in the folder chosen for it earlier. With another folder, the new copy is used from then
+  on and the old files are left where they are.
+- Special characters are refused, including `=`: the engines read a folder such as `a=1` as a partition column.
+- Spark in Docker can't read copies outside this repository's folders.
 
 ## Table formats
 

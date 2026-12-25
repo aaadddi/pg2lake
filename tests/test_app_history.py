@@ -1,12 +1,13 @@
 """The Snapshots and Changes pages, and what other databases get instead, clicked through with AppTest."""
 
+import time
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 import pg2lake
-from pg2lake.cdc import history
+from pg2lake.cdc import change_log, history
 from pg2lake.config import make_settings
 from test_app_cdc import click, live
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
@@ -33,8 +34,18 @@ def text_of(at):
     return "\n".join(str(e.value) for kind in (at.title, at.subheader, at.markdown, at.caption, at.info) for e in kind)
 
 
+def metrics(at):
+    """The figures at the top of the page."""
+    return {m.label: m.value for m in at.metric}
+
+
+def listed(at, *columns):
+    """These columns of the first table on the page, as one list per row."""
+    return at.dataframe[0].value[list(columns)].values.tolist()
+
+
 @live
-def test_manual_snapshot_and_its_history(src):  # noqa: F811
+def test_manual_snapshot_and_its_history(src, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     settings = src.lake.settings
     at = open_page(settings, "snapshots")
@@ -42,19 +53,29 @@ def test_manual_snapshot_and_its_history(src):  # noqa: F811
     src.cdc.init(["t"])
     src.sql("DELETE FROM t WHERE id <= 3")
     at = open_page(settings, "snapshots")
-    at.text_input[0].input("before import")
+    at.text_input[0].input("before *import*")
     click(at, "Take snapshot")
     assert "with 3 new changes" in at.success[0].value and not at.error
-    listed = at.dataframe[0].value
-    assert list(listed["type"]) == ["Manual", "First"] and list(listed["deleted"]) == [3, 0]
-    assert list(listed["data"]) == ["kept", "available"] and listed["name"][0] == "before import"
-    assert len(at.dataframe[-1].value) == 100                      # the data at that moment
-    click(at, "Delete snapshot")
-    assert [s.kind for s in history.snapshots(settings.warehouse)] == ["first"]
+    assert (metrics(at)["Snapshots"], metrics(at)["Kept"]) == ("2", "1")
+    assert listed(at, "#", "name", "type", "changes") == [[2, "before *import*", "Manual", 3], [1, "—", "First", 0]]
+    assert len(at.dataframe) == 1                                  # details only after a click
+
+    press(at)
+    assert at.subheader[0].value == r"#2 before \*import\*"
+    assert metrics(at) == {"Rows": "4,997", "Inserted": "0", "Updated": "0", "Deleted": "3"}
+    assert "kept until you delete it" in text_of(at) and len(at.dataframe) == 1       # in "Technical details"
+    at.toggle[0].set_value(True).run()
+    assert len(at.dataframe[0].value) == 100                       # the data at that moment
+    click(at, "All snapshots")
+    assert len(listed(at, "#")) == 2
+    press(at), go_to(at, "storage"), go_to(at, "snapshots")
+    assert len(listed(at, "#")) == 2                               # every page starts at its summary
+    press(at), click(at, "Delete snapshot")
+    assert [s.kind for s in history.snapshots(settings.warehouse)] == ["first"] and not at.error
 
 
 @live
-def test_a_change_shows_its_log_entry(src):  # noqa: F811
+def test_changes_go_from_summary_to_proof(src, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
     at = open_page(src.lake.settings, "changes")
@@ -65,30 +86,58 @@ def test_a_change_shows_its_log_entry(src):  # noqa: F811
     src.cdc.run_once()
     xid = src.con.execute("SELECT xmin::text FROM t WHERE id = 7").fetchone()[0]
     at = open_page(src.lake.settings, "changes")
-    assert list(at.dataframe[0].value["what changed"]) == ["v: first → second", "row removed", "v: row 7 → first"]
-    details = at.dataframe[1].value.set_index("column")
-    assert tuple(details.loc["v"]) == ("first", "second", "✓") and details.loc["n"]["changed"] == ""
+    assert metrics(at) == {"Inserted": "0", "Updated": "2", "Deleted": "1"}
+    assert listed(at, "table", "inserted", "updated", "deleted") == [["t", 0, 2, 1]] and len(at.dataframe) == 1
 
-    click(at, "See the log entry")
+    press(at)
+    assert listed(at, "change", "row", "columns changed") == [["Updated", "7", "v"], ["Deleted", "8", "—"],
+                                                              ["Updated", "7", "v"]]
+    assert len(at.dataframe) == 1 and "table" not in at.dataframe[0].value       # the heading names it
+    press(at)
+    assert at.dataframe[1].value.values.tolist() == [["v", "first", "second"]]        # only what changed
     facts = dict(at.dataframe[2].value.itertuples(index=False))
     assert facts["Transaction"] == xid and " UTC)" in facts["Committed at (Postgres's clock)"]
     assert at.code[0].value.replace(" ", "").startswith("55")      # "U", the update message
     assert "UPDATE" in text_of(at)
-
     click(at, "History of this row")
-    assert list(at.dataframe[0].value["row"]) == ["7", "7"]
+    assert listed(at, "change", "row") == [["Updated", "7"]] * 2 and "row 7" in at.subheader[0].value
+    click(at, "Summary")
+    assert metrics(at)["Updated"] == "2"
 
 
 @live
-def test_a_snapshot_opens_its_own_changes(src):  # noqa: F811
+def test_a_snapshot_opens_its_own_changes(src, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
     for i in (1, 2):
         src.sql(f"UPDATE t SET v = 'x' WHERE id = {i}")
         src.cdc.run_once()
     at = open_page(src.lake.settings, "snapshots")
-    click(at, "See its changes")
-    assert at.title[0].value == "Changes" and list(at.dataframe[0].value["row"]) == ["2"]
+    press(at), click(at, "See its changes")
+    assert at.title[0].value == "Changes" and listed(at, "change", "table", "row") == [["Updated", "t", "2"]]
+
+
+@live
+def test_long_lists_filters_and_periods(src, press):  # noqa: F811
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"])
+    src.sql("UPDATE t SET v = 'x' WHERE id <= 24", "DELETE FROM t WHERE id = 30", "TRUNCATE t")
+    src.cdc.run_once()
+    settings = src.lake.settings
+    counted = change_log.count_by_minute(settings)
+    assert sum(row[3] for row in counted) == 26 and {row[1] for row in counted} == {"update", "delete", "truncate"}
+    assert change_log.count_by_minute(settings, time.time() + 60) == []
+    assert change_log.read(settings, "t", since=time.time() + 60) == []
+    at = open_page(settings, "changes")
+    assert metrics(at)["Table emptied"] == "1"
+    at.button_group[0].set_value("Last hour").run()
+    assert metrics(at)["Updated"] == "24"
+    press(at)
+    assert at.subheader[0].value == "t · last hour" and len(listed(at, "change")) == 20
+    click(at, "Older")
+    assert len(listed(at, "change")) == 6 and next(b for b in at.button if b.label == "Older").disabled
+    at.multiselect[0].select("delete").run()
+    assert listed(at, "change", "row") == [["Deleted", "30"]]                    # and back on the first page
 
 
 @live

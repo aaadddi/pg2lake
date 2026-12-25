@@ -88,8 +88,9 @@ class Lake:
 
     def convert(self, tables: str | list[str] | None = None, formats: str | list[str] = "parquet", *,
                 target_file_size: str = "256MB", partition_by: str | None = None, transform: str = "month",
-                sort_by: str | list[str] | None = None) -> list[dict]:
-        """Copy tables (default: all) into file formats ("all", "parquet,orc" or a list)."""
+                sort_by: str | list[str] | None = None, folder: str = "") -> list[dict]:
+        """Copy tables (default: all) into file formats ("all", "parquet,orc" or a list). `folder` is where to
+        keep the copies, by default where they are now, or the project's out folder."""
         from dataclasses import asdict
 
         from .export import export_table
@@ -102,7 +103,7 @@ class Lake:
             for f in fmts:
                 part = partition_by if get_format(f).supports_partitioning else None
                 out.append(asdict(export_table(self.settings, t, fmt=f, target_file_size=target_file_size,
-                                               partition_by=part, transform=transform, sort_by=sort)))
+                                               partition_by=part, transform=transform, sort_by=sort, folder=folder)))
         self.close()   # engines hold views over the previous copies
         return out
 

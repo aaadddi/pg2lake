@@ -40,6 +40,10 @@ engine's lock.
 `iceberg_scan(metadata.json)`, `delta.lineitem` is `delta_scan(...)`, and so on.
 `SET search_path = '<target>'` picks the target.
 
+DuckDB also looks in `main`, whatever the search path, so no table's view may live there: a query on a format the table was
+never copied to would read that other copy. `runner.missing_copies` finds such pairs before running, on every engine, and
+lists them as "no copy" (`tests/test_missing_copies.py`).
+
 - The Parquet file list is explicit because a Delta registration adds `_delta_log/` inside the
   Parquet folder, and Delta checkpoints are `.parquet` files too.
 - ORC and Arrow IPC are pyarrow datasets registered on the connection. They are invisible from

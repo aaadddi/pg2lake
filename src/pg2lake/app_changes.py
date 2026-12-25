@@ -1,183 +1,124 @@
-"""The Changes page: every captured insert, update and delete, and the log entry that proves it."""
+"""The Changes page: a summary of what changed. The single changes open on a click.
 
-import json
+  app_changes.py          totals, a chart over time, and a table of tables
+  app_change_list.py      the changes themselves, with filters
+  app_change_details.py   one change: old and new values, and its log entry
+"""
 
+from datetime import datetime
+
+import altair as alt
 import pandas as pd
 import streamlit as st
 
+from . import app_change_list
+from .app_change_details import LABELS
+from .app_charts import series_colors
+from .app_utils import PAGE_VIEW_KEY, figures, table_with_button
 from .cdc import change_log, history
 from .cdc.change_log import Change
-from .cdc.pgoutput import UNCHANGED, lsn_to_str
 from .config import Settings
-from .formatting import exact_time, local_time, shorten
+from .formatting import PERIODS, period_start, time_ago
 
-ALL_TABLES = "All tables"
-LABELS = {"insert": "Inserted", "update": "Updated", "delete": "Deleted", "truncate": "Table emptied"}
-SUMMARY_LENGTH = 140
+LIST = "list"
+REQUEST_KEY = "changes_request"
+BAR_WIDTHS = ["1min", "5min", "15min", "1h", "6h", "1D", "7D"]
+MOST_BARS = 40
 
 
 def render(settings: Settings) -> None:
-    """The page: filters, the list of changes, and the one that was clicked."""
+    """The summary, or the list if it was opened."""
     st.title("Changes")
-    st.caption("Every change read from Postgres's log, newest first. Click one to see what changed and its log entry.")
     tables = sorted({f.table for f in history.change_files(settings.warehouse)})
     if not tables:
         st.info("No changes have been captured yet. They appear here after a snapshot finds some.")
         return
-    changes = _filtered_changes(settings, tables)
-    if not changes:
-        st.info("No changes match these filters.")
-        return
-    selected = _change_list(changes)
-    _change_details(settings, selected)
-
-
-def show_snapshot(snapshot_id: int) -> None:
-    """Set the filters to one snapshot's changes. Call it before opening the page."""
-    st.session_state.changes_snapshot = snapshot_id
-    st.session_state.changes_table = ALL_TABLES
-    st.session_state.changes_operations = []
-    st.session_state.changes_key = ""
-
-
-def _show_row(change: Change) -> None:
-    """Set the filters to every change of one row."""
-    st.session_state.changes_snapshot = None
-    st.session_state.changes_table = change.table
-    st.session_state.changes_operations = []
-    st.session_state.changes_key = next(iter(change.key.values()))
-
-
-def _filtered_changes(settings: Settings, tables: list[str]) -> list[Change]:
-    """The filters, and the changes that pass them."""
-    snapshots = {s.id: s for s in history.snapshots(settings.warehouse, 500) if s.changes}
-    if st.session_state.get("changes_snapshot") not in (None, *snapshots):
-        st.session_state.changes_snapshot = None         # it was deleted or has expired
-    if st.session_state.get("changes_table") not in (None, ALL_TABLES, *tables):
-        st.session_state.changes_table = ALL_TABLES
-
-    first, second, third, fourth, fifth = st.columns([2, 2, 3, 2, 1])
-    table = first.selectbox("Table", [ALL_TABLES, *tables], key="changes_table")
-    operations = second.multiselect("Kind", list(LABELS), format_func=LABELS.get, key="changes_operations",
-                                    placeholder="All")
-    snapshot_id = third.selectbox(
-        "Snapshot", [None, *snapshots], key="changes_snapshot",
-        format_func=lambda i: "All" if i is None else f"#{i}, {local_time(snapshots[i].captured_at)}")
-    key = fourth.text_input("Row", key="changes_key", placeholder="e.g. 42",
-                            help="The primary key value of a row, to see its whole history. In a table without a "
-                                 "primary key, it finds rows with this value in any column.")
-    limit = fifth.selectbox("Show", [100, 500, 2000], key="changes_limit")
-
-    wanted = tables if table == ALL_TABLES else [table]
-    found = [change for name in wanted
-             for change in change_log.read(settings, name, snapshot_id, operations, key.strip() or None, limit)]
-    found.sort(key=lambda change: (change.commit_lsn, change.number), reverse=True)
-    return found[:limit]
-
-
-def _change_list(changes: list[Change]) -> Change:
-    """The changes as a table. Returns the one that was clicked, or the newest."""
-    picked = st.dataframe(pd.DataFrame([{
-        "committed at": local_time(c.committed_at), "table": c.table, "change": LABELS[c.operation],
-        "row": _row_text(c), "what changed": _summary(c), "snapshot": c.snapshot_id} for c in changes]),
-        hide_index=True, width="stretch", on_select="rerun", selection_mode="single-cell", key="change_list")
-    cells = picked.selection.cells
-    return changes[cells[0][0]] if cells and cells[0][0] < len(changes) else changes[0]
-
-
-def _key_text(key: dict | None) -> str:
-    """A primary key for display: 42, or a=1, b=2 for a composite one."""
-    if not key:
-        return ""
-    if len(key) == 1:
-        return str(next(iter(key.values())))
-    return ", ".join(f"{column}={value}" for column, value in key.items())
-
-
-def _row_text(change: Change) -> str:
-    """Which row a change is about: its key or, without a primary key, its first values."""
-    if change.key:
-        return _key_text(change.key)
-    return shorten(", ".join(_value_text(value) for value in (change.after or change.before or {}).values()))
-
-
-def _value_text(value) -> str:
-    """One value for display."""
-    if value is None:
-        return "NULL"
-    if value is UNCHANGED:
-        return "(not sent: large value, unchanged)"
-    return value
-
-
-def _summary(change: Change) -> str:
-    """What a change did, in one line."""
-    if change.operation == "update":
-        columns = change.changed_columns
-        text = ("; ".join(f"{c}: {_value_text(change.before[c])} → {_value_text(change.after[c])}" for c in columns)
-                or "saved again with the same values")
+    if (filters := st.session_state.pop(REQUEST_KEY, None)) is not None:
+        app_change_list.set_filters(**filters)
+        st.session_state[PAGE_VIEW_KEY] = LIST
+    if st.session_state.get(PAGE_VIEW_KEY) == LIST:
+        st.button("Summary", icon=":material/arrow_back:", on_click=_close_list)
+        app_change_list.render(settings, tables, _open_row)
     else:
-        text = {"insert": "new row", "delete": "row removed", "truncate": "all rows removed"}[change.operation]
-    return shorten(text, SUMMARY_LENGTH)
+        _summary(settings)
 
 
-def _change_details(settings: Settings, change: Change) -> None:
-    """Before and after of one change, with the buttons for its log entry and its row's history."""
-    row = f" {_row_text(change)}" if change.operation != "truncate" else ""
-    st.subheader(f"{LABELS[change.operation]}: {change.table}{row}")
-    st.caption(f"Committed at {local_time(change.committed_at)}, captured in snapshot #{change.snapshot_id}")
-    if change.before or change.after:
-        changed = set(change.changed_columns)
-        st.dataframe(pd.DataFrame([{
-            "column": column,
-            "before": _value_text(change.before[column]) if change.before else "",
-            "after": _value_text(change.after[column]) if change.after else "",
-            "changed": "✓" if column in changed or change.operation != "update" else "",
-        } for column in (change.after or change.before)]), hide_index=True, width="stretch")
-    see_log, see_row, _ = st.columns([1, 1, 2])
-    if see_log.button("See the log entry", type="primary", width="stretch"):
-        _log_entry(settings, change)
-    if change.key:                       # without one, a row can't be followed through its changes
-        see_row.button("History of this row", on_click=_show_row, args=(change,), width="stretch")
+def open_list(**filters) -> None:
+    """Show the list, limited by these filters (keys of app_change_list.NO_FILTERS), the next time the page runs."""
+    st.session_state[REQUEST_KEY] = filters
 
 
-@st.dialog("Log entry", width="large")
-def _log_entry(settings: Settings, change: Change) -> None:
-    """The evidence: Postgres's times and positions, and its original message."""
-    snapshot = history.snapshot(settings.warehouse, change.snapshot_id)
-    captured = exact_time(snapshot.captured_at) if snapshot else "its record has expired"
-    st.dataframe(pd.DataFrame([
-        ("Committed at (Postgres's clock)", exact_time(change.committed_at)),
-        ("Transaction", str(change.transaction_id)),
-        ("Change number in the transaction", str(change.number)),
-        ("Position in the log", lsn_to_str(change.lsn)),
-        ("Position of the commit", lsn_to_str(change.commit_lsn)),
-        (f"Captured in snapshot #{change.snapshot_id}", captured),
-    ], columns=["", "value"]), hide_index=True, width="stretch")
-
-    sent = change_log.explain_message(change)
-    st.markdown(f"**What Postgres sent: {sent['message']}**")
-    st.caption("Decoded just now from the original message, which is stored byte for byte. " + (
-        "Postgres sends the new values, and only the key of a deleted row. The old values shown in \"before\" come from "
-        "the copy." if change.key else "This table is replicated without a primary key, so Postgres sends the complete "
-        "old row as well."))
-    versions = {name: sent[name] for name in ("old", "new") if sent[name]}
-    if versions:
-        columns = list(next(iter(versions.values())))
-        st.dataframe(pd.DataFrame([{"column": c, **{name: _value_text(v[c]) for name, v in versions.items()}}
-                                   for c in columns]), hide_index=True, width="stretch")
-    with st.expander("Original message (hexadecimal)"):
-        st.code(change.raw_message.hex(" "), language=None, wrap_lines=True)
-    st.download_button("Download this log entry", _as_json(change), file_name=f"{change.table}-{lsn_to_str(change.lsn)}.json"
-                       .replace("/", "-"), mime="application/json", on_click="ignore")
+def _open_row(change: Change) -> None:
+    """List every change of one row."""
+    open_list(changes_table=change.table, changes_key=next(iter(change.key.values())))
 
 
-def _as_json(change: Change) -> str:
-    """The whole log entry as JSON, to keep or hand on."""
-    return json.dumps({
-        "table": change.table, "operation": change.operation, "key": change.key, "old_key": change.old_key,
-        "before": change.before, "after": change.after, "committed_at": change.committed_at.isoformat(),
-        "transaction_id": change.transaction_id, "number_in_transaction": change.number,
-        "lsn": lsn_to_str(change.lsn), "commit_lsn": lsn_to_str(change.commit_lsn), "snapshot": change.snapshot_id,
-        "original_message_hex": change.raw_message.hex(),
-    }, indent=2, ensure_ascii=False)
+def _close_list() -> None:
+    """Go back to the summary."""
+    st.session_state[PAGE_VIEW_KEY] = None
+
+
+def _summary(settings: Settings) -> None:
+    """Totals, the chart, and the tables."""
+    period = st.segmented_control("Period", list(PERIODS), default="All", required=True, key="changes_summary_period",
+                                  label_visibility="collapsed")
+    start = period_start(period)
+    counts = pd.DataFrame(change_log.count_by_minute(settings, start),
+                          columns=["table", "operation", "minute", "changes", "last"])
+    totals = counts.groupby("operation")["changes"].sum()
+    kinds = [k for k in LABELS if k != "truncate" or k in totals]
+    figures({LABELS[kind]: f"{totals.get(kind, 0):,}" for kind in kinds})
+    if counts.empty:
+        st.info("Nothing changed in this period.")
+        return
+    _chart(counts, start)
+    _table_list(counts, period)
+
+
+def _table_list(counts: pd.DataFrame, period: str) -> None:
+    """One row per table: how much changed and when it last did. The button lists its changes."""
+    names, rows = [], []
+    for name, of_table in counts.groupby("table"):
+        totals = of_table.groupby("operation")["changes"].sum()
+        names.append(name)
+        rows.append({"table": name, **{LABELS[k].lower(): int(totals.get(k, 0)) for k in LABELS if k != "truncate"},
+                     "last change": time_ago(of_table["last"].max())})
+    clicked = table_with_button(rows, "See changes", key="changed_tables")
+    if clicked is not None:
+        open_list(changes_table=names[clicked], changes_period=period)
+        st.rerun()
+
+
+def _chart(counts: pd.DataFrame, start: float | None) -> None:
+    """Changes over time as stacked bars, in this computer's time zone."""
+    zone = datetime.now().astimezone().tzinfo
+    moments = pd.to_datetime(counts["minute"], unit="s", utc=True).dt.tz_convert(zone)
+    now = pd.Timestamp.now(tz=zone)
+    first = pd.Timestamp(start, unit="s", tz="UTC").tz_convert(zone) if start else min(moments.min(), now - pd.Timedelta("1h"))
+    width = next((w for w in BAR_WIDTHS if (now - first) / pd.Timedelta(w) <= MOST_BARS), BAR_WIDTHS[-1])
+    bars = counts.assign(start=moments.dt.floor(width)).groupby(["start", "operation"], as_index=False)["changes"].sum()
+    # Milliseconds since 1970, for the bars and the axis alike: the browser shows those in its own time zone.
+    bars["from"] = [_milliseconds(moment) for moment in bars["start"]]
+    bars["to"] = bars["from"] + pd.Timedelta(width) // pd.Timedelta("1ms")
+    bars["kind"] = bars["operation"].map(LABELS)
+    time_format = "%H:%M" if now - first <= pd.Timedelta("1D") else "%d %b"
+    shown = [k for k in LABELS if k in set(bars["operation"])]
+    colors = dict(zip(LABELS, series_colors()))
+    bars["edge"] = bars["to"] - (bars["to"] - bars["from"]) // 8          # a gap between neighbouring bars
+    # The direction must be given: with two time columns, Vega would draw the bars sideways, with no height.
+    st.altair_chart(alt.Chart(bars[["from", "to", "edge", "kind", "changes"]]).mark_bar(orient="vertical").encode(
+        x=alt.X("from:T", title=None, scale=alt.Scale(domain=[_milliseconds(first.floor(width)), _milliseconds(now)]),
+                axis=alt.Axis(grid=False, tickCount=6, format=time_format)),
+        x2="edge:T",
+        y=alt.Y("changes:Q", title=None, axis=alt.Axis(tickCount=3, format="~s", tickMinStep=1)),
+        color=alt.Color("kind:N", title=None, legend=alt.Legend(orient="top") if len(shown) > 1 else None,
+                        scale=alt.Scale(domain=[LABELS[k] for k in shown], range=[colors[k] for k in shown])),
+        tooltip=[alt.Tooltip("kind:N", title="Change"), alt.Tooltip("changes:Q", title="Rows", format=","),
+                 alt.Tooltip("from:T", title="From", format="%d %b %H:%M"),
+                 alt.Tooltip("to:T", title="To", format="%d %b %H:%M")],
+    ).properties(height=190), width="stretch")
+
+
+def _milliseconds(moment: pd.Timestamp) -> int:
+    """A time as milliseconds since 1970."""
+    return int(moment.timestamp() * 1000)
