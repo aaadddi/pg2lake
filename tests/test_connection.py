@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from pg2lake.cli import main as cli
+from pg2lake.cli.common import CONNECTION
 from pg2lake.connection.config import build_dsn, default_home, describe, make_settings, redact, source_id
 from pg2lake.copies import catalog
 
@@ -77,7 +78,7 @@ def test_cli_reports_an_unreachable_server(capsys):
         cli.main(["tables", "--url", f"postgresql://me:hunter22@localhost:1/db"])
     err = capsys.readouterr().err
     assert e.value.code == 2 and "can't reach Postgres at me@localhost:1/db" in err and "hunter22" not in err
-    assert cli._CONNECTION == {}
+    assert CONNECTION == {}
 
 
 def test_timestamps_compare_as_moments():

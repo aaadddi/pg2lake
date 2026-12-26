@@ -4,7 +4,7 @@ import argparse
 
 import pytest
 
-from pg2lake.cli.main import _query_sql, query_rows
+from pg2lake.cli.query import _query_sql, query_rows
 from pg2lake.query.compare import RunResult
 from pg2lake.query.presets import PRESETS
 from pg2lake.query.runner import TargetRun

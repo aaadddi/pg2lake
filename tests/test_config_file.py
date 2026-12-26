@@ -1,6 +1,7 @@
 """pg2lake.toml: what it sets, what wins over it, and its password staying where it belongs. No database."""
 
 import stat
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -141,7 +142,7 @@ def test_the_repository_ignores_it():
 
 def test_interface_starts_without_a_database(monkeypatch):
     seen = {}
-    monkeypatch.setattr(cli.subprocess, "call", lambda cmd, env: seen.update(env) or 0)
+    monkeypatch.setattr(subprocess, "call", lambda cmd, env: seen.update(env) or 0)
     with pytest.raises(SystemExit) as e:
         cli.main(["ui"])
     assert e.value.code == 0 and "PG2LAKE_PG_DSN" not in seen

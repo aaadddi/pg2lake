@@ -7,7 +7,7 @@ import time
 import pytest
 from test_verify import _overwrite, lake  # noqa: F401  (lake is a fixture)
 
-from pg2lake.cli.main import cmd_checks
+from pg2lake.cli.verify import cmd_checks
 from pg2lake.copies import catalog, tableformats
 from pg2lake.copies.export import export_table
 from pg2lake.query import runner
@@ -90,7 +90,7 @@ def test_the_outcome_counts_even_if_it_cannot_be_saved(lake, monkeypatch):  # no
 def test_looking_creates_nothing_and_the_command_lists(lake, monkeypatch, capsys):  # noqa: F811
     from types import SimpleNamespace
 
-    monkeypatch.setattr("pg2lake.cli.main.get_settings", lambda: lake)
+    monkeypatch.setattr("pg2lake.cli.common.make_settings", lambda **_: lake)
     args = SimpleNamespace(table=None, limit=20)
     cmd_checks(args)
     assert "No checks" in capsys.readouterr().out and not (lake.warehouse / "pg2lake.db").exists()

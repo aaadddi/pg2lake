@@ -189,7 +189,7 @@ def test_exit_codes(src, monkeypatch):  # noqa: F811
     with pytest.raises(SystemExit) as end:
         main(["verify", "t", "--engines", "duckdb", *where])
     assert end.value.code == 4
-    from pg2lake.cli import main as cli
+    from pg2lake.cli import convert as cli
 
     convert = cli.cmd_export
     monkeypatch.setattr(cli, "cmd_export", lambda args: (convert(args), src.sql("DELETE FROM t WHERE id = 2")))

@@ -53,9 +53,10 @@ def test_totals_leave_out_formats_missing_a_table(lake):
 
 
 def test_cli(lake, monkeypatch, capsys):
+    from pg2lake.cli import common
     from pg2lake.cli import main as cli
 
-    monkeypatch.setattr(cli, "get_settings", lambda: lake)
+    monkeypatch.setattr(common, "make_settings", lambda **_: lake)
     cli.main(["storage", "t", "--format", "json"])
     assert {r["format"] for r in json.loads(capsys.readouterr().out)} >= {"parquet", "orc"}
     cli.main(["storage"])
