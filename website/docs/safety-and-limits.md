@@ -24,7 +24,6 @@ summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 | MySQL, MariaDB | Export, register, verify and storage only. No CDC, live queries or benchmarks |
 | Doctor | Iceberg only. Loads the table into memory to rewrite it |
 | Types | Unconstrained `numeric` becomes double. Infinite dates fail in Iceberg and Avro, infinite timestamps in Iceberg and ORC |
-| Empty tables | A partitioned export of an empty table writes no files and can't be registered |
 | Concurrency | Nothing prevents two exports of the same table at once |
 | Spark | Sees only copies inside the repository clone |
 

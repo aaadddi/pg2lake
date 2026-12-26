@@ -62,18 +62,15 @@ pg2lake query "SELECT status, sum(total) FROM orders GROUP BY status" --runs 5
 pg2lake ui
 ```
 
-## Sample data
+## Test database
 
-TPC-H SF1 in a local container. Needs Docker, [uv](https://docs.astral.sh/uv/) and the [DuckDB CLI](https://duckdb.org/docs/installation/).
+To try pg2lake without touching a real database, start one in Docker. Needs Docker and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/aaadddi/pg2lake.git && cd pg2lake && uv sync
-docker run -d --name pg -e POSTGRES_PASSWORD=pg -p 5432:5432 postgres:17
-PGPASSWORD=pg duckdb < sql/01_load_tpch.sql
-docker exec -i pg psql -U postgres < sql/03_postgres_indexes.sql
-export PG2LAKE_PG_DSN="postgresql://postgres:pg@localhost:5432/postgres"
+uv run python scripts/test_database.py up
+export PG2LAKE_KIND=postgres PG2LAKE_PG_DSN=postgresql://postgres:pg2lake@127.0.0.1:5433/postgres PG2LAKE_PG_SCHEMA=public
 uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate --as all
-uv run pg2lake sync orders customer --as all
 ```
 
-Wait a few seconds after `docker run` for Postgres to accept connections.
+It holds the eight TPC-H tables, about 870,000 rows, and is set up for [replication](keep-up-to-date.html). `up mysql` starts MySQL 8.4 instead, `up --scale 1` loads ten times the data, and `down` deletes the database.

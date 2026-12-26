@@ -1,0 +1,41 @@
+# The interface
+
+Start it with `pg2lake ui`.
+
+- **Connections** (the home page): your connections, whether each can be reached, and **New connection**, which asks for the
+  type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. The list is saved in
+  `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page. **Archive** hides a
+  connection until you restore it; its copies stay, and its replication goes on.
+- **Open** a connection to get the pages below, starting with an **Overview**. For MySQL,
+  the pages that need Postgres say "Coming soon".
+- **Tables:** every table with its number of rows and copies ("≈" marks the database's own estimate, used for large tables).
+  **Details** opens one: its columns and first rows, which you can hide, and a **query** field. Run the query on the source
+  (Postgres or MySQL), on a copy, or on both: then it says whether the results are the same and how long each took. Below
+  are the table's copies, each with its folder, files, first rows, and a download in that format. A copy that is out of
+  date is explained there, with a button to update it.
+- **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([cdc.md](cdc.md)).
+- **History:** what changed in the replicated tables, newest first. Choose a time frame, the type of change, a table or one row.
+- **Snapshots:** every capture with its time; open one to see the data as it was, or take one now.
+- **Changes:** how much changed, over time and per table. Click through to each change: its time, old and new values, and
+  Postgres's own log entry.
+- **Query:** run the same SQL on Postgres and on every engine (DuckDB, ClickHouse via chDB, Spark in Docker) × converted copy
+  (Iceberg, Delta, Parquet, ORC, Avro, Vortex, Lance, Arrow IPC). Pick engines and formats; pairs an engine can't
+  read, and formats the table was never copied to, are listed under **Can't run**. Each target runs once as a separate first run, then N timed runs give median, min and p95.
+  Every result is compared with Postgres. A table and a chart (median bar, one dot per run, log scale) show the
+  timings, and you can view any target's result rows.
+- **Storage:** disk use and number of files (data and metadata) per format next to Postgres, for one table or all
+  together, as charts and an exact table, with a CSV download.
+- **Benchmark:** every example query on every engine × format, or open a saved run. A heatmap shows each pair's median
+  against Postgres. Also shown: the fastest pair per query and a format × engine table per query. Downloads:
+  `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
+- **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
+  files, size, metadata files and size, write time and size compared with Postgres, with charts.
+- **Verify:** whether each table's copies were identical when last checked, a button to check again, what was wrong, and
+  every earlier check.
+- The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
+  (ok / not registered / stale / broken), data and metadata files, versions, register time, and
+  Register / Re-register buttons.
+- **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
+  (with a confirmation box), before/after table, earlier fixes, and the file-size histogram.
+
+Only single `SELECT` / `WITH` statements are accepted, and they run read-only in Postgres and MySQL.

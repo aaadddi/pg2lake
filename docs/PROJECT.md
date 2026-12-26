@@ -4,7 +4,7 @@ Written 2026-12-23 against commit `4f8ef66`, and updated the same day when `veri
 does, how each part works, what has been proven, and what is still broken or missing.
 
 Deeper detail lives in [architecture.md](architecture.md), [formats.md](formats.md), [engines.md](engines.md) and
-[verification.md](verification.md). Command options and benchmark tables are in the [README](../README.md).
+[verification.md](verification.md). Command options are in [commands.md](commands.md), settings in [configuration.md](configuration.md) and benchmark tables in [benchmarks.md](benchmarks.md).
 
 **Contents:** [1. Purpose](#1-purpose) · [2. Status](#2-status) · [3. End-to-end flow](#3-end-to-end-flow) ·
 [4. Sources](#4-sources) · [5. Conversion](#5-conversion) · [6. Table formats](#6-table-formats) ·
@@ -96,7 +96,7 @@ connection parsing, introspection (tables, columns, sizes), password redaction a
 options, `PG2LAKE_*` variables or `pg2lake.toml`, in that order. Git ignores the file. Its password is only used with its
 own URL. A new setting goes into `config_file.SETTINGS` and the template `pg2lake.example.toml`; a test compares them.
 
-**Data folders.** The README's local Postgres uses `./out` and `./warehouse`. Any other database gets
+**Data folders.** A local Postgres on port 5432 with the database `postgres` uses `./out` and `./warehouse`. Any other database gets
 `pg2lake-data/<host>-<db>-<schema>-<hash>/`. `catalog.claim` ties a folder to one source, because copies are named
 after tables only and a second database would overwrite the first.
 
@@ -310,6 +310,7 @@ These need a server, and are skipped without one:
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
+| `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
 | `test_cdc_s3.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`. Add `PG2LAKE_TEST_CDC_S3=1` to run the other replication tests in S3 too |
 
@@ -332,6 +333,10 @@ if a column name had a space or other special character).
 K16), and an open `Lake` kept reading the version it was opened with after another process had replicated changes. A second conversion to Vortex in
 one process couldn't be read there, because DuckDB's Vortex reader remembers files by their path.
 
+**Fixed on 2026-12-27:** K12 (a failed first conversion kept the folder for that database) and K23 (a partitioned copy of an
+empty table had no files). `doctor` on a table that isn't in Iceberg showed a Python error. A registration that failed
+left an Iceberg table without data behind, and every later `pg2lake query` failed because of it.
+
 ### Fix first
 
 | # | Problem | Evidence | Suggested fix |
@@ -342,12 +347,10 @@ one process couldn't be read there, because DuckDB's Vortex reader remembers fil
 
 | # | Problem | Evidence |
 |---|---|---|
-| K23 | A partitioned conversion of an empty table writes no files, so it can't be registered or queried | Reproduced |
-| K8 | Infinite dates and timestamps break Iceberg registration; infinite dates also break Avro, and infinite timestamps ORC | Reproduced with DuckDB values |
+| K8 | Iceberg can't store infinite dates and timestamps, nor Avro infinite dates: the command stops and says so (since 2026-12-27). Infinite timestamps come out wrong in ORC, which `verify` reports | Reproduced |
 | K9 | A Parquet column that DuckDB types as `JSON` can't be registered as Iceberg. Whether `json`/`jsonb` columns arrive that way needs a real Postgres to check | Reproduced with a DuckDB column |
 | K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
 | K11 | Vortex holds a whole file's rows in memory, uncompressed | From code |
-| K12 | A failed first conversion still claims the folder for that database | Reproduced |
 | K13 | A killed conversion leaves its `.writing-<pid>` folder behind for good | Reproduced |
 | K14 | Nothing stops two conversions of one table running at once, and a query during the swap can fail | From code |
 | K15 | Only Postgres queries have a timeout | From code |
@@ -375,7 +378,7 @@ one process couldn't be read there, because DuckDB's Vortex reader remembers fil
 
 ## 16. Not built yet
 
-- **Release:** choose a licence, publish to PyPI, set up CI with a real Postgres and MySQL.
+- **Release:** publish to PyPI, set up CI with a real Postgres and MySQL.
 - **CDC** to Google Cloud Storage, from MySQL, and for formats other than Iceberg; see section 17.
 - **More of S3:** Delta tables there, Iceberg from a converted copy, reading with ClickHouse and Spark, and Vortex. Then Google Cloud Storage and
   Snowflake.

@@ -78,7 +78,7 @@ pg2lake cdc run
 ```
 
 The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. Where the login
-comes from is described in the README, "Copies in S3".
+comes from is described in [configuration.md](configuration.md#copies-in-s3).
 
 - **What stays on this computer:** the Iceberg catalog, the plan, the snapshot records and the change log. The catalog says
   which version of a table is the current one. So a commit is one local step, after all its files are in S3: a lost

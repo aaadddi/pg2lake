@@ -126,3 +126,40 @@ Re-registering an Iceberg table drops the old table and deletes its metadata fol
 folder holds metadata only: the data files in `out/` are never touched. Otherwise, the
 dropped table's `00001-*.metadata.json` would sit next to the new one, and engines that pick the
 highest version number (ClickHouse) could read the old table.
+
+## Reading and type changes per format
+
+| Format | DuckDB reads it via | Type changes on the way back (values identical) |
+|---|---|---|
+| Parquet | `read_parquet` | none |
+| ORC | `pyarrow.dataset` (DuckDB has no ORC reader) | timestamps become nanosecond (`TIMESTAMP_NS`) |
+| Avro | `read_avro` | `SMALLINT` → `INTEGER`; `TIMESTAMPTZ` → naive UTC `TIMESTAMP` (DuckDB can't read `local-timestamp-micros`) |
+| Vortex | `read_vortex` | none |
+| Lance | `lance` extension | none |
+| Arrow IPC / Feather | `pyarrow.dataset` (no DuckDB reader) | none |
+
+Timings for ORC and Arrow IPC include pyarrow's scan. Avro write times measure fastavro, which encodes one row
+at a time in Python. Files can only roll over between batches (~130k rows), so very small targets give larger files.
+
+## Iceberg and Delta compared
+
+Iceberg and Delta are metadata over the Parquet copy: `pg2lake register` writes no data, and both
+point at the very same Parquet files. Both take Parquet only (PyIceberg `add_files` and delta-rs read
+Parquet footers). A Lance dataset is already a table format (versions, manifests), so it needs no
+registration.
+
+| | Iceberg | Delta Lake |
+|---|---|---|
+| how | PyIceberg `add_files` | delta-rs `convert_to_deltalake`, in place (like `CONVERT TO DELTA`) |
+| metadata lives in | `warehouse/<namespace>/<table>/metadata/` | `_delta_log/` inside the Parquet folder |
+| lineitem SF 1 (7 files, partitioned by year) | 5 files, 17.2 KB, 0.48 s | 1 file, 9.0 KB, 0.09 s |
+| min/max stats for text columns | yes | **no**: delta-rs records none, so string filters can't skip files |
+| read by | DuckDB `iceberg_scan` | DuckDB `delta_scan` |
+
+Re-converting the Parquet copy replaces its files, often under the **same names**, so an earlier
+registration's row counts and min/max would describe files that no longer exist (and file skipping
+could give wrong answers). `pg2lake catalog`, `verify`, the query runner and the UI check each
+registered table: every file must exist with the recorded size, and the registration must point at
+the current Parquet conversion. Otherwise the table is shown as stale or broken and left out until
+registered again. Dropping an Iceberg table leaves its old metadata files behind (purging would also
+delete the shared data), so those are reported as orphans.
