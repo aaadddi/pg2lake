@@ -156,14 +156,23 @@ def register_table(
     address = str(location) if location is None or is_s3(location) else f"file://{location}"
     tbl = catalog.create_table(ident, schema=first.remove_metadata(), location=address if location else None)
 
-    if partition_by:
-        if transform not in ICEBERG_TRANSFORMS:
-            raise ValueError(f"transform must be one of {', '.join(ICEBERG_TRANSFORMS)}")
-        with tbl.update_spec() as spec:
-            spec.add_field(partition_by, ICEBERG_TRANSFORMS[transform](), f"{partition_by}_{transform}")
+    try:
+        if partition_by:
+            if transform not in ICEBERG_TRANSFORMS:
+                raise ValueError(f"transform must be one of {', '.join(ICEBERG_TRANSFORMS)}")
+            with tbl.update_spec() as spec:
+                spec.add_field(partition_by, ICEBERG_TRANSFORMS[transform](), f"{partition_by}_{transform}")
 
-    # Metadata-only: Iceberg manifests now point at the existing files.
-    tbl.add_files(file_paths=files)
+        # Metadata-only: Iceberg manifests now point at the existing files.
+        with formats.storable(table, "Iceberg"):
+            tbl.add_files(file_paths=files)
+    except BaseException:
+        # Without data, the new table would break every later query. Its files go too, for the reason in drop_table.
+        catalog.drop_table(ident)
+        folder = Path(iceberg_files.plain(tbl.metadata_location)).parent
+        if not is_s3(tbl.metadata_location) and folder.name == "metadata":
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
     seconds = time.perf_counter() - start
 
     tbl = catalog.load_table(ident)
@@ -214,6 +223,18 @@ def unreadable_in_s3(settings: Settings) -> dict[str, str]:
             except s3.S3Error as e:
                 found[table] = str(e)
     return found
+
+
+def open_table(settings: Settings, table: str):
+    """The Iceberg table called `table`, or an error that says how to make one."""
+    from pyiceberg.exceptions import NoSuchTableError
+
+    try:
+        return get_catalog(settings).load_table((settings.namespace, table))
+    except NoSuchTableError:
+        have = ", ".join(list_tables(settings))
+        raise ValueError(f"There is no Iceberg table called {table}. " + (f"Iceberg tables: {have}. " if have else "")
+                         + f"To make one from the source table, run `pg2lake sync {table}`.") from None
 
 
 def list_tables(settings: Settings) -> list[str]:

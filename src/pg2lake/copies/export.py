@@ -144,7 +144,18 @@ def export_table(
     if transform not in TRANSFORMS:
         raise ValueError(f"transform must be one of {', '.join(TRANSFORMS)}")
 
-    catalog.claim(settings.warehouse, source_id(settings))
+    claimed = catalog.claim(settings.warehouse, source_id(settings))
+    try:
+        return _convert(settings, table, src_types, fmt, target_file_size, partition_by, transform, sort_by, folder)
+    except BaseException:
+        if claimed:
+            catalog.release(settings.warehouse)
+        raise
+
+
+def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str, target_file_size: str,
+             partition_by: str | None, transform: str, sort_by: list[str] | None, folder: str) -> ExportResult:
+    """Do what export_table describes, for options that are known to be right."""
     root = choose_folder(settings, table, fmt, folder)
     in_s3 = s3.is_s3(root)
     if in_s3:
@@ -159,7 +170,8 @@ def export_table(
     # A copy for S3 is made on this computer first: it needs the disk space until it is uploaded.
     with tempfile.TemporaryDirectory(prefix=".s3-", dir=settings.warehouse) as tmp:
         written = formats.location(Path(tmp), fmt, table) if in_s3 else dest
-        rows, notes, fingerprint, seconds = _write(settings, src, src_types, written, fmt, target_file_size, partition_by, transform, sort_by)
+        with formats.storable(table, formats.get_format(fmt).label):
+            rows, notes, fingerprint, seconds = _write(settings, src, src_types, written, fmt, target_file_size, partition_by, transform, sort_by)
         m = formats.measure(fmt, written)
         files, replaced = {}, []
         if in_s3:

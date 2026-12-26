@@ -209,10 +209,13 @@ def test_a_lost_snapshot_fails_instead_of_reading_live_data(src, monkeypatch):  
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
     check = runner._verify
+    name = f"pg2lake-test-{os.getpid()}"
+    monkeypatch.setenv("PGAPPNAME", name)               # other tests may be using the same server
 
     def without_snapshot(*args):
         src.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' "
-                "AND query LIKE 'SET LOCAL statement_timeout%' AND backend_xmin IS NOT NULL")
+                "AND query LIKE 'SET LOCAL statement_timeout%' AND backend_xmin IS NOT NULL "
+                f"AND application_name = '{name}'")
         return check(*args)
     monkeypatch.setattr(runner, "_verify", without_snapshot)
     assert statuses(src.lake.verify("t")) == {"failed"}

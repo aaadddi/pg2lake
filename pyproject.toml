@@ -34,6 +34,7 @@ lance = ["pylance>=15.0.0"]
 clickhouse = ["chdb>=4.5.1"]
 spark = ["pyspark-client==4.1.4"]          # must match the Spark server's version
 ui = ["streamlit>=1.50", "pandas>=2.2"]
+mongodb = ["pymongo>=4.10"]                # only for scripts/load_tpch.py: MongoDB isn't a source yet, so not in `all`
 all = ["pg2lake[delta,lance,clickhouse,spark,ui]"]
 
 [project.scripts]

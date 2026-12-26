@@ -14,11 +14,13 @@ def cmd_doctor(args) -> None:
     from ..doctor import health
 
     s = get_settings()
-    catalog = lakehouse.get_catalog(s)
     tables = args.tables or lakehouse.list_tables(s)
+    if not tables and not args.json:
+        print("No Iceberg tables yet. Make one with `pg2lake sync TABLE`.")
+        return
     reports = []
     for table in tables:
-        facts = health.gather(catalog.load_table((s.namespace, table)), name=table)
+        facts = health.gather(lakehouse.open_table(s, table), name=table)
         reports.append(health.diagnose(
             facts,
             sort_key=args.sort_key,
@@ -53,7 +55,7 @@ def _doctor_apply(s, report, args) -> None:
     from ..copies import lakehouse
     from ..doctor import health, maintenance
 
-    tbl = lakehouse.get_catalog(s).load_table((s.namespace, report.table))
+    tbl = lakehouse.open_table(s, report.table)
     facts = health.gather(tbl, name=report.table)
     retention = health.parse_duration(args.retention)
     small = health.parse_size(args.small_file_size)

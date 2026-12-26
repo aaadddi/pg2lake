@@ -124,7 +124,7 @@ Session settings that make Postgres SQL work unchanged:
 
 Spark adds about 100 ms to every query: planning, job start-up, and the gRPC round trip to the
 container. It's built for large data on many machines, so millisecond queries on a laptop are its
-worst case. The README says so next to the numbers.
+worst case. [benchmarks.md](benchmarks.md) says so next to the numbers.
 
 ## Adding an engine
 

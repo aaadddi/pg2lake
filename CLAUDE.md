@@ -14,7 +14,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 3. **Numbers**: naive export vs pg2lake export, Postgres vs lakehouse.
 
 ## Current state (v0.1, working)
-- `pg2lake export | register | sync | verify | tables | ui` (see README.md)
+- `pg2lake export | register | sync | verify | tables | ui` (see docs/commands.md)
 - export: DuckDB postgres extension, `COPY ... (FILE_SIZE_BYTES, PARTITION_BY helper column __pg2lake_part)`
 - register: PyIceberg `add_files` (metadata only), SQLite catalog in `./warehouse`, namespace = Postgres schema
 - query: DuckDB views named like the Postgres tables over `iceberg_scan(metadata.json)`, so identical SQL runs on both
@@ -142,6 +142,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Copy fingerprints (2026-12-26): `fingerprint.Tap` hashes the rows inside the query that writes a copy, saved in
   `Conversion.options["fingerprint"]`. When a copy differs, `rowcheck._what_changed` compares it with that: `outdated` (exit
   code 4) or `different`. Never hash the source in a second read. Tests: `tests/test_fingerprint.py`.
+
+- Newcomer set-up (2026-12-27): `scripts/test_database.py up [mysql]` starts a disposable database in Docker and fills it with
+  `load_tpch.py`. README = pitch, feature lists, a guide that was run as written; everything longer is in `docs/`. When a feature
+  is finished, move it between the README's lists. Open an Iceberg table a user named with `lakehouse.open_table` (clear error).
 
 - Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `doctor/`,
   `cdc/`, `cli/`, `ui/` (`views/` = pages, `parts/` = shared pieces). Each `__init__.py` only describes its files: no imports there,

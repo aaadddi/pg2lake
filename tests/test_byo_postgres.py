@@ -32,6 +32,7 @@ SELECT (ARRAY['new', 'paid'])[1 + i % 2]::status, jsonb_build_object('n', i), CA
     timestamptz '2024-01-01 00:00+00' + i * interval '1 hour', CASE WHEN i % 7 > 0 THEN 'é ' || i END, '10.0.0.1'
 FROM generate_series(1, 5000) i;
 CREATE TABLE empty_t (id int, v text);
+CREATE TABLE empty_items (LIKE "Order Items");
 CREATE TABLE events (id bigint, day date) PARTITION BY RANGE (day);
 CREATE TABLE events_24 PARTITION OF events FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
 INSERT INTO events SELECT i, date '2024-01-01' + i % 300 FROM generate_series(1, 1000) i;
@@ -56,10 +57,18 @@ def lake(tmp_path_factory):
 
 
 def test_every_copy_of_every_table_matches(lake):
-    res = lake.verify(engines=["duckdb", "clickhouse"])
+    res = lake.verify(["Order Items", "empty_t", "events"], engines=["duckdb", "clickhouse"])
     assert [r for r in res if not r["ok"]] == []
     assert {r["table"] for r in res} == {"Order Items", "empty_t", "events"}
     assert len(res) == 3 * (8 + 5)                 # DuckDB reads all 8 targets, ClickHouse 5
+
+
+def test_an_empty_partitioned_table_of_every_type(lake):
+    """Its Parquet file is written differently from the others."""
+    lake.convert("empty_items", "parquet", partition_by="created_at", transform="month")
+    lake.register("empty_items")
+    results = lake.verify("empty_items", engines=["duckdb", "clickhouse"])
+    assert len(results) == 5 and [r for r in results if not r["ok"]] == []
 
 
 def test_changed_types_are_reported(lake):

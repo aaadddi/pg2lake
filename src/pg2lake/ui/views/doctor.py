@@ -29,7 +29,7 @@ def render(settings: Settings) -> None:
     small_txt = d2.text_input("Small file under", "16MB")
     sort_key = d3.text_input("Sort key (optional)", "", help="column to judge clustering on")
     retention_s, small = health.parse_duration(retention), health.parse_size(small_txt)
-    tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, t))
+    tbl = lakehouse.open_table(settings, t)
     facts = health.gather(tbl, name=t)
     rep = health.diagnose(facts, sort_key=sort_key or None, small_file_size=small, retention_s=retention_s)
 
