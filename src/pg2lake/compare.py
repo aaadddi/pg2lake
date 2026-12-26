@@ -16,6 +16,8 @@ import time
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
+from psycopg import IsolationLevel
+from psycopg.sql import SQL
 from psycopg.types.string import TextLoader
 
 from . import sources
@@ -94,8 +96,10 @@ class RunResult:
         return statistics.median(self.times) if self.times else None
 
 
-def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120, warmup: bool = False) -> RunResult:
-    """Run `sql` on Postgres `runs` times. With `warmup`, one extra first run is timed as `cold`."""
+def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 120, warmup: bool = False,
+                 snapshot: str = "") -> RunResult:
+    """Run `sql` on Postgres `runs` times. With `warmup`, one extra first run is timed as `cold`. `snapshot`: the name of an
+    exported snapshot to read, instead of the present data."""
     res = RunResult(engine="Postgres")
     if settings.kind not in LIVE_QUERY_KINDS:
         res.error = (f"Live queries against {sources.LABELS[settings.kind]} aren't supported yet (only "
@@ -104,6 +108,10 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
     try:
         sql = check_sql(sql)
         with pg.connect(settings, read_only=True, timeout_s=timeout_s) as conn, conn.cursor() as cur:
+            if snapshot:
+                conn.commit()                    # the connection's settings; a snapshot must come first in a transaction
+                conn.isolation_level = IsolationLevel.REPEATABLE_READ
+                cur.execute(SQL("SET TRANSACTION SNAPSHOT {}").format(snapshot))
             # As text, like in the copies: Python has no months, so "1 mon" would become 30 days.
             cur.adapters.register_loader("interval", TextLoader)
             for i in range(runs + warmup):   # warmup is a bool: one extra run when True

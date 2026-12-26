@@ -39,6 +39,45 @@ computes the reference totals too, because MySQL can't run the same SQL.
 `pg2lake verify` exits 1 if any copy differs or fails, and also if a registered table was left
 out as broken or stale. `--formats` and `--engines` narrow what is checked.
 
+### Replicated tables: both sides at one moment
+
+A table that changes all the time never equals its copy if one side is read later than the other. For a replicated table,
+`verify` therefore fixes both sides first (`cdc/moment.py`):
+
+1. It creates a temporary replication slot. Postgres returns a snapshot of the database together with its exact position in
+   the log. Reading a position and then opening a snapshot could give two different moments.
+2. Under the replication lock, it applies the changes up to that position to the copy, and none after it.
+3. It notes the copy's Iceberg version, and lets replication go on. The rows, Postgres's own totals and every engine then
+   read that snapshot and that version, however long it takes. Clean-up leaves old files alone meanwhile.
+
+So a difference is a real one. Each result has a status:
+
+| Status | Meaning | CLI exit code |
+|---|---|---|
+| matched | identical at the log position given | 0 |
+| different | not identical | 1 |
+| failed | couldn't be checked: a changed column, a lost snapshot, S3 away. Never falls back to the live table | 1 |
+| waiting | the copy couldn't be brought up to date within `--timeout` (60 s). Nothing was compared: try again | 3 |
+
+What to know:
+
+- `verify` writes to the copy: it applies the waiting changes, like `cdc run --once`.
+- A transaction that has written something and stays open, in any database of the server, holds up step 1. That is Postgres's
+  rule for such a snapshot, and the usual reason for "waiting".
+- It needs one free replication slot for a moment, and keeps a transaction open while reading, so Postgres can't remove dead
+  rows meanwhile. Reads and writes go on. `TRUNCATE` and `ALTER TABLE` wait until the check ends, and statements that come
+  after them wait too; the check gives up after 10 s in that case.
+- Parquet and other copies made by `convert` stay as they were made, so they differ once the source has changed (K16).
+
+Measured on one laptop, with an application writing about 80 transactions a second:
+
+| Table | Changes applied | Compared | In all | Slowest transaction of the application |
+|---|---|---|---|---|
+| 5 million rows, copy on local disk | 0.7–2.2 s | 3.7–4.6 s | 5.4–6.2 s | 0.23 s |
+| 1 million rows, copy in S3 | 19–23 s | 18–19 s | 39–45 s | 0.23 s |
+
+Before this, `verify` straight after a replication run reported a false difference in 12 of 12 checks of two busy tables.
+
 ## 2. Query results: `pg2lake query` and the Query tab
 
 Every query's result is compared with Postgres's by `compare.compare`:
@@ -112,6 +151,7 @@ For each engine × target (and for Postgres):
 | `test_config_file.py` | `pg2lake.toml`: what wins over what, its password never shown or used with another database, mistakes refused, the template complete |
 | `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
+| `test_cdc_verify.py` | replicated tables: no false difference while an application writes and replication commits; a lost change is found; crashes, changed columns, open transactions, a lost snapshot |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
 | `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
 | `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |

@@ -1,7 +1,7 @@
 """pg2lake command-line interface: one `cmd_*` function per subcommand, parsers in main().
 
 Imports of the heavier modules happen inside each command, so `pg2lake --help` stays fast.
-Exit codes: 0 ok, 1 a check failed (verify / query mismatch), 2 bad input.
+Exit codes: 0 ok, 1 a check failed (verify / query mismatch), 2 bad input, 3 verify ran out of time: try again.
 """
 
 import argparse
@@ -114,7 +114,7 @@ def cmd_sync(args) -> None:
     cmd_register(args)
     if not args.no_verify:
         cmd_verify(argparse.Namespace(tables=args.tables, formats=",".join(["parquet", *_table_formats(args.as_)]),
-                                      engines="duckdb"))
+                                      engines="duckdb", timeout="60s"))
 
 
 def _parse_targets(text: str | None) -> set[str] | None:
@@ -139,14 +139,17 @@ def _engines(text: str | None):
 def cmd_verify(args) -> None:
     """`pg2lake verify`: every engine x copy against the source, row by row and by totals (verify_all).
 
-    Prints one line per pair; exits 1 if any copy differs, fails, or was left out as broken.
+    Prints one line per pair; exits 1 if any copy differs, fails, or was left out as broken, and 3 if the only problem is
+    that a replicated table couldn't be brought up to date within --timeout.
     """
+    from .doctor import parse_duration
+    from .rowcheck import WAITING
     from .runner import all_keys, split_key, target_label, verify_all
 
     s = get_settings()
     engines = _engines(args.engines)
     wanted = _parse_targets(args.formats)
-    failed = False
+    failed = waiting = False
     for eng in engines.values():
         for name, why in eng.problems.items():
             print(f"✗ {name} [{eng.label}]: {why}")
@@ -154,11 +157,12 @@ def cmd_verify(args) -> None:
     tables = args.tables or sorted({t for e in engines.values() for ts in e.targets.values() for t in ts})
     for table in tables:
         keys = [k for k in all_keys(engines, table) if wanted is None or split_key(k)[1] in wanted]
-        for key, ok, msg in verify_all(s, engines, table, keys):
-            print(f"{'✓' if ok else '✗'} {table} [{target_label(key)}]: {msg}")
-            failed |= not ok
-    if failed:
-        sys.exit(1)
+        for r in verify_all(s, engines, table, keys, parse_duration(args.timeout)):
+            print(f"{r.symbol} {table} [{target_label(r.key)}]: {r.message}")
+            waiting |= r.status == WAITING
+            failed |= not r.ok and r.status != WAITING
+    if failed or waiting:
+        sys.exit(1 if failed else 3)
 
 
 def cmd_catalog(args) -> None:
@@ -625,6 +629,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("tables", nargs="*", help="default: all converted tables")
     p.add_argument("--formats", help="only these targets, e.g. orc,iceberg,delta (default: all)")
     p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
+    p.add_argument("--timeout", default="60s", help="how long to wait for a replicated table to be up to date, e.g. 5m "
+                                                    "(default 60s)")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("catalog", help="converted datasets with files, bytes, metadata and write time")

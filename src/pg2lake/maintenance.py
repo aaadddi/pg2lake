@@ -287,10 +287,13 @@ def _restore(catalog, ident, metadata_location: str) -> None:
 def apply(settings: Settings, table: str, actions: list[Action], small_file_size: int = doctor.DEFAULT_SMALL_FILE,
           retention_s: float = doctor.DEFAULT_RETENTION_S, sort_key: str | None = None) -> ApplyResult:
     """Run the planned actions on `table`, verify the data is unchanged, and record the result."""
-    from .cdc.state import lock
+    from .cdc.state import Busy, being_read, lock
 
     # A CDC run commits to the same table, and orphan removal would delete the files it is writing.
     with lock(settings.warehouse):
+        if being_read(settings.warehouse):
+            raise Busy("`verify` is reading the replicated tables, and this could delete files it needs; try again when it "
+                       "has finished")
         return _apply(settings, table, actions, small_file_size, retention_s, sort_key)
 
 

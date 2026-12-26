@@ -49,8 +49,8 @@ def test_a_table_lives_in_s3_and_can_be_repaired_and_moved(src, folder, tmp_path
     kept = src.cdc.snapshot("keep")
     for i in range(4):
         src.sql(f"UPDATE t SET v = '{i}' WHERE id = {i + 1}", f"INSERT INTO t VALUES ({9000 + i}, 'x', 1)")
-        src.check("t")
-    assert src.cdc.status()["last_run"]["tables"]["t"]["bytes_read"] > 0
+        assert src.cdc.run_once()["tables"]["t"]["bytes_read"] > 0
+        src.same("t")
     assert not list((s.warehouse / s.namespace).rglob("*.parquet"))                  # no data on this computer
     s3.upload(tmp_path, [(tmp_path / "mine.txt").write_text("x") and "mine.txt"], place)
 

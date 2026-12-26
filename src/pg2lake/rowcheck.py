@@ -10,12 +10,15 @@ by text of the same length. Here every whole row is hashed, and the hashes are a
 DuckDB reads both sides, so this works for every kind of source. It is also the reader that made the
 copy, so the totals, which Postgres computes itself, stay as an independent second check.
 The source is compared after the documented type conversions (export.portable_columns).
+A replicated table is read at one moment on both sides (cdc/moment.py).
 """
 
 from . import sources
 from .config import Settings, redact
 from .export import _quote, portable_columns, source_query
 from .lakehouse import connect_all
+
+MATCHED, DIFFERENT, FAILED, WAITING = "matched", "different", "failed", "waiting"   # what a check can end with
 
 _INTEGERS = {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
              "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT"}
@@ -58,12 +61,14 @@ class RowCheck:
     connections the query engines (or another UI session) are using.
     """
 
-    def __init__(self, settings: Settings, table: str):
-        self.settings, self.table = settings, table
+    def __init__(self, settings: Settings, table: str, moment=None):
+        """`moment` (cdc.moment.Moment) fixes both sides of a replicated table; without it, the present data is read."""
+        self.settings, self.table, self.moment = moment.settings if moment else settings, table, moment
         self.problems: dict[str, str] = {}
-        self.con, self.targets = connect_all(settings, self.problems, only=table)
+        self.con, self.targets = connect_all(settings, self.problems, only=table, pinned=moment and moment.metadata)
         try:
-            sources.attach(self.con, settings)
+            sources.attach(self.con, self.settings)
+            self._adopt_snapshot()
             src = f"src.{_quote(settings.schema)}.{_quote(table)}"
             convert, _ = portable_columns(self.con, src, dict(sources.columns(settings, table)))
             self.source = f"({source_query(src, None, 'month', None, convert)})"
@@ -85,16 +90,27 @@ class RowCheck:
     def _digest(self, relation: str, exprs: list[str]) -> tuple[int, int | None]:
         return self.con.execute(f"SELECT COUNT(*), {digest(exprs)} FROM {relation}").fetchall()[0]
 
-    def check(self, target: str) -> tuple[bool, str]:
-        """Whether `target`'s copy holds exactly the source's rows. Never raises: errors are a failure."""
+    def _adopt_snapshot(self) -> None:
+        """Read the source as it was at the moment, for as long as this transaction lasts. It must be the first query."""
+        if self.moment:
+            self.con.execute("BEGIN")
+            adopt = f"SET TRANSACTION SNAPSHOT '{self.moment.snapshot}'".replace("'", "''")
+            self.con.execute(f"SELECT * FROM postgres_query('src', '{adopt}')").fetchall()
+
+    def check(self, target: str) -> tuple[str, str]:
+        """(MATCHED, DIFFERENT or FAILED, why): does `target`'s copy hold exactly the source's rows? Never raises."""
+        if self.table not in self.targets.get(target, []):
+            return FAILED, self.problems.get(f"{target}.{self.table}", "no such copy")
         try:
-            return self._check(target)
+            same, message = self._check(target)
+            return MATCHED if same else DIFFERENT, message
         except Exception as e:
-            return False, redact(f"row check failed: {type(e).__name__}: {e}", self.settings.dsn, self.settings.kind)
+            if self.moment:                       # an error can end the transaction, and the next copy needs one
+                self.con.execute("ROLLBACK")
+                self._adopt_snapshot()
+            return FAILED, redact(f"row check failed: {type(e).__name__}: {e}", self.settings.dsn, self.settings.kind)
 
     def _check(self, target: str) -> tuple[bool, str]:
-        if self.table not in self.targets.get(target, []):
-            return False, self.problems.get(f"{target}.{self.table}", "no such copy")
         copy = f"{_quote(target)}.{_quote(self.table)}"
         have = self._describe(copy)
         if [c for c, _ in have] != [c for c, _ in self.columns]:

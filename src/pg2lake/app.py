@@ -668,15 +668,16 @@ def render_convert():
                    "on string filters; Iceberg can.")
 
     st.subheader(f"Does every copy match {source_label}?")
-    st.caption("Compares every row, in all columns, and each engine's totals per column.")
+    st.caption("Compares every row, in all columns, and each engine's totals per column. "
+               "A replicated table is brought up to date first, and compared at one moment.")
     verify_targets = all_keys(engines, table)
     if st.button(f"Verify {len(verify_targets)} engine × copy pairs of {table}",
                  disabled=not engines or not source_stats):
         with st.spinner(f"Comparing {source_label} with every copy…"):
             st.session_state.verify = (table, verify_all(settings, engines, table, verify_targets))
     if st.session_state.get("verify", (None,))[0] == table:
-        vdf = pd.DataFrame([{"copy": target_label(t), "match": "✓" if ok else "✗", "details": msg}
-                            for t, ok, msg in st.session_state.verify[1]])
+        vdf = pd.DataFrame([{"copy": target_label(r.key), "match": r.symbol, "details": r.message}
+                            for r in st.session_state.verify[1]])
         st.dataframe(vdf, hide_index=True, width="stretch")
 
     with st.expander("Type changes"):

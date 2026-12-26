@@ -48,6 +48,10 @@ class CDCError(ValueError):
     """Replication can't start or continue; the message says why and what to do."""
 
 
+class NotReady(CDCError):
+    """The copy couldn't be brought to the source's present moment within the time limit. Trying again later can help."""
+
+
 class S3Unavailable(CDCError):
     """S3 can't be used right now. Nothing is lost: the next run continues where the last one ended."""
 
@@ -215,23 +219,38 @@ class CDC:
         """One capture, under the lock. A failure is saved too, so status() can show it."""
         s = self.settings
         with state.lock(s.warehouse, wait_s):
-            p = self._pipeline()
-            try:
-                with _s3_explained():
-                    return self._run(p, kind, name)
-            except Exception as e:
-                p.last_error = {"at": time.time(), "message": redact(str(e) or type(e).__name__, s.dsn, s.kind)}
-                state.save(s.warehouse, p)
-                raise
+            return self._run_noting_errors(kind, name)
 
-    def _run(self, p: state.Pipeline, kind: str, name: str) -> dict:
-        """Read the log in rounds until the position it had at the start, applying each round."""
+    def catch_up(self, position: int, deadline: float) -> None:
+        """Apply the changes committed before `position`, and none after it. The caller holds state.lock. NotReady if
+        there are still some left at `deadline` (time.monotonic()): what was applied stays."""
+        self._run_noting_errors(history.SCHEDULED, "", position, deadline)
+
+    def _run_noting_errors(self, kind: str, name: str, until: int | None = None, deadline: float | None = None) -> dict:
+        """_run, with a failure saved for status()."""
+        s, p = self.settings, self._pipeline()
+        try:
+            with _s3_explained():
+                return self._run(p, kind, name, until, deadline)
+        except NotReady:
+            raise
+        except Exception as e:
+            p.last_error = {"at": time.time(), "message": redact(str(e) or type(e).__name__, s.dsn, s.kind)}
+            state.save(s.warehouse, p)
+            raise
+
+    def _run(self, p: state.Pipeline, kind: str, name: str, until: int | None = None, deadline: float | None = None) -> dict:
+        """Read the log in rounds until position `until`, by default the one it has now, applying each round."""
         s, start = self.settings, time.perf_counter()
         with postgres.connect(s) as conn:
             self._check_source(conn, p)
             applied = {t: iceberg.position(s, t) for t in p.tables}
             recover(s, p.tables, applied)
-            until, captured_at = postgres.current_position(conn)
+            now, captured_at = postgres.current_position(conn)
+            until = now if until is None else until
+            if (ahead := max(applied.values())) > until:
+                raise CDCError(f"The copy is at log position {lsn_to_str(ahead)}, after Postgres's own "
+                               f"({lsn_to_str(until)}), so this isn't the server it was made from. " + _START_OVER)
             recorder = Recorder(s, kind, name, captured_at, until)
             transactions, done = 0, {}
             while (batch := self._read_batch(conn, p, applied, until)).end_lsn is not None:
@@ -241,6 +260,8 @@ class CDC:
                 transactions += batch.transactions
                 p.position = batch.end_lsn
                 state.save(s.warehouse, p)
+                if deadline is not None and time.monotonic() > deadline and p.position < until:
+                    raise NotReady("there are too many changes to apply in that time; the copy is catching up")
             # Everything up to `until` is applied, or belongs to other tables: let that WAL go too.
             postgres.confirm(conn, p.slot, until)
             p.position = max(p.position, until)
@@ -299,8 +320,9 @@ class CDC:
 
     def _clean_up(self, p: state.Pipeline, changed: list[str]) -> None:
         """Remove past versions, snapshot records and change-log files older than the settings allow."""
-        for table in p.tables:
-            iceberg.tidy(self.settings, table, p.retention_s)
+        if not state.being_read(self.settings.warehouse):       # then the next run does it
+            for table in p.tables:
+                iceberg.tidy(self.settings, table, p.retention_s)
         for table in changed:
             change_log.merge_small_files(self.settings, table)
         oldest = time.time() - p.history_s

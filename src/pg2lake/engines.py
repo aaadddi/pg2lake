@@ -71,6 +71,10 @@ class Engine:
         """
         raise NotImplementedError
 
+    def show_version(self, table: str, metadata_location: str, version: int | None) -> None:
+        """Read this version of a replicated Iceberg table from now on."""
+        raise NotImplementedError
+
     def close(self) -> None:
         """Release what the engine holds open. Nothing by default."""
 
@@ -102,6 +106,14 @@ class DuckDBEngine(Engine):
         if self.s3_login is not None and self.s3_login != s3.login_name():
             self.con.close()
             self._connect()
+
+    def show_version(self, table, metadata_location, version):
+        """Point the table's view at the version's metadata file."""
+        from .lakehouse import iceberg_view
+
+        with self.lock:
+            self.refresh()
+            iceberg_view(self.con, table, metadata_location)
 
     def close(self):
         """Close the DuckDB connection."""
@@ -213,12 +225,20 @@ class ClickHouseEngine(Engine):
                 self.problems[f"iceberg.{name}"] = st.detail
                 continue
             tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, name))
-            table_dir = Path(tbl.metadata_location.removeprefix("file://")).parent.parent
-            # Pin the snapshot: if ClickHouse ever picked another metadata.json in the folder,
-            # the query fails instead of reading a different table version.
-            snap = tbl.current_snapshot().snapshot_id
-            self._view("iceberg", name, f"SELECT * FROM icebergLocal({_ch_str(str(table_dir))}) "
-                                        f"SETTINGS iceberg_snapshot_id = {snap}")
+            self._iceberg_view(name, tbl.metadata_location, tbl.current_snapshot().snapshot_id)
+
+    def _iceberg_view(self, table: str, metadata_location: str, version: int | None) -> None:
+        """A view of one version of an Iceberg table. The version is pinned: if ClickHouse ever picked another metadata.json
+        in the folder, the query fails instead of reading a different one."""
+        table_dir = Path(metadata_location.removeprefix("file://")).parent.parent
+        self._view("iceberg", table, f"SELECT * FROM icebergLocal({_ch_str(str(table_dir))}) "
+                                     f"SETTINGS iceberg_snapshot_id = {version}")
+
+    def show_version(self, table, metadata_location, version):
+        """Replace the table's view."""
+        self._iceberg_view(table, metadata_location, version)
+        if why := self.problems.pop(f"iceberg.{table}", None):
+            raise RuntimeError(why)
 
     def _view(self, target: str, table: str, select: str) -> None:
         """Create (or replace) the view `<target>.<table>` and record the table as queryable."""
@@ -229,7 +249,8 @@ class ClickHouseEngine(Engine):
         except Exception as e:   # one unreadable copy must not hide the others
             self.problems[f"{target}.{table}"] = f"{type(e).__name__}: {str(e).strip().splitlines()[0]}"
             return
-        self.targets.setdefault(target, []).append(table)
+        if table not in self.targets.setdefault(target, []):
+            self.targets[target].append(table)
 
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
         """Run `sql` on `target`'s database and read the result as an Arrow stream.
@@ -388,6 +409,12 @@ class SparkEngine(Engine):
             return
         self._sources.setdefault(target, {})[table] = load
         self.targets.setdefault(target, []).append(table)
+
+    def show_version(self, table, metadata_location, version):
+        """Load the version's metadata file the next time the table is used."""
+        with self.lock:
+            self._sources["iceberg"][table] = lambda: self.spark.read.format("iceberg").load(metadata_location)
+            self._active = None
 
     def _use(self, target: str) -> None:
         """Point the plain table names at `target`'s copies."""

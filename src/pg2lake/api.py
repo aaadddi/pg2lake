@@ -44,6 +44,7 @@ class Lake:
     def __init__(self, settings: Settings):
         self.settings = settings
         self._engines: dict = {}
+        self._copies: tuple | None = None         # the versions the engines were opened with
 
     def __repr__(self) -> str:
         return f"<pg2lake.Lake {describe(self.settings)} schema={self.settings.schema!r} home={str(self.settings.home)!r}>"
@@ -61,9 +62,16 @@ class Lake:
         self._engines = {}
 
     def _open(self, engines) -> dict:
-        """The requested engines, opened on first use and again after the copies change."""
+        """The requested engines, opened on first use and again after the copies change, also if another process changed
+        them, such as `pg2lake cdc run`: an open engine keeps showing the version it was opened with."""
+        from . import catalog, lakehouse
         from .engines import pick, open_engines
 
+        copies = (lakehouse.versions(self.settings),
+                  [(c.format, c.source_table, c.location, c.created_at) for c in catalog.current(self.settings.warehouse)])
+        if copies != self._copies:
+            self.close()
+            self._copies = copies
         for name in pick(engines):
             if name not in self._engines:
                 self._engines.update(open_engines(self.settings, [name]))
@@ -136,21 +144,27 @@ class Lake:
 
     # ---- checks and queries
 
-    def verify(self, tables: str | list[str] | None = None, engines: str | list[str] = "duckdb") -> list[dict]:
-        """Compare every copy with Postgres: one dict per table x engine x copy, with `ok` and `detail`."""
+    def verify(self, tables: str | list[str] | None = None, engines: str | list[str] = "duckdb",
+               timeout_s: float = 60) -> list[dict]:
+        """Compare every copy with the source: one dict per table x engine x copy, with `ok` and `detail`.
+
+        `status` is matched, different, failed (it couldn't be checked) or waiting. A replicated table is first brought up
+        to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
+        takes over `timeout_s` seconds, its status is waiting: try again."""
         from .runner import all_keys, target_label, verify_all
 
         eng = self._open(engines)
         have = {t for e in eng.values() for ts in e.targets.values() for t in ts}
         wanted = sorted(have) if tables is None else self._targets(tables)
         out = [{"table": name.split(".", 1)[1], "target": f"{name.split('.', 1)[0]} ({e.label})", "ok": False,
-                "detail": why} for e in eng.values() for name, why in e.problems.items()
+                "status": "failed", "detail": why, "position": "", "version": None} for e in eng.values() for name, why in e.problems.items()
                if name.split(".", 1)[1] in wanted or tables is None]
         for t in wanted:
             if t not in have and not any(r["table"] == t for r in out):
                 raise ValueError(f"No converted copies of {t}. Convert it first.")
-            out += [{"table": t, "target": target_label(k), "ok": ok, "detail": msg}
-                    for k, ok, msg in verify_all(self.settings, eng, t, all_keys(eng, t))]
+            out += [{"table": t, "target": target_label(r.key), "ok": r.ok, "status": r.status, "detail": r.message,
+                     "position": r.position, "version": r.version}
+                    for r in verify_all(self.settings, eng, t, all_keys(eng, t), timeout_s)]
         return out
 
     def query(self, sql: str, engines: str | list[str] = "duckdb", targets: list[str] | None = None,
