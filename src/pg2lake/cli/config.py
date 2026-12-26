@@ -5,6 +5,7 @@ import os
 from .. import sources
 from ..connection import config, config_file
 from ..connection.config import Settings
+from .common import get_settings
 
 
 def create() -> None:
@@ -14,7 +15,7 @@ def create() -> None:
           f"  It can hold a password, so keep it out of Git: add {file.name} to .gitignore")
 
 
-def show(get_settings) -> None:
+def show() -> None:
     """`pg2lake config`: where the settings come from and what they are, without the password."""
     file = config_file.path(config._START_DIR)
     print(f"settings file  {file if file.exists() else f'none ({file}; create it with: pg2lake config --init)'}")
@@ -30,3 +31,18 @@ def show(get_settings) -> None:
                          ("warehouse", s.warehouse), ("S3 login", "keys set" if config.s3_login().get("access_key_id") else "AWS's own (~/.aws)"),
                          ("Spark", config.spark_url())):
         print(f"{label:<14} {value}")
+
+
+def cmd_config(args) -> None:
+    """`pg2lake config`: show the settings in use, or create the settings file."""
+    if args.init:
+        create()
+    else:
+        show()
+
+
+def add_commands(sub) -> None:
+    """Add `config` to the parser."""
+    p = sub.add_parser("config", help="show the settings in use, or create the settings file (pg2lake.toml)")
+    p.add_argument("--init", action="store_true", help="create pg2lake.toml from the template, for you to fill in")
+    p.set_defaults(func=cmd_config)

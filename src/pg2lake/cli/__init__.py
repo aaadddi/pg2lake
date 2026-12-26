@@ -1,6 +1,17 @@
 """The `pg2lake` command.
 
-  main.py    every command and its options, except the two below
-  cdc.py     `pg2lake cdc ...`
-  config.py  `pg2lake config`
+  main.py         puts the commands together, runs one, and turns errors into one line
+  convert.py      convert, register, sync
+  verify.py       verify, checks
+  overview.py     catalog, storage, tables
+  doctor.py       doctor
+  query.py        query
+  bench.py        bench
+  cdc.py          cdc: its options
+  cdc_actions.py  cdc: what each action does
+  config.py       config
+  ui.py           ui
+  common.py       the running command's settings, and options several commands share
+
+A new command goes in the file of its group: a cmd_* function, and its options in that file's add_commands().
 """

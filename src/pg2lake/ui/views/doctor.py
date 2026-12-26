@@ -1,0 +1,109 @@
+"""The Doctor page: the health of an Iceberg table, and the fixes for it."""
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+from ...connection.config import Settings
+from ...copies import lakehouse
+from ...doctor import health, maintenance
+from ...formatting import human, local_time
+from ..parts.charts import main_color
+from ..parts.state import reload_lake
+from ..parts.utils import figures, ms
+
+
+def render(settings: Settings) -> None:
+    """Health score of an Iceberg table, and the fixes for it."""
+    st.title("Doctor")
+    lake_tables = lakehouse.list_tables(settings)
+    if not lake_tables:
+        st.info("No Iceberg tables yet. Run `pg2lake sync lineitem`.")
+        return
+    st.caption("The health of each Iceberg table, and fixes for it.")
+    t = st.selectbox("Iceberg table", lake_tables)
+    with st.expander("Settings"):
+        d1, d2, d3 = st.columns(3)
+    retention = d1.text_input("Snapshot retention", "5d", help="snapshots older than this can be expired "
+                                                                "(e.g. 5d, 12h, 0)")
+    small_txt = d2.text_input("Small file under", "16MB")
+    sort_key = d3.text_input("Sort key (optional)", "", help="column to judge clustering on")
+    retention_s, small = health.parse_duration(retention), health.parse_size(small_txt)
+    tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, t))
+    facts = health.gather(tbl, name=t)
+    rep = health.diagnose(facts, sort_key=sort_key or None, small_file_size=small, retention_s=retention_s)
+
+    figures({"Health score": f"{rep.score}/100", "Data files": f"{len(facts.data_files):,}",
+             "Snapshots": f"{len(facts.snapshots):,}", "Need attention": f"{sum(c.status != 'ok' for c in rep.checks):,}"},
+            {"Data files": f"Partitioning: {rep.overview['partitioning']}", "Need attention": "Checks below without a ✓"})
+    icons = {"ok": "✓", "warn": "!", "bad": "✗"}
+    st.dataframe(pd.DataFrame([{
+        "": icons[c.status], "check": c.title,
+        "points lost": f"{c.penalty:.1f} / {c.weight}" if c.weight else "n/a",
+        "finding": c.summary} for c in rep.checks]), hide_index=True, width="stretch")
+    for i, rec in enumerate(rep.recommendations, 1):
+        st.markdown(f"{i}. {rec}")
+
+    actions = maintenance.plan(facts, rep, retention_s=retention_s, small_file_size=small)
+    st.subheader("Fix it")
+    if not actions:
+        st.success("Nothing to do.")
+    else:
+        for a_ in actions:
+            st.markdown(f"- **{a_.title}**  \n  because: {a_.reason}")
+        st.caption("The rewrite writes new files into the table's own folder in the warehouse, in one Iceberg "
+                   "transaction. The Parquet copy in out/ (also read by the Parquet and Delta targets) is "
+                   "never changed. The data is fingerprinted before and after; any difference rolls it back.")
+        ok = st.checkbox(f"I understand this rewrites the Iceberg table {t}")
+        if st.button("Apply", type="primary", disabled=not ok):
+            with st.spinner("Rewriting and verifying…"):
+                st.session_state.applied = maintenance.apply(
+                    settings, t, actions, small_file_size=small, retention_s=retention_s,
+                    sort_key=sort_key or None)
+            reload_lake()   # engines must see the new table version
+            st.rerun()
+
+    done = st.session_state.get("applied")
+    if done and done.table == t:
+        if done.rolled_back:
+            st.error(f"Rolled back: the rewritten data didn't match ({done.verify_message}).")
+        else:
+            st.success(f"Applied in {done.seconds:.1f} s. Data identical before and after (fingerprint).")
+        b, a_ = done.before, done.after
+        st.dataframe(pd.DataFrame([
+            {"": "score", "before": f"{b['score']}/100", "after": f"{a_['score']}/100"},
+            {"": "data files", "before": f"{b['files']:,}", "after": f"{a_['files']:,}"},
+            {"": "data size", "before": human(b["bytes"]), "after": human(a_["bytes"])},
+            {"": "delete files", "before": b["delete_files"], "after": a_["delete_files"]},
+            {"": "snapshots", "before": b["snapshots"], "after": a_["snapshots"]},
+            {"": "partitioning", "before": b["partitioning"], "after": a_["partitioning"]},
+            {"": "sort order", "before": b["sort_order"], "after": a_["sort_order"]},
+            {"": "full scan (DuckDB)", "before": ms(b["scan_seconds"]), "after": ms(a_["scan_seconds"])},
+        ]).astype(str), hide_index=True, width="stretch")
+        for d in done.actions:
+            st.caption(f"{d['kind']}: {d['result']}")
+
+    past = maintenance.history(settings.warehouse, t)
+    if past:
+        with st.expander(f"Earlier fixes of {t} ({len(past)})"):
+            st.dataframe(pd.DataFrame([{
+                "when": local_time(r.created_at),
+                "score": f"{r.before['score']} → {r.after['score']}",
+                "files": f"{r.before['files']} → {r.after['files']}",
+                "partitioning": f"{r.before['partitioning']} → {r.after['partitioning']}",
+                "verified": "rolled back" if r.rolled_back else "✓",
+                "seconds": r.seconds} for r in past]), hide_index=True, width="stretch")
+
+    with st.expander("File sizes"):
+        sizes_mb = pd.Series([f.size for f in facts.data_files]) / (1024 * 1024)
+        if not sizes_mb.empty:
+            bins = [0, 1, 4, 16, 64, 128, 256, float("inf")]
+            labels = ["<1 MB", "1–4 MB", "4–16 MB", "16–64 MB", "64–128 MB", "128–256 MB", ">256 MB"]
+            hist = pd.cut(sizes_mb, bins=bins, labels=labels, right=False).value_counts().reindex(labels)
+            hist_df = pd.DataFrame({"file size": labels, "files": hist.fillna(0).astype(int).values})
+            st.altair_chart(
+                alt.Chart(hist_df).mark_bar(color=main_color())
+                .encode(x=alt.X("file size:N", sort=labels, axis=alt.Axis(labelAngle=0)), y="files:Q")
+                .properties(height=220),
+                width="stretch",
+            )

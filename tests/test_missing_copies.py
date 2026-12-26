@@ -5,6 +5,7 @@ import sys
 import duckdb
 import pytest
 
+from pg2lake.cli import common
 from pg2lake.cli import main as cli
 from pg2lake.copies import lakehouse, tableformats
 from pg2lake.query import benchmark, runner
@@ -108,7 +109,7 @@ def test_benchmark_reports_no_copy(lake, postgres):
                                          (["--targets", "delta"], 1)])
 def test_query_command_fails_if_a_named_target_has_no_copy(lake, postgres, monkeypatch, capsys, extra, code):
     s, _ = lake
-    monkeypatch.setattr(cli, "get_settings", lambda *a, **k: s)
+    monkeypatch.setattr(common, "make_settings", lambda **_: s)
     monkeypatch.setattr(sys, "argv", ["pg2lake"])
     try:
         cli.main(["query", QUERY, "--engines", "duckdb", "--runs", "1", "--quiet", *extra])

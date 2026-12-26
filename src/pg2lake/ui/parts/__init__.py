@@ -1,5 +1,6 @@
 """Pieces that several pages of the interface share.
 
+  state.py           what the pages know about the open connection: tables, engines, copies
   utils.py           figures and tables in the one pattern every page uses
   charts.py          chart colours
   folder_picker.py   a folder field with a Browse button

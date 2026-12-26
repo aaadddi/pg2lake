@@ -26,6 +26,13 @@ def figures(values: dict[str, str], notes: dict[str, str] | None = None) -> None
             st.metric(label, value, border=True, width="content", help=(notes or {}).get(label))
 
 
+def ms(seconds: float | None) -> str:
+    """Seconds as "12.3 ms", or "1.2 s" from 10 seconds up."""
+    if seconds is None:
+        return "—"
+    return f"{seconds * 1000:,.1f} ms" if seconds < 10 else f"{seconds:,.1f} s"
+
+
 def table_with_more(frame: pd.DataFrame, main: list[str], key: str, column_config: dict | None = None) -> None:
     """A table that shows its main columns first, and the others when asked."""
     everything = st.session_state.get(f"{key}_all", False)
