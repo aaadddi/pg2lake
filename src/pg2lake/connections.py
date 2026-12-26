@@ -7,7 +7,7 @@ a connection's copies live in its own `home` folder and are not touched when it 
 import hashlib
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from . import config, sources
@@ -23,6 +23,7 @@ class Connection:
     schema: str
     home: str
     needs_password: bool
+    archived: bool = False  # kept, but out of the way
 
     @property
     def id(self) -> str:
@@ -65,13 +66,18 @@ def _write(items: list[Connection]) -> None:
 
 
 def add(settings: Settings, name: str = "") -> Connection:
-    """Save a connection, replacing an earlier one to the same database and schema."""
+    """Save a connection, replacing an earlier one to the same database and schema, also an archived one."""
     mod = sources.get(settings.kind)
     bare = mod.without_password(settings.dsn)
     c = Connection(name.strip() or default_name(settings), settings.kind, bare, settings.schema, str(settings.home),
                    needs_password=bare != settings.dsn)
     _write([x for x in load() if x.id != c.id] + [c])
     return c
+
+
+def set_archived(connection_id_: str, archived: bool) -> None:
+    """Move a connection to the archive or back."""
+    _write([replace(c, archived=archived) if c.id == connection_id_ else c for c in load()])
 
 
 def remove(connection_id_: str) -> None:

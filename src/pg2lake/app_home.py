@@ -1,6 +1,6 @@
 """The interface's home page: the connections, and making a new one.
 
-  render       the list with each connection's state, or the "New connection" steps: type, then details
+  render       the list with each connection's state, and "New connection" in a popup: type, then details
   open_/close  enter a connection (its Settings go in st.session_state.settings) and leave it again
 
 Passwords stay in this browser session. The list itself is saved without them (connections.py).
@@ -111,20 +111,25 @@ def _start() -> Settings | None:
 # ---------------------------------------------------------------- the page
 
 def render() -> None:
-    """The list, or the step of "New connection" that is open."""
-    view = st.session_state.get("home_view")
-    if view == "type":
-        _pick_type()
-    elif view:
-        _details(view)
-    else:
-        _list()
+    """The list, with the popup over it while a new connection is being made."""
+    if st.session_state.get("home_view"):
+        _new_connection()
+    _list()
 
 
 def _show(view: str | None) -> None:
-    """Go to a step: "type", a kind of database for its details, or None for the list."""
+    """Choose what the popup shows: "type", a kind of database for its details, or None to close it."""
     st.session_state.home_view = view
-    st.rerun()
+
+
+@st.dialog("New connection", width="large", on_dismiss=lambda: _show(None))
+def _new_connection() -> None:
+    """The popup: the kind of database, then its details. Buttons in it only run this function again."""
+    view = st.session_state.get("home_view") or "type"
+    if view == "type":
+        _pick_type()
+    else:
+        _details(view)
 
 
 def _list() -> None:
@@ -140,7 +145,8 @@ def _list() -> None:
 
     # id -> (name, settings, locked: its password has to be typed first)
     items = {i: (c.name, c.settings(passwords.get(i)), c.needs_password and i not in passwords) for i, c in saved.items()}
-    if start:
+    items = {i: v for i, v in items.items() if not saved[i].archived}
+    if start and not (start_id in saved and saved[start_id].archived):
         items = {start_id: (saved[start_id].name if start_id in saved else connections.default_name(start), start, False),
                  **{i: v for i, v in items.items() if i != start_id}}
 
@@ -152,11 +158,10 @@ def _list() -> None:
         with st.container(border=True, horizontal_alignment="center"):
             st.subheader("No connections yet")
             st.caption("Connect a database to copy its tables, compare formats and keep the copies up to date.")
-            if st.button("New connection", type="primary", icon=":material/add:"):
-                _show("type")
+            st.button("New connection", type="primary", icon=":material/add:", on_click=_show, args=("type",))
+        _archive([c for c in saved.values() if c.archived])
         return
-    if new.button("New connection", type="primary", icon=":material/add:", width="stretch"):
-        _show("type")
+    new.button("New connection", type="primary", icon=":material/add:", width="stretch", on_click=_show, args=("type",))
 
     with st.spinner("Checking connections…"):
         answers = _probe_all({i: s for i, (_, s, locked) in items.items() if not locked})
@@ -171,10 +176,9 @@ def _list() -> None:
     for i, (name, _, _) in items.items():
         if i in answers and not answers[i][0]:
             st.caption(f"{plain(name)} can't be reached: {answers[i][1]}")
-    removable = {i: (name, settings) for i, (name, settings, _) in items.items() if i in saved and i != start_id}
-    if removable:
-        with st.popover("Remove a connection"):
-            _remove_form(removable)
+    with st.popover("Archive or remove"):
+        _manage_form({i: (name, settings) for i, (name, settings, _) in items.items()}, start_id)
+    _archive([c for c in saved.values() if c.archived])
 
 
 def _table_row(name: str, settings: Settings, answer: tuple[bool, str] | None) -> dict:
@@ -199,19 +203,44 @@ def _ask_password(i: str, name: str, settings: Settings) -> None:
     ask()
 
 
-def _remove_form(removable: dict[str, tuple[str, Settings]]) -> None:
-    """Take a connection off the list."""
-    i = st.selectbox("Connection", list(removable), format_func=lambda i: removable[i][0], key="remove_pick")
-    name, settings = removable[i]
-    if replicated(settings):
-        st.write("Its tables are being replicated. Open it and use **Stop replicating** first, or Postgres keeps its log "
-                 "for them.")
+def _manage_form(items: dict[str, tuple[str, Settings]], start_id: str | None) -> None:
+    """Archive a connection, or take it off the list for good."""
+    i = st.selectbox("Connection", list(items), format_func=lambda i: items[i][0], key="manage_pick")
+    name, settings = items[i]
+    busy = replicated(settings)
+    st.caption("**Archive** hides it from this list until you restore it. Its copies stay."
+               + (" Replication goes on, if it is running." if busy else ""))
+    if st.button("Archive", key=f"archive_{i}", icon=":material/archive:", width="stretch"):
+        if i not in {c.id for c in connections.load()}:         # the one pg2lake was started with isn't saved yet
+            connections.add(settings, name)
+        connections.set_archived(i, True)
+        st.session_state.home_message = f"Archived {name}"
+        st.rerun()
+    if i == start_id:
+        st.caption("It can't be removed here, because it comes from pg2lake's own settings.")
         return
-    st.write("Remove it from this list? The copies on disk stay.")
-    if st.button("Remove", key=f"remove_{i}"):
+    if busy:
+        st.caption("To remove it, first open it and use **Stop replicating**. Otherwise Postgres keeps its log for it.")
+        return
+    st.caption("**Remove** takes it off the list for good. The copies on disk stay.")
+    if st.button("Remove", key=f"remove_{i}", icon=":material/delete:", width="stretch"):
         connections.remove(i)
         st.session_state.get("passwords", {}).pop(i, None)
         st.session_state.home_message = f"Removed {name} from the list"
+        st.rerun()
+
+
+def _archive(archived: list[connections.Connection]) -> None:
+    """The archived connections, each with a button to bring it back. Their databases aren't contacted."""
+    if not archived:
+        return
+    with st.expander(f"Archived ({len(archived)})", icon=":material/archive:"):
+        clicked = table_with_button([{"name": f"{ICONS[c.kind]} {c.name}", "type": sources.LABELS[c.kind],
+                                      "address": describe(c.settings()), "schema": c.schema} for c in archived],
+                                    "Restore", key="archived_connections")
+    if clicked is not None:
+        connections.set_archived(archived[clicked].id, False)
+        st.session_state.home_message = f"Restored {archived[clicked].name}"
         st.rerun()
 
 
@@ -229,24 +258,20 @@ def _unlock(i: str, name: str, settings: Settings, password: str) -> None:
 
 def _pick_type() -> None:
     """First step of a new connection: the kind of database."""
-    st.title("New connection")
     st.caption("What do you want to connect to?")
     choices = [(k, sources.LABELS[k], ICONS[k]) for k in sources.LABELS] + [(None, n, i) for n, i in PLANNED.items()]
     for row in (choices[n:n + 3] for n in range(0, len(choices), 3)):
         for col, (kind, label, icon) in zip(st.columns(3), row):
             with col.container(border=True):
                 st.markdown(f"#### {icon} {label}")
-                if st.button("Choose" if kind else "Coming soon", key=f"type_{label}", disabled=kind is None,
-                             width="stretch"):
-                    _show(kind)
-    if st.button("Cancel", icon=":material/arrow_back:"):
-        _show(None)
+                st.button("Choose" if kind else "Coming soon", key=f"type_{label}", disabled=kind is None,
+                          width="stretch", on_click=_show, args=(kind,))
 
 
 def _details(kind: str) -> None:
     """Second step: the address and password. Saved only if the database answers."""
     label = sources.LABELS[kind]
-    st.title(f"Connect to {label}")
+    st.subheader(f"{ICONS[kind]} Connect to {label}")
     with st.form("connect"):
         name = st.text_input("Name (optional)", placeholder="e.g. Shop, production")
         url = st.text_input("URL", placeholder=URL_PLACEHOLDER[kind],
@@ -259,8 +284,7 @@ def _details(kind: str) -> None:
         schema = st.text_input(SCHEMA_LABEL[kind], "public" if kind == "postgres" else "",
                                help=None if kind == "postgres" else "Leave empty if it's in the URL.")
         connect = st.form_submit_button("Connect", type="primary")
-    if st.button("Back", icon=":material/arrow_back:"):
-        _show("type")
+    st.button("Back", icon=":material/arrow_back:", on_click=_show, args=("type",))
     if not connect:
         return
     try:
@@ -276,6 +300,7 @@ def _details(kind: str) -> None:
     st.session_state.get("probes", {}).pop(c.id, None)
     st.session_state.home_message = f"Connected to {c.name}"
     _show(None)
+    st.rerun()                       # the whole page, which closes the popup
 
 
 def _password(settings: Settings) -> str:
