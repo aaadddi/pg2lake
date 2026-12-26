@@ -1,15 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
-  <defs>
-    <linearGradient id="sunset-icon" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#00e5ff"/>
-      <stop offset="35%" stop-color="#ff2e9a"/>
-      <stop offset="65%" stop-color="#ff7a00"/>
-      <stop offset="100%" stop-color="#8b2fff"/>
-    </linearGradient>
-  </defs>
-  <circle cx="60" cy="60" r="56" fill="url(#sunset-icon)"/>
-  <path d="M14 78 Q 37 62 60 78 T 106 78" stroke="#1a0a2e" stroke-width="5" fill="none" opacity="0.5"/>
-  <path d="M14 90 Q 37 74 60 90 T 106 90" stroke="#1a0a2e" stroke-width="5" fill="none" opacity="0.3"/>
-  <text x="66" y="56" font-family="Futura, 'Arial Black', sans-serif" font-weight="900" font-size="40"
-        text-anchor="middle" fill="#1a0a2e" transform="skewX(-9)" letter-spacing="-1">pg</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+  <!-- A database holding a lake. -->
+  <path d="M5 8.5v23C5 34.5 11.7 37 20 37s15-2.5 15-5.5v-23" fill="none" stroke="#565c64" stroke-width="3"/>
+  <ellipse cx="20" cy="8.5" rx="15" ry="5.5" fill="none" stroke="#565c64" stroke-width="3"/>
+  <path d="M5 23c3.8-3 7.5-3 11.2 0s7.5 3 11.3 0c2.5-2 5-2.7 7.5-2v10.5c0 3-6.7 5.5-15 5.5S5 34.5 5 31.5z" fill="#565c64"/>
 </svg>

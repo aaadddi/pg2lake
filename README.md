@@ -49,6 +49,22 @@ on your computer with about 870,000 rows of test data, so no real database is in
 git clone https://github.com/aaadddi/pg2lake.git && cd pg2lake
 uv sync
 uv run python scripts/test_database.py up
+uv run pg2lake ui
+```
+
+The last command opens pg2lake in your browser. Choose **New connection**, then **Postgres**, and paste:
+
+```text
+postgresql://postgres:pg2lake@127.0.0.1:5433/postgres
+```
+
+Open the connection, then start with **Convert** to copy a table, then **Verify** to check the copy.
+
+### Or from the command line
+
+In a new terminal, in the same folder:
+
+```bash
 export PG2LAKE_KIND=postgres PG2LAKE_PG_DSN=postgresql://postgres:pg2lake@127.0.0.1:5433/postgres PG2LAKE_PG_SCHEMA=public
 ```
 
@@ -85,15 +101,9 @@ uv run pg2lake verify customer
 uv run pg2lake cdc drop                 # stop replicating; the copy stays
 ```
 
-**5. Do the same in the browser**
+### Clean up
 
-```bash
-uv run pg2lake ui
-```
-
-Choose **New connection**, then **Postgres**, and paste `postgresql://postgres:pg2lake@127.0.0.1:5433/postgres`.
-
-**Clean up.** This deletes the test database. Your copies stay in `pg2lake-data/`, which you can delete yourself.
+This deletes the test database. Your copies stay in `pg2lake-data/`, which you can delete yourself.
 
 ```bash
 uv run python scripts/test_database.py down
@@ -103,6 +113,8 @@ For MySQL, use `up mysql` and the settings it prints; steps 1 and 3 work the sam
 database server of your own, MongoDB included, see `uv run python scripts/load_tpch.py --help`.
 
 ## Use your own database
+
+In the browser, run `uv run pg2lake ui` and add a connection with your own address. From the command line:
 
 ```bash
 uv run pg2lake config --init            # creates pg2lake.toml: put your URL and password there. Git ignores it

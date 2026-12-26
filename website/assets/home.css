@@ -1,0 +1,76 @@
+/* The landing page only; colours and basics come from style.css. */
+body { max-width: none; padding: 0; overflow-x: clip; }
+.top, .what, .who, .uses, .benefit, .speed > div, .start, footer { width: min(72rem, 100% - 2.5rem); margin-inline: auto; }
+main h2 { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.08; letter-spacing: -.02em; margin-bottom: .75rem; }
+main section p { font-size: 1.15rem; }
+main section .source { max-width: 44rem; margin: 1.25rem 0 0; font-size: .95rem; line-height: 1.5; color: var(--muted); }     /* where a number comes from */
+.source b { color: var(--ink); }
+
+.hero { padding: clamp(2.5rem, 7vw, 5rem) 1.25rem 0; text-align: center; }
+.alpha { display: inline-block; margin: 0 0 1.5rem; padding: .35rem 1rem; border: 1px solid var(--rule); border-radius: 3rem; color: var(--muted); }
+main .alpha { font-size: 1rem; }
+.hero h1 { max-width: 19ch; margin: 0 auto 1.25rem; font-size: clamp(2.2rem, 6.2vw, 4.2rem); line-height: 1; letter-spacing: -.035em; text-wrap: balance; }
+.hero .lead { max-width: 42rem; margin: 0 auto; font-size: clamp(1.1rem, 2vw, 1.35rem); line-height: 1.45; text-wrap: balance; }
+.hero img { display: block; width: min(68rem, 100%); margin: clamp(2.5rem, 6vw, 4rem) auto 0; border-radius: .9rem; border: 1px solid var(--rule); }
+.hero .source { margin: 2.25rem auto 0; text-wrap: balance; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin: 2rem 0 0; }
+.button { padding: .85rem 1.6rem; border-radius: 3rem; background: var(--accent); color: #fff; font-size: 1.05rem; font-weight: 600; text-decoration: none; }
+.button:hover { text-decoration: underline; }
+
+.what { padding: clamp(3.5rem, 8vw, 6rem) 0 clamp(2rem, 5vw, 3rem); text-align: center; }
+.what > p { max-width: 42rem; margin: 0 auto 1rem; font-size: 1.25rem; text-wrap: pretty; }
+main h3 { font-size: 1.25rem; margin: 0 0 .3rem; }
+.flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3rem; margin-top: clamp(2.5rem, 5vw, 3.5rem); }
+.flow div { position: relative; }
+.flow div + div::before { content: "→"; position: absolute; left: -2.4rem; top: 0; font-size: 1.5rem; color: var(--muted); }
+main .flow p { margin: 0; font-size: 1.05rem; color: var(--muted); }
+
+.who, .uses { padding: clamp(2rem, 5vw, 3.5rem) 0; }
+.who ul, .uses ul { display: grid; gap: 1rem 1.5rem; list-style: none; margin: 1.75rem 0 0; padding: 0; }
+.who ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.who li { margin: 0; padding: 1.75rem; border-radius: 1.25rem; background: var(--code); }
+main .who li p { margin: 0; font-size: 1.1rem; color: var(--muted); }
+.uses ul { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 4rem; }
+.uses li { margin: 0; padding: .9rem 0; border-bottom: 1px solid var(--rule); font-size: 1.2rem; }
+
+.benefit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 2rem clamp(2rem, 8vw, 7rem); padding: clamp(2rem, 5vw, 3.5rem) 0; }
+.benefit > div:first-child p { max-width: 30rem; color: var(--muted); }
+.benefit > div:first-child p:not(.source) { margin: 0; }
+.flip > div:first-child { order: 1; }
+.card { padding: clamp(1.4rem, 3vw, 2.2rem); border-radius: 1.25rem; background: var(--code); }
+.card p { margin: 0; }
+main .card .label { font-size: 1rem; color: var(--muted); }
+.line { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .8rem 0; border-bottom: 1px solid var(--rule); }
+.line b { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.line s { font-weight: 400; color: var(--muted); }
+.wrong b { padding: 0 .5rem; border-radius: .4rem; background: #f8e4df; color: #a14a35; }
+main .card .result { padding-top: 1rem; font-size: 1.05rem; font-weight: 600; }
+.good::before { content: "✓ "; }
+.scores { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 0; background: none; text-align: center; }
+.scores div { padding: 1.75rem 1rem; border-radius: 1.25rem; background: var(--code); }
+.scores b { display: block; font-size: clamp(3.5rem, 9vw, 5.5rem); line-height: 1.1; letter-spacing: -.04em; }
+.scores .after { background: var(--accent); color: #fff; }
+main .scores .after .label { color: inherit; }
+
+.speed { margin-top: clamp(3rem, 7vw, 5rem); padding: clamp(3rem, 8vw, 6rem) 0; background: var(--code); }
+.speed h2 { font-size: clamp(3.2rem, 12vw, 7.5rem); line-height: .95; letter-spacing: -.05em; color: var(--accent); }
+.speed dl { margin: 2rem 0; }
+.speed dl div { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; padding: .4rem 0; font-size: 1.1rem; }
+.speed dd { display: flex; align-items: center; gap: .9rem; margin: 0; font-size: 1.35rem; font-weight: 700; white-space: nowrap; }
+.speed i { height: 2.75rem; border-radius: .4rem; background: #cfd4da; }
+.speed .copied i { flex: none; background: var(--accent); }
+
+.start { padding: clamp(3.5rem, 9vw, 7rem) 0 clamp(2rem, 5vw, 4rem); text-align: center; }
+.start p { max-width: 38rem; margin-inline: auto; text-wrap: balance; }
+
+@media (max-width: 44rem) {
+  .flow { grid-template-columns: minmax(0, 1fr); gap: 2.75rem; }
+  .flow div + div::before { content: "↓"; left: 0; right: 0; top: -2.4rem; }
+  .benefit, .who ul, .uses ul { grid-template-columns: minmax(0, 1fr); }
+  .flip > div:first-child { order: 0; }
+  .speed dl div { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 34rem) {
+  .hero { overflow: hidden; }
+  .hero img { width: 46rem; max-width: none; margin-left: 0; }      /* the left part, large enough to read */
+}

@@ -1,14 +1,11 @@
-/* Two colours carry meaning everywhere: blue is Postgres, red is the copy. Everything else is black on white. */
+/* Shared by every page. White and soft greys, with one blue accent. There is no dark version, on purpose. The landing page adds home.css. */
 :root {
-  --bg: #fff; --ink: #111; --muted: #595959; --rule: #cfcfcf; --code: #f3f3f3;
-  --postgres: #2b5f8f; --copy: #d1390f; --link: #1a4fa3;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #161616; --ink: #ececec; --muted: #a6a6a6; --rule: #3d3d3d; --code: #222; --postgres: #7db4e6; --copy: #ff7a50; --link: #8db8ff; }
+  color-scheme: light;
+  --bg: #fff; --ink: #3d434a; --muted: #6a7078; --rule: #dde0e4; --code: #f5f6f8; --accent: #4a6fa5; --link: var(--accent);
 }
 * { box-sizing: border-box; min-width: 0; }
 html { scroll-padding-top: 1rem; -webkit-text-size-adjust: 100%; }
-body { margin: 0 auto; max-width: 76rem; padding: 0 max(1.25rem, 3vw); background: var(--bg); color: var(--ink); font: 1rem/1.55 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+body { margin: 0 auto; max-width: 76rem; padding: 0 max(1.25rem, 3vw); background: var(--bg); color: var(--ink); font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 h1, h2, h3 { line-height: 1.2; font-weight: 700; }
 h1 { font-size: clamp(1.75rem, 3.6vw, 2.6rem); line-height: 1.12; margin: 0 0 1rem; }
 h2 { font-size: 1.3rem; margin: 0 0 .75rem; }
@@ -27,55 +24,26 @@ pre code { font-size: inherit; }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 1rem; top: 1rem; background: var(--bg); padding: .5rem; }
 
-.top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: 1.1rem 0; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.1rem 0; }
 .top nav { display: flex; gap: 1.4rem; }
 .top a { color: inherit; text-decoration: none; }
 .top a:hover { text-decoration: underline; }
-.brand { font-weight: 700; font-size: 1.1rem; }
+.brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; font-size: 1.15rem; }
 footer { display: flex; gap: 1.4rem; border-top: 1px solid var(--rule); padding: 1.1rem 0 2.5rem; margin-top: 3rem; color: var(--muted); font-size: .92rem; }
-
-/* Homepage: a heading in the left column, its content in the right one */
-.intro { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 3.5rem; padding: 2.5rem 0 3rem; }
-.intro p { max-width: 38rem; }
-.intro pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.sheet { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 1rem 3.5rem; border-top: 1px solid var(--ink); padding: 1.25rem 0 2.5rem; }
-.sheet > div > p, .sheet > div > ul { max-width: 46rem; }
-.sheet > div > :last-child { margin-bottom: 0; }
-.note { color: var(--muted); font-size: .92rem; }
-del, ins { text-decoration: none; font-weight: 700; }
-del { color: var(--postgres); }
-ins { color: var(--copy); }
-
-/* Latency plot (latency_chart.py) */
-.plot { margin: .25rem 0 1rem; font-size: .85rem; }
-.query { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); gap: 0 1rem; align-items: center; padding: .55rem 0; border-top: 1px solid var(--rule); }
-.query p { margin: 0; font-size: .92rem; line-height: 1.35; }
-.query b { display: block; color: var(--postgres); }
-.lanes { position: relative; }
-.lane { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: center; height: 1.15rem; color: var(--muted); }
-.lane > div { position: relative; height: 1px; background: var(--rule); }
-.lane i { position: absolute; top: -.3rem; width: .65rem; height: .65rem; margin-left: -.325rem; border-radius: 50%; background: var(--copy); border: 1px solid var(--bg); }
-.lane i:hover { z-index: 1; background: var(--ink); }
-.overlay { position: absolute; inset: 0 0 0 5rem; pointer-events: none; }
-.overlay u { position: absolute; top: -.1rem; bottom: -.1rem; width: 3px; margin-left: -1.5px; background: var(--postgres); text-decoration: none; }
-.axis { border-top: 1px solid var(--rule); padding: .3rem 0 0 17.5rem; color: var(--muted); }
-.axis div { position: relative; height: 1.3rem; }
-.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
-.axis span:last-child { transform: translateX(-100%); }
 
 /* Code and tables */
 .code { position: relative; }
-.copy { position: absolute; top: 0; right: 0; padding: .55rem .7rem; font: .8rem "Helvetica Neue", Arial, sans-serif; color: var(--muted); background: var(--code); border: 0; cursor: pointer; }
+.copy { position: absolute; top: 0; right: 0; padding: .55rem .7rem; font: .8rem system-ui, sans-serif; color: var(--muted); background: var(--code); border: 0; cursor: pointer; }
 .copy:hover { color: var(--ink); text-decoration: underline; }
 .code pre { padding-right: 4rem; }
 .table { overflow-x: auto; margin: 0 0 1rem; }
 table { border-collapse: collapse; width: 100%; font-size: .93rem; }
 th, td { text-align: left; vertical-align: top; padding: .45rem 1.25rem .45rem 0; border-bottom: 1px solid var(--rule); }
-thead th { border-bottom-color: var(--ink); font-size: .87rem; }
+thead th { border-bottom-color: var(--muted); font-size: .87rem; }
 tbody th { font-weight: 700; }
 
 /* Documentation */
-.docs { display: grid; grid-template-columns: 11.5rem minmax(0, 45rem) 11rem; gap: 3rem; padding-top: 1.75rem; border-top: 1px solid var(--ink); }
+.docs { display: grid; grid-template-columns: 11.5rem minmax(0, 45rem) 11rem; gap: 3rem; padding-top: 1.75rem; border-top: 1px solid var(--rule); }
 .menu, .contents { position: sticky; top: 1.5rem; align-self: start; font-size: .92rem; }
 .menu p, .menu-small p, .contents p { font-weight: 700; margin: 0 0 .25rem; }
 .menu ul, .menu-small ul, .contents ul { list-style: none; padding: 0; margin: 0 0 1.25rem; }
@@ -93,18 +61,7 @@ tbody th { font-weight: 700; }
 
 @media (max-width: 70rem) { .contents { display: none; } .docs { grid-template-columns: 11.5rem minmax(0, 1fr); } }
 @media (max-width: 52rem) {
-  .intro, .sheet, .docs { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
-  .intro { padding: 1.5rem 0 2rem; }
+  .docs { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   .menu { display: none; }
   .menu-small { display: block; }
-  .query { grid-template-columns: minmax(0, 1fr); }
-  .query b { display: inline; margin-left: .6rem; }
-  .axis { padding-left: 5rem; }
-}
-@media (max-width: 34rem) {
-  .top .wide { display: none; }
-  .axis span:nth-child(even):not(:last-child) { display: none; }
-  .stack thead { display: none; }
-  .stack tr { display: block; border-bottom: 1px solid var(--rule); padding: .5rem 0; }
-  .stack th, .stack td { display: block; border: 0; padding: .1rem 0; }
 }

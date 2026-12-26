@@ -1,9 +1,42 @@
-title: Quickstart
-summary: Install, export one table, verify it, and query the copy.
+title: Get started
+summary: Try it on a test database first, then on your own.
+
+## Test database
+
+Try pg2lake without touching a real database. You need [Docker](https://docs.docker.com/get-started/get-docker/) and [uv](https://docs.astral.sh/uv/). This starts a Postgres on your computer, with about 870,000 rows:
+
+```bash
+git clone https://github.com/aaadddi/pg2lake.git && cd pg2lake
+uv sync
+uv run python scripts/test_database.py up
+uv run pg2lake ui
+```
+
+In the browser, choose **New connection**, then **Postgres**, and paste:
+
+```text
+postgresql://postgres:pg2lake@127.0.0.1:5433/postgres
+```
+
+The same from the command line:
+
+```bash
+export PG2LAKE_KIND=postgres PG2LAKE_PG_DSN=postgresql://postgres:pg2lake@127.0.0.1:5433/postgres PG2LAKE_PG_SCHEMA=public
+uv run pg2lake convert orders --formats all
+uv run pg2lake verify orders
+```
+
+The database is also set up for [replication](keep-up-to-date.html). `up mysql` starts MySQL 8.4 instead, `up --scale 1` loads ten times the data, and `down` deletes the database.
 
 ## Install
 
-Requires Python 3.12+. Not on PyPI yet, so pip needs Git:
+pg2lake isn't on PyPI yet. This installs it from GitHub, with a Python version that fits:
+
+```bash
+uv tool install --python 3.12 "pg2lake[all] @ git+https://github.com/aaadddi/pg2lake.git"
+```
+
+To use it from your own Python code, install the same package with pip, on Python 3.12 or newer:
 
 ```bash
 pip install "pg2lake[all] @ git+https://github.com/aaadddi/pg2lake.git"
@@ -11,7 +44,7 @@ pip install "pg2lake[all] @ git+https://github.com/aaadddi/pg2lake.git"
 
 The base package includes DuckDB, PyIceberg and every format except Lance. Extras: `delta`, `lance`, `clickhouse`, `spark`, `ui`, or `all`.
 
-## Export and verify
+## Use your own database
 
 Exports are read-only, but they scan the whole table. For a busy primary, use a replica.
 
@@ -61,16 +94,3 @@ Any other engine can read the files directly. The Parquet folder is `out/parquet
 pg2lake query "SELECT status, sum(total) FROM orders GROUP BY status" --runs 5
 pg2lake ui
 ```
-
-## Test database
-
-To try pg2lake without touching a real database, start one in Docker. Needs Docker and [uv](https://docs.astral.sh/uv/).
-
-```bash
-git clone https://github.com/aaadddi/pg2lake.git && cd pg2lake && uv sync
-uv run python scripts/test_database.py up
-export PG2LAKE_KIND=postgres PG2LAKE_PG_DSN=postgresql://postgres:pg2lake@127.0.0.1:5433/postgres PG2LAKE_PG_SCHEMA=public
-uv run pg2lake sync lineitem --partition-by l_shipdate --transform year --sort-by l_shipdate --as all
-```
-
-It holds the eight TPC-H tables, about 870,000 rows, and is set up for [replication](keep-up-to-date.html). `up mysql` starts MySQL 8.4 instead, `up --scale 1` loads ten times the data, and `down` deletes the database.

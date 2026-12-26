@@ -20,10 +20,7 @@ from string import Template
 
 import markdown
 
-from latency_chart import latency_chart
-
 HERE = Path(__file__).parent
-BENCHMARK = HERE.parent / "benchmarks" / "2026-12-15-tpch-sf1" / "queries.csv"      # what the homepage plots
 OUT = HERE / "_site"
 
 # The order of the documentation menu: group title -> page names (docs/<name>.md).
@@ -98,12 +95,13 @@ def docs_html(pages: dict[str, Page], page: Page) -> str:
             f"{page.body}{neighbours_html(pages, page.name)}</main>{contents_html(page)}</div>")
 
 
-def write(path: Path, title: str, description: str, content: str, root: str) -> None:
+def write(path: Path, title: str, description: str, content: str, root: str,
+          extra_styles: str = "") -> None:
     """Put content into the shared layout. `root` is the way back to the homepage's folder."""
     layout = Template((HERE / "layout.html").read_text())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(layout.substitute(title=html.escape(title), description=html.escape(description),
-                                      content=content, root=root))
+                                      content=content, root=root, extra_styles=extra_styles))
 
 
 def broken_links() -> list[str]:
@@ -128,9 +126,10 @@ def main() -> None:
     """Build every page, copy the assets, and check the links."""
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(HERE / "assets", OUT / "assets")
-    write(OUT / "index.html", "pg2lake: Postgres to Iceberg, verified row by row",
-          "Export Postgres tables to Parquet, Iceberg and Delta, hash every row against the source, and apply WAL changes.",
-          Template((HERE / "home.html").read_text()).substitute(latency_chart=latency_chart(BENCHMARK)), root="")
+    write(OUT / "index.html", "pg2lake: copy your database into a data lake",
+          "Turn Postgres and MySQL tables into open files like Iceberg and Parquet, with every row checked against your database.",
+          (HERE / "home.html").read_text(), root="",
+          extra_styles='<link rel="stylesheet" href="assets/home.css">\n')
     names = [n for group in MENU.values() for n in group]
     unlisted = {p.stem for p in (HERE / "docs").glob("*.md")} - set(names)
     if unlisted:
