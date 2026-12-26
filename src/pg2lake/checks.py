@@ -13,13 +13,13 @@ from pathlib import Path
 
 from . import catalog
 from .config import Settings, redact
-from .rowcheck import DIFFERENT, FAILED, MATCHED, WAITING
+from .rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
 
 KEPT_PER_TABLE = 500         # older ones are removed
 
-SYMBOLS = {MATCHED: "✓", DIFFERENT: "✗", FAILED: "✗", WAITING: "…"}
+SYMBOLS = {MATCHED: "✓", OUTDATED: "↻", DIFFERENT: "✗", FAILED: "✗", WAITING: "…"}
 # From worst to best: a table is as good as its worst copy.
-SEVERITY = [DIFFERENT, FAILED, WAITING, MATCHED]
+SEVERITY = [DIFFERENT, FAILED, WAITING, OUTDATED, MATCHED]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (

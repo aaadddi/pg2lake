@@ -141,7 +141,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
   for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
 
+- Copy fingerprints (2026-12-26): `fingerprint.Tap` hashes the rows inside the query that writes a copy, saved in
+  `Conversion.options["fingerprint"]`. When a copy differs, `rowcheck._what_changed` compares it with that: `outdated` (exit
+  code 4) or `different`. Never hash the source in a second read. Tests: `tests/test_fingerprint.py`.
+
 ## Gotchas learned
+- DuckDB's Vortex reader remembers a file by its path for the whole process: never reuse a Vortex file name.
 - DuckDB's `mysql_query` can't be interrupted while MySQL works: the time limit is a `MAX_EXECUTION_TIME` hint (MariaDB ignores it).
 - DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,

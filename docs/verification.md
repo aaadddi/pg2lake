@@ -36,8 +36,33 @@ without a precision aren't reported. ClickHouse and Spark are checked by totals 
 uuid, json, array and enum columns count only non-null values there, and the output lists them. For MySQL, DuckDB
 computes the reference totals too, because MySQL can't run the same SQL.
 
-`pg2lake verify` exits 1 if any copy differs or fails, and also if a registered table was left
+`pg2lake verify` exits 1 if any copy differs or fails (4 if the source only changed after the copy was made, see below), and also if a registered table was left
 out as broken or stale. `--formats` and `--engines` narrow what is checked.
+
+### Copies made once: which side changed?
+
+A copy made by `convert` stays as it was made, so it stops matching when the source changes. That is no fault of the copy, and
+`verify` tells the two apart. `convert` saves a fingerprint of the rows it writes (`fingerprint.py`), and when a copy doesn't
+equal the source, the copy is compared with that:
+
+| The copy | Status | CLI exit code |
+|---|---|---|
+| still holds what was written to it | outdated: the source changed since. Convert again | 4 (0 for `sync`, which has just made the copy) |
+| doesn't | different: the copy is damaged or was changed | 1 |
+| has no usable fingerprint | different: either could be the reason. Convert again to get one | 1 |
+
+- **It is of exactly the rows written.** The hashes are taken inside the query that writes the copy, so the source isn't read a
+  second time, and a source that changes during the copy makes no difference. Tested with a busy Postgres and MySQL, there also
+  with MyISAM tables, which have no snapshots.
+- Iceberg and Delta tables use the fingerprint of the Parquet copy they were made from. `doctor --apply` keeps the rows, so it
+  still holds.
+- A copy has no usable fingerprint if it was made by an earlier pg2lake, or with another DuckDB version, which may hash
+  differently. An Iceberg table made by replication has none either.
+- **What it can't prove:** a value misread from the source is in the fingerprint too. Only a comparison with the source finds
+  that, so an outdated copy isn't proven to have been right. ClickHouse and Spark aren't checked on an outdated copy, because
+  their totals need a source that is the same. The fingerprint isn't protected against someone who changes the catalog too.
+- **Cost:** none that could be measured. 3 million rows took 2.93 s without it and 2.99 s with it to Parquet, and 2.51 s and
+  2.47 s to Arrow (median of 6, local Postgres).
 
 ### Saved results
 
@@ -77,7 +102,7 @@ What to know:
 - It needs one free replication slot for a moment, and keeps a transaction open while reading, so Postgres can't remove dead
   rows meanwhile. Reads and writes go on. `TRUNCATE` and `ALTER TABLE` wait until the check ends, and statements that come
   after them wait too; the check gives up after 10 s in that case.
-- Parquet and other copies made by `convert` stay as they were made, so they differ once the source has changed (K16).
+- Parquet and other copies made by `convert` stay as they were made, so they are "outdated" once the source has changed.
 
 Measured on one laptop, with an application writing about 80 transactions a second:
 
@@ -163,6 +188,7 @@ For each engine × target (and for Postgres):
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
 | `test_cdc_verify.py` | replicated tables: no false difference while an application writes and replication commits; a lost change is found; crashes, changed columns, open transactions, a lost snapshot |
 | `test_checks.py` | what is saved and what isn't (example rows, passwords), and which results still count |
+| `test_fingerprint.py` | a damaged copy and a source that changed are told apart, in every format, also when Postgres or MySQL changes during the copy |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
 | `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
 | `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |

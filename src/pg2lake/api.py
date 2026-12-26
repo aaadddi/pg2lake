@@ -148,7 +148,8 @@ class Lake:
                timeout_s: float = 60) -> list[dict]:
         """Compare every copy with the source: one dict per table x engine x copy, with `ok` and `detail`.
 
-        `status` is matched, different, failed (it couldn't be checked) or waiting. A replicated table is first brought up
+        `status` is matched, outdated (the copy is intact, but the source changed after it was made), different, failed (it
+        couldn't be checked) or waiting. A replicated table is first brought up
         to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
         takes over `timeout_s` seconds, its status is waiting: try again. Every result is saved: see checks()."""
         from .runner import all_keys, target_label, verify_all

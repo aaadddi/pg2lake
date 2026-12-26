@@ -12,14 +12,15 @@ from .cdc.moment import replicated
 from .checks import Check, CopyCheck
 from .config import Settings
 from .formatting import local_time, plain, time_ago
-from .rowcheck import DIFFERENT, FAILED, MATCHED, WAITING
+from .rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
 from .runner import VERIFY_TIMEOUT_S, all_keys, target_label, verify_all
 
 PER_PAGE = 10
 PAGE_KEY = "earlier_checks_page"
 EXAMPLES_KEY = "check_examples"           # (check id, {key: example rows}) of the check just made: they aren't saved
 
-TEXT = {MATCHED: "✓ identical", DIFFERENT: "✗ different", FAILED: "✗ couldn't be checked", WAITING: "… not up to date in time"}
+TEXT = {MATCHED: "✓ identical", OUTDATED: "↻ source changed", DIFFERENT: "✗ different", FAILED: "✗ couldn't be checked",
+        WAITING: "… not up to date in time"}
 NOT_CHECKED, PARTLY = "not checked", "partly checked"
 
 
@@ -55,9 +56,12 @@ def _all_tables(settings: Settings, keys: dict[str, list[str]]) -> None:
     found = {t: checks.newest(settings, t, ks, past[t]) for t, ks in keys.items()}
     states = {t: _state(results) for t, results in found.items()}
     figures({"Identical": f"{sum(s == MATCHED for s in states.values())} / {len(keys)}",
+             "Source changed": str(sum(s == OUTDATED for s in states.values())),
              "Different": str(sum(s == DIFFERENT for s in states.values())),
-             "Not fully checked": str(sum(s not in (MATCHED, DIFFERENT) for s in states.values()))},
+             "Not fully checked": str(sum(s not in (MATCHED, OUTDATED, DIFFERENT) for s in states.values()))},
             {"Identical": "Tables whose copies were all proven identical when they were last checked",
+             "Source changed": "Tables that changed after a copy was made. The copies are intact: convert again to update them",
+             "Different": "Tables with a copy that is damaged, or that has no fingerprint to tell",
              "Not fully checked": "Tables with a copy that wasn't checked since it was made, or couldn't be"})
     clicked = table_with_button([{
         "table": t, "result": TEXT.get(states[t], states[t]),
@@ -86,7 +90,7 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
     st.subheader(plain(table))
     live = replicated(settings, table)
     st.caption("Replicated: it is brought up to date first, then compared at one moment, so your application can keep writing."
-               if live else "Compared with the source as it is now, so changes since a copy was made show as differences.")
+               if live else "Compared with the source as it is now, and with what was written to the copy.")
     button, limit, _ = st.columns([2, 2, 3], vertical_alignment="bottom")
     timeout = VERIFY_TIMEOUT_S
     if live:

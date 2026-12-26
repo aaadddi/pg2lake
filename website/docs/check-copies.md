@@ -6,7 +6,7 @@ pg2lake verify orders                                # every copy, every availab
 pg2lake verify orders --formats iceberg --engines duckdb
 ```
 
-Exits 1 on any difference, so it can gate a pipeline.
+Exits 1 on any difference, so it can gate a pipeline. If the only problem is that the source changed after the copy was made, it exits 4.
 
 ## Two independent checks
 
@@ -32,6 +32,17 @@ the copy, 2 copy rows are not in the source. First in the source: (41, 15265, 23
 ```
 
 The example rows are real data. Keep that in mind when you ship the output to a log collector.
+
+## Which side changed?
+
+A copy made by `convert` stops matching when the source changes. `convert` saves a fingerprint of the rows it writes, so `verify` can say which side changed:
+
+- **Outdated:** the copy still holds what was written to it, and the source has changed since. Convert again to update it.
+- **Different:** the copy is damaged or was changed.
+
+Copies made by an earlier pg2lake, or with another DuckDB version, have no usable fingerprint. `verify` then says it can't tell. Convert again to get one.
+
+A value misread from the source would be in the fingerprint too. Only a comparison with an unchanged source finds that.
 
 ## Replicated tables
 

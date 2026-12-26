@@ -1,7 +1,8 @@
 """pg2lake command-line interface: one `cmd_*` function per subcommand, parsers in main().
 
 Imports of the heavier modules happen inside each command, so `pg2lake --help` stays fast.
-Exit codes: 0 ok, 1 a check failed (verify / query mismatch), 2 bad input, 3 verify ran out of time: try again.
+Exit codes: 0 ok, 1 a check failed (verify / query mismatch), 2 bad input, 3 verify ran out of time: try again,
+4 verify found copies that are intact, but older than the source.
 """
 
 import argparse
@@ -114,7 +115,7 @@ def cmd_sync(args) -> None:
     cmd_register(args)
     if not args.no_verify:
         cmd_verify(argparse.Namespace(tables=args.tables, formats=",".join(["parquet", *_table_formats(args.as_)]),
-                                      engines="duckdb", timeout="60s"))
+                                      engines="duckdb", timeout="60s", just_made=True))
 
 
 def _parse_targets(text: str | None) -> set[str] | None:
@@ -140,16 +141,17 @@ def cmd_verify(args) -> None:
     """`pg2lake verify`: every engine x copy against the source, row by row and by totals (verify_all).
 
     Prints one line per pair; exits 1 if any copy differs, fails, or was left out as broken, and 3 if the only problem is
-    that a replicated table couldn't be brought up to date within --timeout.
+    that a replicated table couldn't be brought up to date within --timeout, or 4 if it is that the source changed after
+    copies were made. sync has just made them, so there that is no failure.
     """
     from .doctor import parse_duration
-    from .rowcheck import WAITING
+    from .rowcheck import OUTDATED, WAITING
     from .runner import all_keys, split_key, target_label, verify_all
 
     s = get_settings()
     engines = _engines(args.engines)
     wanted = _parse_targets(args.formats)
-    failed = waiting = False
+    failed = waiting = outdated = False
     for eng in engines.values():
         for name, why in eng.problems.items():
             print(f"✗ {name} [{eng.label}]: {why}")
@@ -160,9 +162,12 @@ def cmd_verify(args) -> None:
         for r in verify_all(s, engines, table, keys, parse_duration(args.timeout)):
             print(f"{r.symbol} {table} [{target_label(r.key)}]: {r.detail}")
             waiting |= r.status == WAITING
-            failed |= not r.ok and r.status != WAITING
+            outdated |= r.status == OUTDATED
+            failed |= not r.ok and r.status not in (WAITING, OUTDATED)
     if failed or waiting:
         sys.exit(1 if failed else 3)
+    if outdated and not args.just_made:
+        sys.exit(4)
 
 
 def cmd_checks(args) -> None:
@@ -650,7 +655,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
     p.add_argument("--timeout", default="60s", help="how long to wait for a replicated table to be up to date, e.g. 5m "
                                                     "(default 60s)")
-    p.set_defaults(func=cmd_verify)
+    p.set_defaults(func=cmd_verify, just_made=False)
 
     p = sub.add_parser("checks", help="earlier results of verify, newest first")
     p.add_argument("table", nargs="?")

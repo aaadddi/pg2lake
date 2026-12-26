@@ -276,14 +276,14 @@ def test_the_page_checks_a_table_that_is_changing(src, writer, press):  # noqa: 
     click(at, "Check now")
     now = at.dataframe[0].value.set_index("copy")
     assert now["result"][[c for c in now.index if c.startswith("Iceberg")]].eq("✓ identical").all()
-    assert now["result"]["ORC"] == "✗ different"                # made once, and out of date since
+    assert now["result"]["ORC"] == "↻ source changed"                # made once, and out of date since
     assert any("First in the source" in c.value for c in at.code)
     assert next(m.value for m in at.metric if m.label == "Log position") == src.lake.checks("t")[0]["position"]
     press(at)                                                   # the check itself, from the list below
     assert len(at.dataframe[0].value) == len(now)
     click(at, "All checks")
     click(at, "All tables")
-    assert at.dataframe[0].value["result"].tolist() == ["✗ different"]
+    assert at.dataframe[0].value["result"].tolist() == ["↻ source changed"]
 
 
 @pytest.fixture
