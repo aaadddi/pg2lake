@@ -9,14 +9,15 @@ import uuid
 import duckdb
 import psycopg
 import pytest
-
-import pg2lake
-from pg2lake import source_query, sources
-from pg2lake.config import make_settings
-from pg2lake.engines import DuckDBEngine
-from pg2lake.source_query import SOURCE
 from test_app_cdc import click
 from test_app_history import metrics, open_page
+
+import pg2lake
+from pg2lake import sources
+from pg2lake.connection.config import make_settings
+from pg2lake.query.engines import DuckDBEngine
+from pg2lake.sources import query as source_query
+from pg2lake.sources.query import SOURCE
 
 PG = os.environ.get("PG2LAKE_TEST_PG") or os.environ.get("PG2LAKE_TEST_CDC_PG")
 MYSQL = os.environ.get("PG2LAKE_TEST_MYSQL")
@@ -54,7 +55,7 @@ def shop(request, tmp_path):
         return
     if not MYSQL:
         pytest.skip("set PG2LAKE_TEST_MYSQL")
-    from pg2lake.duck import connect
+    from pg2lake.connection.duck import connect
     from pg2lake.sources import mysql
 
     lake = pg2lake.connect(url=MYSQL, schema=name, home=tmp_path, kind="mysql")

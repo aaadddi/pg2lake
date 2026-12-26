@@ -10,10 +10,10 @@ import sys
 import time
 from pathlib import Path
 
-from ..config import Settings, redact, to_environment
+from ..connection.config import Settings, redact, to_environment
 from . import state
 
-COMMAND = "from pg2lake.cli import main; main(['cdc', 'run'])"
+COMMAND = "from pg2lake.cli.main import main; main(['cdc', 'run'])"
 START_TIMEOUT_S = 20
 STOP_TIMEOUT_S = 15
 

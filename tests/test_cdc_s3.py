@@ -6,17 +6,21 @@ import threading
 import time
 
 import pytest
-from s3_server import URL as S3_URL
-from s3_server import s3_folder
-
-from pg2lake import copies, doctor, lakehouse, maintenance, runner, s3, s3_copies, storage
-from pg2lake.cdc import CDCError, destination, iceberg, state, versions
-from pg2lake.cdc.main import S3Unavailable
-from pg2lake.engines import ClickHouseEngine, DuckDBEngine
-from pg2lake.tableformats import iceberg_metadata_refs
 from test_app_cdc import app, click
 from test_app_history import go_to, open_page
 from test_cdc_postgres import FILL, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
+
+from pg2lake.cdc import CDCError, destination, iceberg, state, versions
+from pg2lake.cdc.main import S3Unavailable
+from pg2lake.copies import details, disk_use, lakehouse
+from pg2lake.copies.tableformats import iceberg_metadata_refs
+from pg2lake.doctor import health, maintenance
+from pg2lake.query import runner
+from pg2lake.query.engines import ClickHouseEngine, DuckDBEngine
+from pg2lake.storage import s3, s3_copies
+
+from s3_server import URL as S3_URL
+from s3_server import s3_folder
 
 pytestmark = pytest.mark.skipif(not (URL and S3_URL), reason="set PG2LAKE_TEST_CDC_PG and PG2LAKE_TEST_S3")
 
@@ -58,7 +62,7 @@ def test_a_table_lives_in_s3_and_can_be_repaired_and_moved(src, folder, tmp_path
     used = maintenance._referenced(table(src)) | iceberg_metadata_refs(table(src))
     assert {f"{place}/{n}" for n in s3.files(place)} == used | {f"{place}/mine.txt"}
 
-    facts = doctor.gather(table(src), name="t")
+    facts = health.gather(table(src), name="t")
     rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2})
     clean = [maintenance.Action("expire", "", "", {"retention_s": 0}), maintenance.Action("remove_orphans", "", "")]
     done = maintenance.apply(s, "t", [rewrite, *clean], retention_s=0)
@@ -68,9 +72,9 @@ def test_a_table_lives_in_s3_and_can_be_repaired_and_moved(src, folder, tmp_path
     assert versions.read(s, "t", kept.tables["t"].version, limit=9999).num_rows == 5000
 
     duck = DuckDBEngine(s)
-    copy = copies.list_copies(s, "t", duck)[0]
-    assert copy.ready and copy.path == place and copy.bytes > 0 and copies.download(duck, copy)[:4] == b"PAR1"
-    assert next(r for r in storage.report(s, "t") if r["format"] == "iceberg")["rows"] == 5003
+    copy = details.list_copies(s, "t", duck)[0]
+    assert copy.ready and copy.path == place and copy.bytes > 0 and details.download(duck, copy)[:4] == b"PAR1"
+    assert next(r for r in disk_use.report(s, "t") if r["format"] == "iceberg")["rows"] == 5003
     clickhouse = ClickHouseEngine(s)
     assert clickhouse.problems == {} and runner.missing_copies(
         {"clickhouse": clickhouse}, "SELECT * FROM t", ["clickhouse:iceberg"]) == {"clickhouse:iceberg": s3_copies.ONLY_DUCKDB}

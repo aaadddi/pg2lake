@@ -5,17 +5,17 @@ from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from test_app_cdc import click, live
+from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
 
 import pg2lake
 from pg2lake.cdc import change_log, history
-from pg2lake.config import make_settings
-from test_app_cdc import click, live
-from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
+from pg2lake.connection.config import make_settings
 
 
 def open_page(settings, path):
     """The real app with this connection open, on one page."""
-    at = AppTest.from_file(str(Path(pg2lake.__file__).with_name("app.py")), default_timeout=60)
+    at = AppTest.from_file(str(Path(pg2lake.__file__).parent / "ui" / "app.py"), default_timeout=60)
     at.session_state["settings"] = settings
     at.run()
     go_to(at, path)

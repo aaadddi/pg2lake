@@ -23,10 +23,10 @@ from contextlib import contextmanager
 
 import psycopg
 
-from .. import s3
-from ..catalog import is_s3
-from ..config import Settings, redact, source_id
-from ..doctor import parse_size
+from ..connection.config import Settings, redact, source_id
+from ..copies.catalog import is_s3
+from ..doctor.health import parse_size
+from ..storage import s3
 from . import change_log, history, iceberg, postgres, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
 from .destination import check_unused, prepare, resolve_folder, saved_folder
@@ -95,8 +95,8 @@ class CDC:
 
         `folder` is where the tables are written, by default the project's warehouse folder. For S3, give
         "s3://bucket/folder". The defaults of `every_s` and `target_file_size` depend on it (DESTINATIONS)."""
-        from .. import catalog
-        from ..lakehouse import list_tables
+        from ..copies import catalog
+        from ..copies.lakehouse import list_tables
 
         s, tables = self.settings, list(dict.fromkeys(tables))
         if format not in FORMATS:

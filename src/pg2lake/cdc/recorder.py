@@ -10,7 +10,7 @@ recover() repairs a capture that stopped in between, by comparing files with the
 import re
 from pathlib import Path
 
-from ..config import Settings
+from ..connection.config import Settings
 from . import change_log, history, versions
 from .history import DONE, INTERRUPTED, MANUAL, RUNNING, Snapshot, TableState
 

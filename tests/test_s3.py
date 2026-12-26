@@ -12,13 +12,18 @@ from pathlib import Path
 
 import duckdb
 import pytest
+
+from pg2lake.connection import config
+from pg2lake.connection.config import Settings
+from pg2lake.copies import catalog, details, disk_use, formats, tableformats
+from pg2lake.copies import destination as copy_destination
+from pg2lake.copies.export import PART_COL, source_query
+from pg2lake.query import runner
+from pg2lake.query.engines import ClickHouseEngine, DuckDBEngine
+from pg2lake.storage import s3, s3_copies
+
 from lake_fixture import ODD_NAMES, write_odd_names
 from s3_server import s3_folder
-
-from pg2lake import catalog, config, copies, copy_destination, formats, runner, s3, s3_copies, storage, tableformats
-from pg2lake.config import Settings
-from pg2lake.engines import ClickHouseEngine, DuckDBEngine
-from pg2lake.export import PART_COL, source_query
 
 URL = os.environ.get("PG2LAKE_TEST_S3")
 needs_s3 = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
@@ -111,7 +116,7 @@ def test_every_format_reads_back_exactly(settings, con, folder):
         assert duck.run("SELECT * FROM t LIMIT 1", fmt, runs=1).columns == ["id", "name", "day", "price"]     # no folder column
     assert leftovers(folder) == []                       # nothing temporary is left
     assert tableformats.status(settings, "t", "lance").ok
-    assert {r["format"] for r in storage.report(settings, "t")} == set(ON_S3)
+    assert {r["format"] for r in disk_use.report(settings, "t")} == set(ON_S3)
 
 
 @needs_s3
@@ -214,12 +219,12 @@ def test_looking_at_and_downloading_copies(settings, con, folder):
     convert(settings, con, folder, "parquet")
     convert(settings, con, folder, "lance")
     duck = DuckDBEngine(settings)
-    parquet, lance = copies.list_copies(settings, "t", duck)
+    parquet, lance = details.list_copies(settings, "t", duck)
     assert parquet.ready and str(parquet.path).startswith("s3://")
     assert parquet.bytes == sum(n for name, n in s3.files(parquet.path).items() if name.endswith(".parquet")) > 0
-    assert copies.preview(duck, parquet, 5).num_rows == 5
-    assert copies.download_name(parquet) == "t.parquet" and copies.download(duck, parquet)[:4] == b"PAR1"
-    names = zipfile.ZipFile(io.BytesIO(copies.download(duck, lance))).namelist()
+    assert details.preview(duck, parquet, 5).num_rows == 5
+    assert details.download_name(parquet) == "t.parquet" and details.download(duck, parquet)[:4] == b"PAR1"
+    names = zipfile.ZipFile(io.BytesIO(details.download(duck, lance))).namelist()
     assert any(n.startswith("t.lance/_versions/") for n in names) and any(n.startswith("t.lance/data/") for n in names)
 
 

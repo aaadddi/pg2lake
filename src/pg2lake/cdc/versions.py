@@ -5,11 +5,11 @@ A version can be opened until the retention removes it. `keep` protects one with
 
 import pyarrow as pa
 
-from .. import iceberg_files
-from ..config import Settings
-from ..duck import connect as connect_duckdb
-from ..duck import load_extension
-from ..lakehouse import get_catalog
+from ..connection.config import Settings
+from ..connection.duck import connect as connect_duckdb
+from ..connection.duck import load_extension
+from ..copies.lakehouse import get_catalog
+from ..storage import iceberg_files
 
 
 def _load(settings: Settings, table: str):

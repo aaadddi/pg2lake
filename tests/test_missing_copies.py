@@ -4,11 +4,14 @@ import sys
 
 import duckdb
 import pytest
-from lake_fixture import SOURCE, build_lake
 
-from pg2lake import benchmark, cli, lakehouse, runner, tableformats
-from pg2lake.compare import run_lakehouse
-from pg2lake.engines import DuckDBEngine
+from pg2lake.cli import main as cli
+from pg2lake.copies import lakehouse, tableformats
+from pg2lake.query import benchmark, runner
+from pg2lake.query.compare import run_lakehouse
+from pg2lake.query.engines import DuckDBEngine
+
+from lake_fixture import SOURCE, build_lake
 
 QUERY = "SELECT count(*) AS n FROM t"
 
@@ -23,7 +26,7 @@ def lake(tmp_path_factory):
     con.close()
     engines = {"duckdb": DuckDBEngine(s)}
     try:
-        from pg2lake.engines import ClickHouseEngine
+        from pg2lake.query.engines import ClickHouseEngine
 
         engines["clickhouse"] = ClickHouseEngine(s)
     except ImportError:
@@ -35,7 +38,7 @@ def _only_as_delta(settings, con):
     """Copy t to u (Parquet and Delta), then take t's Delta log away."""
     import shutil
 
-    from pg2lake import catalog, formats
+    from pg2lake.copies import catalog, formats
 
     dest = formats.location(settings.out_dir, "parquet", "u")
     rows = formats.write(con, "SELECT * FROM orc.t", "parquet", dest, 1024**3)

@@ -7,8 +7,9 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import pg2lake
-from pg2lake import config, connections, sources
-from pg2lake.config import make_settings
+from pg2lake import sources
+from pg2lake.connection import config, connections
+from pg2lake.connection.config import make_settings
 
 PG = os.environ.get("PG2LAKE_TEST_CDC_PG") or os.environ.get("PG2LAKE_TEST_PG")
 PW = "s3cret pw"
@@ -20,12 +21,12 @@ def folder(tmp_path, monkeypatch):
     for k in ("KIND", "PG_DSN", "PG_SCHEMA", "HOME", "OUT", "WAREHOUSE", "NAMESPACE"):
         monkeypatch.delenv(f"PG2LAKE_{k}", raising=False)
     monkeypatch.setattr(config, "_START_DIR", tmp_path)
-    monkeypatch.setattr("pg2lake.app_home._start", lambda: None)
+    monkeypatch.setattr("pg2lake.ui.views.home._start", lambda: None)
     return tmp_path
 
 
 def app():
-    at = AppTest.from_file(str(Path(pg2lake.__file__).with_name("app.py")), default_timeout=60)
+    at = AppTest.from_file(str(Path(pg2lake.__file__).parent / "ui" / "app.py"), default_timeout=60)
     at.run()
     assert not at.exception
     return at
@@ -109,7 +110,7 @@ def test_archive_and_restore(press, monkeypatch):
 
 def test_the_connection_from_the_settings_can_be_archived(monkeypatch, press):
     start = make_settings("postgresql://me@localhost:1/start", PW)
-    monkeypatch.setattr("pg2lake.app_home._start", lambda: start)
+    monkeypatch.setattr("pg2lake.ui.views.home._start", lambda: start)
     at = app()
     assert not any(b.label == "Remove" for b in at.button)
     click(at, "Archive")

@@ -18,7 +18,7 @@ a replication slot in Postgres, and drop() removes them.
 from pathlib import Path
 
 from . import sources
-from .config import Settings, describe, make_settings
+from .connection.config import Settings, describe, make_settings
 
 
 def connect(url: str | None = None, *, password: str | None = None, schema: str | None = None,
@@ -64,8 +64,8 @@ class Lake:
     def _open(self, engines) -> dict:
         """The requested engines, opened on first use and again after the copies change, also if another process changed
         them, such as `pg2lake cdc run`: an open engine keeps showing the version it was opened with."""
-        from . import catalog, lakehouse
-        from .engines import pick, open_engines
+        from .copies import catalog, lakehouse
+        from .query.engines import open_engines, pick
 
         copies = (lakehouse.versions(self.settings),
                   [(c.format, c.source_table, c.location, c.created_at) for c in catalog.current(self.settings.warehouse)])
@@ -102,9 +102,9 @@ class Lake:
         "all" leaves out formats that can't be kept in S3."""
         from dataclasses import asdict
 
-        from .copy_destination import formats_for
-        from .export import export_table
-        from .formats import get_format, parse_formats
+        from .copies.destination import formats_for
+        from .copies.export import export_table
+        from .copies.formats import get_format, parse_formats
 
         fmts = parse_formats(formats if isinstance(formats, str) else ",".join(formats))
         if formats == "all":
@@ -123,7 +123,7 @@ class Lake:
         """Make Iceberg and/or Delta tables over the Parquet copies (metadata only, no data copied)."""
         from dataclasses import asdict
 
-        from .tableformats import parse_registrable, register
+        from .copies.tableformats import parse_registrable, register
 
         tfs = parse_registrable(table_formats if isinstance(table_formats, str) else ",".join(table_formats))
         out = [asdict(register(self.settings, t, tf)) for t in self._targets(tables) for tf in tfs]
@@ -138,7 +138,7 @@ class Lake:
 
     def storage(self, table: str | None = None) -> list[dict]:
         """Bytes and number of files per format next to Postgres, per table (see storage.report)."""
-        from .storage import report
+        from .copies.disk_use import report
 
         return report(self.settings, table)
 
@@ -152,7 +152,7 @@ class Lake:
         couldn't be checked) or waiting. A replicated table is first brought up
         to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
         takes over `timeout_s` seconds, its status is waiting: try again. Every result is saved: see checks()."""
-        from .runner import all_keys, target_label, verify_all
+        from .query.runner import all_keys, target_label, verify_all
 
         eng = self._open(engines)
         have = {t for e in eng.values() for ts in e.targets.values() for t in ts}
@@ -171,8 +171,8 @@ class Lake:
     def checks(self, table: str | None = None, limit: int | None = None) -> list[dict]:
         """Saved results of verify, newest first: table, status, checked_at, seconds, position, version, and `copies` with
         the target, status and message of each."""
-        from . import checks
-        from .runner import target_label
+        from .query.runner import target_label
+        from .verify import checks
 
         return [{"table": c.table, "status": c.status, "checked_at": c.checked_at, "seconds": c.seconds,
                  "position": c.position, "version": c.version,
@@ -183,8 +183,8 @@ class Lake:
     def query(self, sql: str, engines: str | list[str] = "duckdb", targets: list[str] | None = None,
               runs: int = 3) -> list[dict]:
         """Run one SELECT on Postgres and on every copy: timings and whether each result matches."""
-        from .compare import check_sql
-        from .runner import all_keys, run_all, split_key, summary_rows
+        from .query.compare import check_sql
+        from .query.runner import all_keys, run_all, split_key, summary_rows
 
         eng = self._open(engines)
         keys = [k for k in all_keys(eng) if targets is None or split_key(k)[1] in targets]
@@ -202,7 +202,8 @@ class Lake:
 
     def doctor(self, table: str, **options) -> dict:
         """Health score, checks and recommendations for an Iceberg table (see doctor.diagnose)."""
-        from . import doctor, lakehouse
+        from .copies import lakehouse
+        from .doctor import health
 
         tbl = lakehouse.get_catalog(self.settings).load_table((self.settings.namespace, table))
-        return doctor.diagnose(doctor.gather(tbl, name=table), **options).to_dict()
+        return health.diagnose(health.gather(tbl, name=table), **options).to_dict()

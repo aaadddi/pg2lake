@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from pg2lake import cli, config, config_file, engines
-from pg2lake.config import NoDatabase, get_settings, make_settings, to_environment
+from pg2lake.cli import main as cli
+from pg2lake.connection import config, config_file
+from pg2lake.connection.config import NoDatabase, get_settings, make_settings, to_environment
+from pg2lake.query import engines
 
 PW = "p@ss'w:rd/ 1"
 FILE = f'''
