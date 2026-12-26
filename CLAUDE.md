@@ -18,25 +18,25 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - export: DuckDB postgres extension, `COPY ... (FILE_SIZE_BYTES, PARTITION_BY helper column __pg2lake_part)`
 - register: PyIceberg `add_files` (metadata only), SQLite catalog in `./warehouse`, namespace = Postgres schema
 - query: DuckDB views named like the Postgres tables over `iceberg_scan(metadata.json)`, so identical SQL runs on both
-- verify: every row hashed in DuckDB on both sides (`rowcheck.py`; any source kind) + totals per engine vs Postgres's own:
+- verify: every row hashed in DuckDB on both sides (`verify/rowcheck.py`; any source kind) + totals per engine vs Postgres's own:
   count + per-column sum/min/max/length/non-null; integers & decimals compared **exactly**
   (a float tolerance once hid a +1 change in a 22-billion sum)
-- doctor (`src/pg2lake/doctor.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
+- doctor (`src/pg2lake/doctor/health.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
   (small files 30, deletes 20, sort 20, partitions 15, snapshots 10, manifests 5) → 0–100 + recommendations.
   Tests in `tests/test_doctor.py` (`uv run pytest`); bounds cross-checked against Parquet footers via DuckDB.
 - Phase 1 done: `pg2lake convert --formats all` writes Parquet/ORC/Avro/Vortex/Lance/Arrow IPC to `out/<format>/<table>`
-  (Parquet moved from `out/<table>`), recorded in `warehouse/pg2lake.db` (`catalog.py`); `lakehouse.connect_all()` gives one
+  (Parquet moved from `out/<table>`), recorded in `warehouse/pg2lake.db` (`copies/catalog.py`); `lakehouse.connect_all()` gives one
   DuckDB connection with a schema per target (`orc.lineitem`, `iceberg.lineitem`, ...), switch with `SET search_path`.
   Known type changes live in `formats.TYPE_CHANGES`; `tests/test_formats.py` round-trips every format exactly.
 - Phase 2 (UI part) done: `runner.run_all()` runs a query on Postgres + chosen targets (warm-up run kept apart as
   `RunResult.cold`, then N runs → median/min/p95, match vs Postgres). UI tabs: Query (all targets), Formats (convert,
   catalog, verify), Iceberg layout. Writes are atomic (temp folder, swapped in on success). `pg2lake query` (CLI twin of the
   Query tab; `--format markdown|json|csv`, exit 1 on mismatch). Phase 2 complete.
-- Phase 3 done: `tableformats.py` registers the Parquet copy as Iceberg (add_files) and Delta (delta-rs in-place
+- Phase 3 done: `copies/tableformats.py` registers the Parquet copy as Iceberg (add_files) and Delta (delta-rs in-place
   convert, `_delta_log/` inside the Parquet folder), both on the same files; Lance is its own table format.
   `status()` = ok / not registered / stale (registered on an older Parquet conversion) / broken (files gone or
   resized); broken/stale tables are left out of `connect_all`. Registrations are in `warehouse/pg2lake.db`.
-- Phase 4 done: `engines.py` has a DuckDB engine (`connect_all`) and a ClickHouse engine (chDB, embedded): a database
+- Phase 4 done: `query/engines.py` has a DuckDB engine (`connect_all`) and a ClickHouse engine (chDB, embedded): a database
   per target with views over `file(...)` / `icebergLocal(...)`. Runner keys are `parquet` (DuckDB) or
   `clickhouse:parquet`; `unsupported_keys` lists pairs an engine can't read (ClickHouse: Lance, Vortex, Delta).
   `pg2lake query/verify --engines`, UI Engines picker, chart coloured by engine. Tests in `tests/test_engines.py`.
@@ -44,11 +44,11 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   reached over Spark Connect (`pyspark-client`, no Java on host). Offered only when port 15002 answers. Reads
   Parquet/ORC/Avro/Iceberg (metadata.json path)/Delta; temp views with the plain table names are re-pointed per target.
   Tests in `tests/test_spark.py` skip when the container is down.
-- Phase 6 done: `benchmark.py` runs every preset × engine × target (`runner.run_all` per query) and collects storage
+- Phase 6 done: `query/benchmark.py` runs every preset × engine × target (`runner.run_all` per query) and collects storage
   (catalog conversions + Iceberg/Delta metadata) and environment; saved as JSON in `pg2lake.db` table `benchmarks`.
   `pg2lake bench` exports to `benchmarks/<timestamp>/`; the UI Compare tab shows storage charts, a heatmap, and downloads.
 - Phase 7 done: small-files check also counts files that exist only because partitions are tiny (84 one-per-month
-  files: 90 → 60). `maintenance.py` = `plan()` (pure, `--dry-run`) + `apply()`: rewrite (scan with deletes applied,
+  files: 90 → 60). `doctor/maintenance.py` = `plan()` (pure, `--dry-run`) + `apply()`: rewrite (scan with deletes applied,
   sort, one transaction: coarser spec + sort order + properties + overwrite), expire, remove orphans in the table's own
   `data/` and `metadata/` only. Fingerprint before/after; on difference, drop + `register_table(old metadata.json)`.
   Results in `pg2lake.db` table `maintenance`. Re-register deletes `data/`. UI Doctor tab (replaced Iceberg layout).
@@ -56,77 +56,75 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - Phase 8 done (2026-12-16, new direction: a pip library for anyone's Postgres): `api.py` (`pg2lake.connect()` → `Lake`),
   `config.make_settings(url, password, schema, home)`, `--url/-W/--schema/--home` on every command, UI connection form
   (session only). Each database gets `pg2lake-data/<slug>/`; the local Docker Postgres keeps `./out` + `./warehouse`.
-  `catalog.claim` stops two databases sharing a folder. `storage.py` + Storage tab: size and file counts. UI tabs: Query,
+  `catalog.claim` stops two databases sharing a folder. `copies/disk_use.py` + Storage tab: size and file counts. UI tabs: Query,
   Storage, Benchmark (was Compare), Convert (was Formats), Doctor. Optional packages are extras: import them lazily.
 - UI (2026-12-18): sidebar navigation (`st.navigation`/`st.Page`, position sidebar) replaced the top `st.tabs`; the
   connection form moved out of a sidebar expander into its own full-page **Connectors** tab (status + reload stay as
   a condensed line in the sidebar, visible on every page). Connectors also shows placeholder cards for sources not
   built yet (Snowflake, BigQuery, Oracle, MongoDB). Branding: a GTA6-style gradient wordmark ("Dr. Lake") via
-  `st.logo` (`assets/logo.svg`, `assets/logo_icon.svg`; its `size="large"` preset is only 32px, pass pixel ints).
+  `st.logo` (`ui/assets/logo.svg`, `ui/assets/logo_icon.svg`; its `size="large"` preset is only 32px, pass pixel ints).
 - MySQL connector (2026-12-18): `sources/` package (`postgres.py` moved from the old `pg.py`, `mysql.py` new) -
-  one module per kind, dispatched by the new `Settings.kind`; `export.py`/`presets.py`/the CLI/UI go through
+  one module per kind, dispatched by the new `Settings.kind`; `copies/export.py`/`query/presets.py`/the CLI/UI go through
   `sources.*`, never a kind directly. `Settings.pg_dsn`/`pg_schema` renamed to `dsn`/`schema` (generic across
   kinds) in the same pass. MySQL needs **no new pip dependency**: DuckDB's `mysql_scanner`, once attached with
   no database named in the DSN, exposes every MySQL database as a schema (`src.<db>.<table>`, same shape as
   Postgres's `src.<schema>.<table>`) and its own `information_schema` through the attachment, so introspection
   (list_tables/columns/table_stats) runs through DuckDB too, not a second native client. Scope boundary, and it's
-  real: Convert/Register/Verify/Storage/the catalog work for either kind; Query/Benchmark (`compare.py`) still
+  real: Convert/Register/Verify/Storage/the catalog work for either kind; Query/Benchmark (`query/compare.py`) still
   only run live SQL against Postgres (`compare.LIVE_QUERY_KINDS`) - running arbitrary user SQL against a
   different dialect isn't a connector problem, it's a much bigger one. Oracle (no DuckDB scanner; would need
   python-oracledb + Instant Client) and MongoDB (schemaless; needs document-sampling schema inference) are
   genuinely different pipelines, not more `sources/*.py` modules - left as "coming soon" under New connection.
-  `src/pg2lake/*.py` is otherwise still flat (formats/engines/tableformats/etc.): reorganizing the rest the same
-  way is a reasonable separate follow-up, not bundled into this change.
 - CDC v1 (2026-12-23): `src/pg2lake/cdc/` (`main.py` CDC class, `postgres.py`, `pgoutput.py`, `batch.py`, `iceberg.py`,
   `state.py`), `pg2lake cdc check|init|run|status|snapshot|history|changes|set|drop`, `lake.cdc()`. Postgres → Iceberg on local disk. Slot first, then
   the snapshot at the slot's position (`SET TRANSACTION SNAPSHOT` through `postgres_query`), then peek WAL → fold per key →
-  copy-on-write commit that stores the LSN as a table property → confirm the slot. UI: `app_cdc.py` (Replication
+  copy-on-write commit that stores the LSN as a table property → confirm the slot. UI: `ui/views/replication.py` (Replication
   page: setup steps, then status); the UI never runs the loop inside itself. Engines rebuild when `lakehouse.versions()` changes.
   See `docs/cdc.md`.
-- UI home page (2026-12-23), replaces the Connectors page above: `app_home.py` lists connections; New connection = pick a
-  type, then details. Opening one sets `st.session_state.settings`; only then does `app.py` build the pages (Overview,
+- UI home page (2026-12-23), replaces the Connectors page above: `ui/views/home.py` lists connections; New connection = pick a
+  type, then details. Opening one sets `st.session_state.settings`; only then does `ui/app.py` build the pages (Overview,
   Convert, Replication, Query, Benchmark, Storage, Doctor; the live-SQL ones only for `LIVE_QUERY_KINDS`).
-  `connections.py` saves the list in `pg2lake-data/connections.json`, never a password. Tests: `tests/test_app_home.py`.
-- UI Tables page (2026-12-24): `copies.py` lists a table's copies with path, preview and download. Read copies by their full
+  `connection/connections.py` saves the list in `pg2lake-data/connections.json`, never a password. Tests: `tests/test_app_home.py`.
+- UI Tables page (2026-12-24): `copies/details.py` lists a table's copies with path, preview and download. Read copies by their full
   name (`iceberg."t"`).
   No warning banners for stale copies: a short status on the Overview, the explanation and Update button on Tables.
 - One UI pattern for every page (2026-12-24, the user asked for it): numbers first, lists as tables, details after a click.
-  See "Interface pattern" in `docs/architecture.md`; use `app_utils.figures/table_with_button/table_with_more` and `app_charts`.
+  See "Interface pattern" in `docs/architecture.md`; use `ui/parts/utils.py` (`figures`, `table_with_button`, `table_with_more`) and `ui/parts/charts.py`.
 - Snapshot history + change log (2026-12-24): `cdc/history.py` (records), `change_log.py` (Parquet in `warehouse/cdc-log/`:
   before/after, commit time, xid, LSN, raw pgoutput message), `versions.py` (Iceberg tags keep manual snapshots; every
   expiry must skip `refs`, PyIceberg raises on tagged ones), `recorder.py` (crash repair by table LSN), `background.py`
-  (schedule as its own process, started from the UI, stopped through a flag file). UI: `app_snapshots.py`, `app_changes.py`,
-  `app_cdc_setup.py`, `app_roadmap.py` ("Coming soon" per page; Postgres-only pages say so for MySQL). CLI: `cli_cdc.py`.
+  (schedule as its own process, started from the UI, stopped through a flag file). UI: `ui/views/snapshots.py`, `ui/views/changes.py`,
+  `ui/views/replication_setup.py`, `ui/parts/roadmap.py` ("Coming soon" per page; Postgres-only pages say so for MySQL). CLI: `cli/cdc.py`.
 - CDC without a primary key (2026-12-24): users can't be asked to change their schema. `keys[t] == []` means whole rows:
   `batch.row_counts` (row → copies added/removed) and `iceberg._rewrite_whole_rows`. Setup sets `REPLICA IDENTITY FULL`
   *before* publishing (else the app's updates fail) and `_undo` restores it after. Tests: `tests/test_cdc_no_key.py`.
 - CDC tables can live in any local folder (`Pipeline.folder`, `cdc/destination.py`): never assume `warehouse/<ns>/<table>`,
-  use the table's own location. `lakehouse.missing_tables` finds those whose disk is away; `app.py` `make_page` explains it.
-- Converted copies can live in any folder too (`copy_destination.py`, `options["folder"]`): use `Conversion.location`, never
-  `out_dir`. `formats.write` deletes its target, so `check_unused` must run first. `folders.py` has the shared path checks.
+  use the table's own location. `lakehouse.missing_tables` finds those whose disk is away; `ui/app.py` `make_page` explains it.
+- Converted copies can live in any folder too (`copies/destination.py`, `options["folder"]`): use `Conversion.location`, never
+  `out_dir`. `formats.write` deletes its target, so `check_unused` must run first. `storage/folders.py` has the shared path checks.
 - Tested on Postgres 16, TPC-H SF 0.1: lakehouse ~7× smaller, analytics 3–8× faster, indexed point lookup Postgres ~70× faster
 
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
 `docs/PROJECT.md` is the overview and holds the numbered known-issues list (K1...): update it when one is fixed or found.
 
-- Settings file (2026-12-25): `config_file.py` reads `pg2lake.toml` (ignored by Git; `pg2lake config --init`). Order: options,
+- Settings file (2026-12-25): `connection/config_file.py` reads `pg2lake.toml` (ignored by Git; `pg2lake config --init`). Order: options,
   `PG2LAKE_*`, file. No login or address of a database in the code: new secrets (S3, Snowflake) go in the file too. Its password
   is only used with its own `url`. The tests point `PG2LAKE_CONFIG` at an empty file (`tests/conftest.py`).
 
-- S3 copies (2026-12-25): `s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then the `aws` tool, then AWS's own chain) and
-  `s3_copies.py`. `Conversion.location` is then the text `s3://...`: never `Path()` it (it becomes `s3:/`), test `catalog.is_s3` first.
+- S3 copies (2026-12-25): `storage/s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then the `aws` tool, then AWS's own chain) and
+  `storage/s3_copies.py`. `Conversion.location` is then the text `s3://...`: never `Path()` it (it becomes `s3:/`), test `catalog.is_s3` first.
   Its files are in `options["files"]`. Only DuckDB reads them (`Engine.skipped` holds why the others don't); no Vortex or
   Delta there yet. Tests: `tests/test_s3.py` with `PG2LAKE_TEST_S3`.
-- CDC to S3 (2026-12-25): `cdc init --folder s3://...`. `iceberg_files.py` is the only way to an Iceberg table's files (`TableIO`,
+- CDC to S3 (2026-12-25): `cdc init --folder s3://...`. `storage/iceberg_files.py` is the only way to an Iceberg table's files (`TableIO`,
   `plain`, `let_read`, `sizes`, `listing`): never strip `file://` by hand. Catalog, plan and change log stay in `warehouse/`, so a
   commit is one local step. S3 trouble is `s3.explain(error)` → `S3Unavailable`, which `start()` retries. Defaults per place are in
   `cdc.main.DESTINATIONS`. `drop` must work while S3 is away. Tests: `tests/test_cdc_s3.py`; all CDC tests with `PG2LAKE_TEST_CDC_S3=1`.
 
 - Tables, History, archive (2026-12-26): New connection is an `st.dialog` driven by `home_view`; `Connection.archived`. The Tables
-  page queries any source kind through `source_query.py` (MySQL: `mysql_query.py`, sent to the server as written, attached
+  page queries any source kind through `sources/query.py` (MySQL: `sources/mysql_query.py`, sent to the server as written, attached
   *with* a database so names resolve). Kept apart from `compare.LIVE_QUERY_KINDS`: Query and Benchmark stay Postgres only.
   `_same_form` puts source values in the form copies hold: a new type needs a case in `tests/test_source_query.py`.
-  `app_history.py` reads the same change log as Changes. A test's `press` needs new modules listed in `tests/conftest.py`.
+  `ui/views/history.py` reads the same change log as Changes. A test's `press` needs new modules listed in `tests/conftest.py`.
 
 - Same-moment verify (2026-12-26): `cdc/moment.py`. A temporary slot gives (position, snapshot), `CDC.catch_up(position)` applies
   exactly that far, engines get the version through `Engine.show_version`. `VerifyResult.status`: matched, different, failed, waiting
@@ -134,8 +132,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   anything new that deletes a table's files must ask `state.being_read`. An open `Lake` reopens its engines when a copy changes.
   A test with an open write transaction holds up slots of tests running at the same time on that server.
 
-- Saved checks (2026-12-26): `runner.verify_all` saves each result through `checks.py` (table `checks` in pg2lake.db). `message` is
-  saved, `example` (real rows) never. `app_checks.py` is the Verify page; the Convert page only links to it. `checks.newest` drops a
+- Saved checks (2026-12-26): `runner.verify_all` saves each result through `verify/checks.py` (table `checks` in pg2lake.db). `message` is
+  saved, `example` (real rows) never. `ui/views/verify.py` is the Verify page; the Convert page only links to it. `checks.newest` drops a
   result older than its copy.
 
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
@@ -145,7 +143,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `Conversion.options["fingerprint"]`. When a copy differs, `rowcheck._what_changed` compares it with that: `outdated` (exit
   code 4) or `different`. Never hash the source in a second read. Tests: `tests/test_fingerprint.py`.
 
+- Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `doctor/`,
+  `cdc/`, `cli/`, `ui/` (`views/` = pages, `parts/` = shared pieces). Each `__init__.py` only describes its files: no imports there,
+  because modules of different folders import each other. Put new code in the folder of its job, not at the top.
+
 ## Gotchas learned
+- Never name a folder `pages/` next to `ui/app.py`: Streamlit treats its files as pages of its own.
 - DuckDB's Vortex reader remembers a file by its path for the whole process: never reuse a Vortex file name.
 - DuckDB's `mysql_query` can't be interrupted while MySQL works: the time limit is a `MAX_EXECUTION_TIME` hint (MariaDB ignores it).
 - DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.

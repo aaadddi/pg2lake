@@ -42,7 +42,7 @@ out as broken or stale. `--formats` and `--engines` narrow what is checked.
 ### Copies made once: which side changed?
 
 A copy made by `convert` stays as it was made, so it stops matching when the source changes. That is no fault of the copy, and
-`verify` tells the two apart. `convert` saves a fingerprint of the rows it writes (`fingerprint.py`), and when a copy doesn't
+`verify` tells the two apart. `convert` saves a fingerprint of the rows it writes (`verify/fingerprint.py`), and when a copy doesn't
 equal the source, the copy is compared with that:
 
 | The copy | Status | CLI exit code |
@@ -66,7 +66,7 @@ equal the source, the copy is compared with that:
 
 ### Saved results
 
-Every check is saved in `warehouse/pg2lake.db` (`checks.py`), whether it was started from the command line, Python or the
+Every check is saved in `warehouse/pg2lake.db` (`verify/checks.py`), whether it was started from the command line, Python or the
 interface: when, how long, the result of each copy and engine and, for a replicated table, the log position and Iceberg
 version. `pg2lake checks [TABLE]`, `Lake.checks()` and the interface's Verify page show them. The newest 500 per table are kept.
 
@@ -246,7 +246,7 @@ Every session (Postgres, DuckDB, ClickHouse, Spark) runs in UTC, because `date_t
 
 ## One query on the source and a copy (Tables page)
 
-`source_query.run_places` runs one query on the source, in its own SQL, and on copies with DuckDB, three times each. It
+`sources/query.py` (`run_places`) runs one query on the source, in its own SQL, and on copies with DuckDB, three times each. It
 reports the median times and compares the results as above. Results over 10,000 rows aren't compared.
 
 - **Values are put in the form copies hold** before comparing: `real` in single precision, `char(n)` without padding, `inet`

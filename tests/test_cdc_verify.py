@@ -8,16 +8,17 @@ from pathlib import Path
 
 import psycopg
 import pytest
-
-import pg2lake
-from pg2lake import lakehouse, runner
-from pg2lake.cdc import CDC, CDCError, iceberg, moment, postgres, state
-from pg2lake.cli import main
-from pg2lake.config import LOCAL_SPARK, spark_url
-from pg2lake.engines import spark_mounts, spark_reachable
 from test_app_cdc import click
 from test_app_history import open_page
 from test_cdc_postgres import FILL, S3, SIMPLE, URL, pytestmark, src  # noqa: F401  (src is a fixture)
+
+import pg2lake
+from pg2lake.cdc import CDC, CDCError, iceberg, moment, postgres, state
+from pg2lake.cli.main import main
+from pg2lake.connection.config import LOCAL_SPARK, spark_url
+from pg2lake.copies import lakehouse
+from pg2lake.query import runner
+from pg2lake.query.engines import spark_mounts, spark_reachable
 
 ENGINES = ["duckdb"] if S3 else ["duckdb", "clickhouse"]
 

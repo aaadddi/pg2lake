@@ -10,11 +10,12 @@ import json
 
 import duckdb
 import pytest
-from lake_fixture import ROWS, SOURCE, build_lake
 
-from pg2lake import benchmark, runner
-from pg2lake.compare import run_lakehouse
-from pg2lake.engines import DuckDBEngine
+from pg2lake.query import benchmark, runner
+from pg2lake.query.compare import run_lakehouse
+from pg2lake.query.engines import DuckDBEngine
+
+from lake_fixture import ROWS, SOURCE, build_lake
 
 QUERIES = {
     "Count: all rows": "SELECT count(*) AS n FROM t",
@@ -34,7 +35,7 @@ def bench(tmp_path_factory):
 
     engines = {"duckdb": DuckDBEngine(s)}
     try:
-        from pg2lake.engines import ClickHouseEngine
+        from pg2lake.query.engines import ClickHouseEngine
 
         engines["clickhouse"] = ClickHouseEngine(s)
     except ImportError:

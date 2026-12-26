@@ -13,7 +13,7 @@ except PackageNotFoundError:   # running from a source folder that was never ins
 
 def main(argv: list[str] | None = None) -> None:
     """The `pg2lake` command."""
-    from .cli import main as cli_main
+    from .cli.main import main as cli_main
 
     cli_main(argv)
 

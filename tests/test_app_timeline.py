@@ -3,11 +3,12 @@
 import time
 from datetime import datetime, timedelta
 
-from pg2lake.cdc import change_log
-from pg2lake.config import make_settings
 from test_app_cdc import click, live
 from test_app_history import go_to, metrics, open_page, text_of
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
+
+from pg2lake.cdc import change_log
+from pg2lake.connection.config import make_settings
 
 
 def listed(at):

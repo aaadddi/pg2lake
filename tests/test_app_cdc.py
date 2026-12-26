@@ -7,18 +7,18 @@ import time
 
 import pytest
 from psycopg.conninfo import conninfo_to_dict
-
-from pg2lake import lakehouse, storage
-from pg2lake.app_cdc_setup import DEFAULTS
-from pg2lake.cdc import CDCError, state
-from pg2lake.config import make_settings
 from test_cdc_postgres import FILL, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
+
+from pg2lake.cdc import CDCError, state
+from pg2lake.connection.config import make_settings
+from pg2lake.copies import disk_use, lakehouse
+from pg2lake.ui.views.replication_setup import DEFAULTS
 
 live = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 
 
 def test_run_command_has_no_password_and_connects_to_the_same_place(tmp_path):
-    from pg2lake.app_cdc import run_command
+    from pg2lake.ui.views.replication import run_command
 
     s = make_settings("postgresql://me%40x:se%20cret@db.example.com:5433/my%20db?sslmode=require", schema="Odd one",
                       home=tmp_path / "a b")
@@ -36,9 +36,10 @@ def app(settings):
 
     script = """
 import streamlit as st
-from pg2lake import app_cdc, sources
+from pg2lake import sources
+from pg2lake.ui.views import replication
 s = st.session_state.settings_
-app_cdc.render(s, sources.list_tables(s))
+replication.render(s, sources.list_tables(s))
 """
     at = AppTest.from_string(script, default_timeout=60)
     at.session_state["settings_"] = settings
@@ -85,13 +86,13 @@ def test_setup_run_and_stop(src):  # noqa: F811
     src.cdc.run_once()
     assert lakehouse.versions(s) != before                         # what makes the other pages reload
     src.same("t")
-    row = next(r for r in storage.report(s, "t") if r["format"] == "iceberg")
+    row = next(r for r in disk_use.report(s, "t") if r["format"] == "iceberg")
     assert row["rows"] == 5000 and row["smaller_than_postgres"] and "CDC" in row["options"]
 
     assert next(b for b in at.button if b.label == "Stop replicating").disabled
     at.checkbox[0].check().run()
     click(at, "Stop replicating")
-    row = next(r for r in storage.report(s, "t") if r["format"] == "iceberg")
+    row = next(r for r in disk_use.report(s, "t") if r["format"] == "iceberg")
     assert "no longer updated" in row["options"]                   # still listed
     assert src.slots() == 0 and any(b.label == "Set up replication" for b in at.button)
 
@@ -187,7 +188,7 @@ def test_the_whole_app_follows_changes_without_a_reload(src):  # noqa: F811
 
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
-    at = AppTest.from_file(str(Path(pg2lake.__file__).with_name("app.py")), default_timeout=60)
+    at = AppTest.from_file(str(Path(pg2lake.__file__).parent / "ui" / "app.py"), default_timeout=60)
     at.session_state["settings"] = src.lake.settings
 
     def count():

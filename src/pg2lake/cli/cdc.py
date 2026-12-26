@@ -1,0 +1,137 @@
+"""The `pg2lake cdc ...` commands: one function per action, called through run()."""
+
+import logging
+import signal
+import sys
+
+from .. import sources
+from ..cdc import CDC, change_log, history
+from ..cdc.pgoutput import lsn_to_str
+from ..connection.config import Settings
+from ..doctor.health import parse_duration
+from ..formatting import counted, duration_label, human, local_time
+
+WITH_TABLES = ("check", "init", "changes")       # the actions that take table names
+
+
+def run(settings: Settings, args) -> None:
+    """Run the action the user typed."""
+    if args.tables and args.action not in WITH_TABLES:
+        raise ValueError(f"`cdc {args.action}` takes no table names: it works on every replicated table")
+    ACTIONS[args.action](settings, args)
+
+
+def _check(settings: Settings, args) -> None:
+    """Is Postgres ready? Exit code 1 if not."""
+    checks = CDC(settings).check(args.tables or sources.list_tables(settings))
+    for check in checks:
+        print(f"{'✓' if check.ok else '✗'} {check.name}: {check.detail}")
+    if not all(check.ok for check in checks):
+        sys.exit(1)
+
+
+def _init(settings: Settings, args) -> None:
+    """Create the slot and take the first snapshot."""
+    cdc = CDC(settings)
+    schedule = {name: seconds for name, seconds in _schedule(args).items() if seconds is not None}
+    rows = cdc.init(args.tables, format=args.format, destination=args.destination, folder=args.folder,
+                    target_file_size=args.target_file_size, replace=args.replace, **schedule)
+    for table, count in rows.items():
+        print(f"✓ {table}: {count:,} rows in the first snapshot")
+    print(f"Created a publication and a replication slot in Postgres ({cdc.status()['slot']}).\n"
+          "Postgres now keeps its WAL until pg2lake reads it: run `pg2lake cdc run` regularly, "
+          "or `pg2lake cdc drop` when you no longer need it.")
+
+
+def _run(settings: Settings, args) -> None:
+    """Take scheduled snapshots until interrupted, or one with --once."""
+    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    cdc = CDC(settings)
+    if args.once:
+        _print_run(cdc.run_once())
+        return
+    for signal_number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signal_number, lambda *_: cdc.stop())
+    cdc.start(_print_run)
+
+
+def _print_run(result: dict | Exception) -> None:
+    """One line per changed table, then a summary. Connection errors are already logged."""
+    if isinstance(result, Exception):
+        return
+    for table, done in result["tables"].items():
+        print(f"✓ {table}: {counted(done['changes'], 'change')}, {counted(done['files_rewritten'], 'file')} rewritten, "
+              f"{human(done['bytes_written'])} written, {human(done['bytes_read'])} read")
+    print(f"{'Up to date' if result['tables'] else 'No changes'} after {result['seconds']:.1f} s; "
+          f"Postgres holds {human(result['held_bytes'])} of WAL", flush=True)
+
+
+def _status(settings: Settings, args) -> None:
+    """Position, WAL held and the last error. Exit code 1 if the slot is gone."""
+    now = CDC(settings).status()
+    print(f"{now['format']} in {now['folder']}, every {now['every_s']:g} s; slot {now['slot']} ({now['slot_state']})")
+    print("`cdc run` is running" if now["running"] else "`cdc run` is not running: nothing is applied until it is")
+    if now["last_error"]:
+        print(f"✗ last run failed: {now['last_error']['message']}\n"
+              f"  Until a run works, Postgres keeps its log: {human(now['held_bytes'])} so far")
+    print(f"at {now['position']}, {human(now['behind_bytes'])} of WAL behind; "
+          f"Postgres holds {human(now['held_bytes'])} for this slot")
+    for table, position in now["tables"].items():
+        print(f"  {table}: last change at {position}")
+    if now["slot_state"] in ("missing", "lost"):
+        sys.exit(1)
+
+
+def _snapshot(settings: Settings, args) -> None:
+    """Take a manual snapshot."""
+    snapshot = CDC(settings).snapshot(args.name)
+    print(f"✓ snapshot #{snapshot.id} at {local_time(snapshot.captured_at)}: {counted(snapshot.changes, 'new change')}")
+
+
+def _history(settings: Settings, args) -> None:
+    """List snapshots, newest first."""
+    for snapshot in history.snapshots(settings.warehouse, args.limit):
+        name = f"  {snapshot.name}" if snapshot.name else ""
+        print(f"#{snapshot.id}  {local_time(snapshot.captured_at)}  {snapshot.kind:9}  {counted(snapshot.changes, 'change')}  "
+              f"at {lsn_to_str(snapshot.position)}{name}")
+
+
+def _changes(settings: Settings, args) -> None:
+    """List the changes to one table, newest first."""
+    if len(args.tables) != 1:
+        raise ValueError("`cdc changes` needs one table name")
+    for change in change_log.read(settings, args.tables[0], args.snapshot, None, args.key, args.limit):
+        print(f"{local_time(change.committed_at)}  {change.operation:8}  key {change.key or '-'}  "
+              f"transaction {change.transaction_id}  at {lsn_to_str(change.lsn)}  snapshot #{change.snapshot_id}")
+        if change.operation == "update":
+            for column in change.changed_columns:
+                print(f"    {column}: {change.before[column]!r} -> {change.after[column]!r}")
+        elif change.before or change.after:
+            print(f"    {change.after or change.before}")
+
+
+def _set(settings: Settings, args) -> None:
+    """Change the schedule or how long history is kept."""
+    schedule = _schedule(args)
+    if all(seconds is None for seconds in schedule.values()):
+        raise ValueError("Say what to change: --every, --retention or --history")
+    saved = CDC(settings).configure(**schedule)
+    print(f"✓ a snapshot every {duration_label(saved.every_s)}; past data kept for "
+          f"{duration_label(saved.retention_s)}; change log kept for {duration_label(saved.history_s)}")
+
+
+def _drop(settings: Settings, args) -> None:
+    """Remove the slot and publication; the copies stay."""
+    for table in CDC(settings).drop():
+        print(f"✓ {table}: no longer updated; the Iceberg table stays")
+    print("Removed the publication and replication slot from Postgres.")
+
+
+def _schedule(args) -> dict[str, float | None]:
+    """The schedule options in seconds; None for those not given."""
+    given = {"every_s": args.every, "retention_s": args.retention, "history_s": args.history}
+    return {name: None if text is None else parse_duration(text) for name, text in given.items()}
+
+
+ACTIONS = {"check": _check, "init": _init, "run": _run, "status": _status, "snapshot": _snapshot,
+           "history": _history, "changes": _changes, "set": _set, "drop": _drop}

@@ -10,9 +10,11 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import pg2lake
+from pg2lake import sources
+from pg2lake.copies import catalog, details, formats
+from pg2lake.query.engines import DuckDBEngine
+
 from lake_fixture import CHECK, build_lake
-from pg2lake import catalog, copies, formats, sources
-from pg2lake.engines import DuckDBEngine
 
 ALL = ["iceberg", "delta", *formats.FORMATS]
 
@@ -31,11 +33,11 @@ def _reconvert(settings):
 def test_every_download_holds_the_whole_table(lake, tmp_path):
     settings, answer = lake
     duck = DuckDBEngine(settings)
-    found = copies.list_copies(settings, "t", duck)
+    found = details.list_copies(settings, "t", duck)
     assert [c.format for c in found] == ALL and all(c.ready and c.path.exists() and c.bytes for c in found)
     for c in found:
-        assert copies.preview(duck, c).num_rows == 100
-        name, data = copies.download_name(c), copies.download(duck, c)
+        assert details.preview(duck, c).num_rows == 100
+        name, data = details.download_name(c), details.download(duck, c)
         dest = tmp_path / "elsewhere" / c.format
         dest.mkdir(parents=True)
         if name.endswith(".zip"):
@@ -59,12 +61,12 @@ def test_an_outdated_copy_is_listed_but_never_read(lake):
     settings, _ = lake
     _reconvert(settings)
     duck = DuckDBEngine(settings)
-    by = {c.format: c for c in copies.list_copies(settings, "t", duck)}
+    by = {c.format: c for c in details.list_copies(settings, "t", duck)}
     assert [f for f, c in by.items() if not c.ready] == ["iceberg", "delta"]
     assert by["iceberg"].fixable and "re-converted" in by["iceberg"].detail
     for f in ("iceberg", "delta"):               # not quietly answered from another copy
         with pytest.raises(duckdb.CatalogException):
-            copies.preview(duck, by[f])
+            details.preview(duck, by[f])
     duck.close()
 
 
@@ -72,7 +74,7 @@ def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch, press):
     settings, _ = lake
     _reconvert(settings)
     monkeypatch.setattr(sources, "list_tables", lambda s: ["never_copied", "t"])
-    at = AppTest.from_file(str(Path(pg2lake.__file__).with_name("app.py")), default_timeout=60)
+    at = AppTest.from_file(str(Path(pg2lake.__file__).parent / "ui" / "app.py"), default_timeout=60)
     at.session_state["settings"] = replace(settings, dsn="host=localhost port=1 connect_timeout=1")
     at.run()
     assert not at.exception and not at.warning and not at.error

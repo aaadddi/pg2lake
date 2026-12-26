@@ -13,9 +13,9 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
-from ..config import Settings
-from ..duck import connect as connect_duckdb
-from ..export import _quote
+from ..connection.config import Settings
+from ..connection.duck import connect as connect_duckdb
+from ..copies.export import _quote
 from . import history
 from .batch import LoggedChange, TableBatch
 from .history import ChangeFile

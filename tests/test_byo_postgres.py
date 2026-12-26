@@ -76,7 +76,7 @@ def test_queries_match(lake):
 
 
 def test_generated_examples_run(lake):
-    from pg2lake import presets
+    from pg2lake.query import presets
 
     ex = presets.for_tables(lake.settings, ["Order Items", "events"])
     assert "Order Items: by Status" in ex and "events: per month" in ex

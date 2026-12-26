@@ -286,7 +286,7 @@ and with one file per month there are none. Files that are small only because th
 
 ### Fixing it: `--apply`
 
-`pg2lake doctor TABLE --dry-run` prints the plan; `--apply` runs it (`maintenance.py`):
+`pg2lake doctor TABLE --dry-run` prints the plan; `--apply` runs it (`doctor/maintenance.py`):
 
 1. **Rewrite** (when small files, deletes, sort, partitioning or manifests need it): read the current snapshot with
    deletes applied, sort it, and write it back near the target file size. In the same Iceberg transaction, it sets
@@ -468,29 +468,18 @@ The point lookup is the honest counterpoint: Postgres is built for it. Partition
 
 ```
 src/pg2lake/
-  cli.py        command-line interface
   api.py        the Python API: pg2lake.connect() and Lake
-  storage.py    disk use and number of files per format, next to Postgres
-  export.py     Postgres → any format (DuckDB postgres extension), recorded in the catalog
-  lakehouse.py  Iceberg catalog, register (PyIceberg add_files), DuckDB views over Iceberg
-  compare.py    run SQL on Postgres / DuckDB, compare results, verify queries
-  engines.py    query engines: DuckDB, ClickHouse (chDB), Spark (Spark Connect), one view per target and table
-  formats.py    writers per file format, how DuckDB reads each one, data vs metadata sizes
-  catalog.py    the pg2lake catalog (SQLite): every conversion and what it cost
-  rowcheck.py   row-by-row check of a copy against its source
-  runner.py     one query on Postgres + every engine × target: warm-up, N runs, median/min/p95, match
-  benchmark.py  every preset × engine × target + storage, saved in the catalog, exported as md/csv/json
-  tableformats.py register the Parquet copy as Iceberg / Delta, and check registered tables are intact
-  doctor.py     table health checks and score (Iceberg metadata only)
-  maintenance.py doctor --apply: plan, rewrite / expire / remove orphans, fingerprint proof, rollback
-  app_home.py   the interface's home page: connections, and making a new one
-  connections.py  the saved list of connections (no passwords)
-  copies.py     one table's copies: preview, files, download
-  app_*.py      the interface's other pages and helpers
-  cdc/          change data capture: Postgres WAL → Iceberg
-  sources/      one module per database: postgres.py (psycopg), mysql.py (through DuckDB)
-  presets.py    example queries
-  app.py        Streamlit interface
+  formatting.py times, sizes and counts as text
+  connection/   settings, pg2lake.toml, the saved connections, DuckDB connections
+  sources/      one module per database: postgres.py (psycopg), mysql.py (through DuckDB); queries on a source
+  storage/      where files live: a local folder or S3
+  copies/       source → any format, Iceberg / Delta registration, the catalog, size and files per format
+  verify/       row-by-row check of a copy, its fingerprint, saved results
+  query/        DuckDB, ClickHouse and Spark; one query everywhere, compared and timed; presets, benchmarks
+  doctor/       table health score, and applying its fixes
+  cdc/          replication from Postgres's log to Iceberg (docs/cdc.md)
+  cli/          the pg2lake command
+  ui/           the Streamlit interface: ui/app.py, views/ (pages), parts/ (shared pieces)
 docs/           architecture, formats, engines, verification
 docker-compose.yml  Spark Connect server (optional engine)
 website/        homepage and user guide for GitHub Pages (docs/*.md, put into layout.html by build.py)

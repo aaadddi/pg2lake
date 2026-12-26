@@ -62,20 +62,20 @@ same SQL on the source and on every engine × copy ─▶ results compared, medi
 
 | Module (`src/pg2lake/`) | Role |
 |---|---|
-| `config.py` | `Settings`; one data folder per database |
+| `connection/config.py` | `Settings`; one data folder per database |
 | `sources/` | One module per database kind (`postgres.py`, `mysql.py`), dispatched by `Settings.kind` |
-| `duck.py` | DuckDB connections and extension loading |
-| `export.py` | Builds the source query, runs the writer, records the conversion |
-| `formats.py` | One writer per file format, atomic swap, measuring, how DuckDB reads each |
-| `catalog.py` | The pg2lake catalog (SQLite): conversions and registrations |
-| `lakehouse.py` | Iceberg catalog and registration; DuckDB views over every copy |
-| `tableformats.py` | Register as Iceberg or Delta; `ok` / `stale` / `broken` status |
-| `engines.py` | DuckDB, ClickHouse and Spark behind one interface |
-| `compare.py`, `rowcheck.py`, `runner.py` | Run, time, compare; totals per column; row-by-row check |
-| `fingerprint.py` | The fingerprint of a table's rows, saved with each copy |
-| `doctor.py`, `maintenance.py` | Health score; plan, apply, verify, roll back |
-| `storage.py`, `benchmark.py`, `presets.py` | Size report, saved benchmarks, example queries |
-| `api.py`, `cli.py`, `app.py` | Python API, command line, Streamlit UI |
+| `connection/duck.py` | DuckDB connections and extension loading |
+| `copies/export.py` | Builds the source query, runs the writer, records the conversion |
+| `copies/formats.py` | One writer per file format, atomic swap, measuring, how DuckDB reads each |
+| `copies/catalog.py` | The pg2lake catalog (SQLite): conversions and registrations |
+| `copies/lakehouse.py` | Iceberg catalog and registration; DuckDB views over every copy |
+| `copies/tableformats.py` | Register as Iceberg or Delta; `ok` / `stale` / `broken` status |
+| `query/engines.py` | DuckDB, ClickHouse and Spark behind one interface |
+| `query/compare.py`, `verify/rowcheck.py`, `query/runner.py` | Run, time, compare; totals per column; row-by-row check |
+| `verify/fingerprint.py` | The fingerprint of a table's rows, saved with each copy |
+| `doctor/health.py`, `doctor/maintenance.py` | Health score; plan, apply, verify, roll back |
+| `copies/disk_use.py`, `query/benchmark.py`, `query/presets.py` | Size report, saved benchmarks, example queries |
+| `api.py`, `cli/main.py`, `ui/app.py` | Python API, command line, Streamlit UI |
 
 ## 4. Sources
 
@@ -214,7 +214,7 @@ the shorter one, only at 4 or more decimal places. Results over 10,000 rows are 
 
 | Check | What it compares | Computed by |
 |---|---|---|
-| Rows (`rowcheck.py`) | a hash of every whole row, added up over the table | DuckDB, reading both the source and the copy |
+| Rows (`verify/rowcheck.py`) | a hash of every whole row, added up over the table | DuckDB, reading both the source and the copy |
 | Totals (`compare.verify_sql`) | per column: sum, min/max, text length, true count, non-null count | Postgres itself, against each engine reading the copy |
 
 The row check finds a missing, extra, duplicated or changed row in any column, reports how many rows differ, and shows
@@ -284,9 +284,9 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
   `doctor`, `ui`. Bad input exits 2; a mismatch exits 1, a copy older than its source 4.
 - **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`, `checks`,
   `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
-- **UI:** the home page lists the connections (`app_home.py`, saved without passwords by `connections.py`). Opening one gives
+- **UI:** the home page lists the connections (`ui/views/home.py`, saved without passwords by `connection/connections.py`). Opening one gives
   Overview, Tables (columns, rows, a query on source and copies, files and downloads per copy), Replication, History, Snapshots,
-  Changes, Convert, Verify (each copy's last result, earlier checks), Storage, Doctor, Query and Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). Every page follows one pattern
+  Changes, Convert, Verify (each copy's last result, earlier checks), Storage, Doctor, Query and Benchmark, each ending with what is "Coming soon" there (`ui/parts/roadmap.py`). Every page follows one pattern
   ([architecture.md](architecture.md#interface-pattern)). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
 
 Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
