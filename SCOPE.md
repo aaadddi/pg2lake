@@ -76,7 +76,7 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
    Parquet and Iceberg targets.
 8. **Library for any Postgres.** ✓ Done: `pg2lake.connect(url, password=...)`, `--url` / `-W` on every command, a
    connection form in the UI, extras (`delta`, `lance`, `clickhouse`, `spark`, `ui`), portable types, storage and file
-   counts per format. Left: choose a licence and publish to PyPI.
+   counts per format. Licence: Apache 2.0. Left: publish to PyPI.
 9. **CDC:** inserts, updates and deletes in Postgres become queryable in the copies. Design below, not started.
 
 ## CDC design (phase 9, draft)

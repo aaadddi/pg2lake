@@ -447,6 +447,10 @@ tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
 ```
 
+## Licence
+
+[Apache License 2.0](LICENSE). You may use, change and redistribute pg2lake, also commercially, under its terms.
+
 ## Roadmap
 
 - [x] Export with target file size, partitioning, sorting

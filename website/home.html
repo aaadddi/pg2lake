@@ -112,7 +112,7 @@ $$ echo $$?
       <li>you need S3 or GCS as the destination. pg2lake writes to a local filesystem path only;</li>
       <li>you need latency in seconds or high update rates across a large table. CDC is copy-on-write, so one changed row rewrites its file (64 MB target);</li>
       <li>your tables are partitioned in Postgres and need CDC. They can be exported, not replicated;</li>
-      <li>you need a stable, licensed dependency today. This is alpha software, and no licence has been chosen yet.</li>
+      <li>you need a stable dependency today. This is alpha software: commands and on-disk layout can change.</li>
     </ul>
   </div>
 </section>

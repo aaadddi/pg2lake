@@ -3,6 +3,8 @@ name = "pg2lake"
 version = "0.1.0"
 description = "Copy Postgres tables into Parquet, ORC, Avro, Vortex, Lance, Iceberg and Delta, prove the copies are identical, and compare size, file count and query speed."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Aditya Kashyap", email = "kashyapadiaditya@gmail.com" }
 ]
