@@ -5,19 +5,19 @@ body { max-width: none; padding: 0; overflow-x: clip; }
 .top { position: absolute; inset: 0 0 auto; color: var(--plum); z-index: 1; }
 main h2 { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.08; letter-spacing: -.02em; margin-bottom: .75rem; }
 main section p { font-size: 1.15rem; }
-main section .small { font-size: .95rem; }
 main section .source { max-width: 44rem; margin: 1.25rem 0 0; font-size: .95rem; line-height: 1.5; color: var(--muted); }     /* where a number comes from */
 .source b { color: var(--ink); }
 
 .hero { padding: clamp(6.5rem, 13vw, 9rem) 1.25rem 0; text-align: center; color: var(--plum); background: var(--sunset) top / 100% calc(100% - clamp(11rem, 22vw, 18rem)) no-repeat; }
+.alpha { display: inline-block; margin: 0 0 1.5rem; padding: .35rem 1rem; border: 2px solid var(--plum); border-radius: 3rem; font-weight: 600; }
+main .alpha { font-size: 1rem; }
 .hero h1 { max-width: 17ch; margin: 0 auto 1.25rem; font-size: clamp(2.4rem, 7vw, 4.6rem); line-height: 1; letter-spacing: -.035em; text-wrap: balance; }
-.hero > p:first-of-type { max-width: 36rem; margin: 0 auto; font-size: clamp(1.1rem, 2vw, 1.35rem); line-height: 1.45; text-wrap: balance; }
+.hero .lead { max-width: 36rem; margin: 0 auto; font-size: clamp(1.1rem, 2vw, 1.35rem); line-height: 1.45; text-wrap: balance; }
 .hero img { display: block; width: min(68rem, 100%); margin: clamp(2.5rem, 6vw, 4rem) auto 0; border-radius: .9rem; box-shadow: 0 1.5rem 4rem rgb(43 10 34 / .4); }
 .hero .source { margin: 2.25rem auto 0; text-wrap: balance; }
 .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin: 2rem 0 0; }
 .button { padding: .85rem 1.6rem; border-radius: 3rem; border: 2px solid var(--plum); background: var(--plum); color: #fff; font-size: 1.05rem; font-weight: 600; text-decoration: none; }
 .button:hover { text-decoration: underline; }
-.button.plain { background: none; color: var(--plum); }
 
 .flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3rem; padding: clamp(3rem, 7vw, 5rem) 0; text-align: center; }
 .flow div { position: relative; }
@@ -56,8 +56,7 @@ main .scores .after .label { color: inherit; }
 .speed a { color: inherit; }
 
 .start { padding: clamp(3.5rem, 9vw, 7rem) 0 clamp(2rem, 5vw, 4rem); text-align: center; }
-.start .button { border-color: transparent; background: var(--sunset) border-box; color: var(--plum); }
-.start .small { margin: 1.75rem 0 0; color: var(--muted); }
+.start p { max-width: 38rem; margin-inline: auto; text-wrap: balance; }
 
 @media (max-width: 44rem) {
   .flow { grid-template-columns: minmax(0, 1fr); gap: 2.75rem; }
