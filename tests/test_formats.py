@@ -10,11 +10,12 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from lake_fixture import ODD_NAMES, write_odd_names
 
-from pg2lake import catalog, formats, lakehouse
-from pg2lake.config import Settings
-from pg2lake.export import source_query
+from pg2lake.connection.config import Settings
+from pg2lake.copies import catalog, formats, lakehouse
+from pg2lake.copies.export import source_query
+
+from lake_fixture import ODD_NAMES, write_odd_names
 
 ROWS = 20_000
 

@@ -10,9 +10,9 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from pg2lake import formats
-from pg2lake.engines import ClickHouseEngine, DuckDBEngine
-from pg2lake.runner import all_keys, make_key, split_key, target_label, unsupported_keys
+from pg2lake.copies import formats
+from pg2lake.query.engines import ClickHouseEngine, DuckDBEngine
+from pg2lake.query.runner import all_keys, make_key, split_key, target_label, unsupported_keys
 
 pytest.importorskip("chdb")
 
@@ -84,7 +84,7 @@ def test_iceberg_view_pins_current_snapshot(lake):
     if True:
         ddl = ch.session.query("SHOW CREATE TABLE iceberg.t", "TSVRaw").bytes().decode()
         assert ch.run("SELECT count(*) FROM t", "iceberg", runs=1).rows[0][0] == ROWS   # warehouse outside cwd
-        from pg2lake.lakehouse import get_catalog
+        from pg2lake.copies.lakehouse import get_catalog
 
         snap = get_catalog(s).load_table(("public", "t")).current_snapshot().snapshot_id
         assert f"iceberg_snapshot_id = {snap}" in ddl
@@ -111,7 +111,7 @@ def test_spark_mounts_understands_docker_desktop_paths(monkeypatch):
     import json
     import subprocess
 
-    from pg2lake import engines
+    from pg2lake.query import engines
 
     mounts = [{"Type": "bind", "Source": "/host_mnt/Users/me/out", "Destination": "/Users/me/out"},
               {"Type": "bind", "Source": "/Users/me/warehouse", "Destination": "/Users/me/warehouse"},
@@ -126,6 +126,6 @@ def test_clickhouse_survives_a_module_reload():
     import subprocess
     import sys
 
-    code = ("import importlib, pg2lake.engines as e; a = e._ch_session(); importlib.reload(e); "
+    code = ("import importlib, pg2lake.query.engines as e; a = e._ch_session(); importlib.reload(e); "
             "assert e._ch_session() is a")
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

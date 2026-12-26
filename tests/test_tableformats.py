@@ -12,9 +12,9 @@ import duckdb
 import pyarrow as pa
 import pytest
 
-from pg2lake import catalog, formats, lakehouse, tableformats
-from pg2lake.config import Settings
-from pg2lake.export import PART_COL, source_query
+from pg2lake.connection.config import Settings
+from pg2lake.copies import catalog, formats, lakehouse, tableformats
+from pg2lake.copies.export import PART_COL, source_query
 
 ROWS = 50_000
 SOURCE = f"""

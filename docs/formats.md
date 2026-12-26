@@ -55,14 +55,14 @@ be queried with a double quote in one, and DuckDB's Vortex writer changes a doub
    `_batches(con, query)` and use `_Roller` for numbered files. `dest` does not exist yet.
 3. Register the writer in `WRITERS`, and teach `duckdb_source` to read the format.
 4. If other engines can read it, add it to `CLICKHOUSE_FORMATS` or to the Spark loaders in
-   `engines.py`. Otherwise, add a reason to their `*_UNSUPPORTED` dicts.
+   `query/engines.py`. Otherwise, add a reason to their `*_UNSUPPORTED` dicts.
 5. `tests/test_formats.py` round-trips every entry of `FORMATS` automatically. If a type changes,
    add it to `TYPE_CHANGES`.
 
 ### Keeping copies in another folder
 
-Chosen on the Convert page, with `--folder`, or with `lake.convert(folder=...)`. The rules are in `copy_destination.py`, and
-the path checks shared with replication in `folders.py`.
+Chosen on the Convert page, with `--folder`, or with `lake.convert(folder=...)`. The rules are in `copies/destination.py`, and
+the path checks shared with replication in `storage/folders.py`.
 
 - The list of copies and the Iceberg metadata stay in `warehouse/`. Everything reads a copy from its recorded location.
 - Converting replaces everything at the target, so outside `out/` a place with files this project didn't write is refused.
@@ -73,7 +73,7 @@ the path checks shared with replication in `folders.py`.
 
 ### Copies in S3
 
-`s3://bucket/folder` instead of a path. `s3.py` talks to S3 through pyarrow, and `s3_copies.py` puts a copy there and reads it.
+`s3://bucket/folder` instead of a path. `storage/s3.py` talks to S3 through pyarrow, and `storage/s3_copies.py` puts a copy there and reads it.
 
 - **S3 can't rename**, so a copy can't be swapped in at once. It is written on this computer, uploaded to
   `<folder>/.pg2lake-upload-<id>/`, copied into position inside S3 under new names, and recorded in the catalog. Only then
@@ -81,7 +81,7 @@ the path checks shared with replication in `folders.py`.
 - **Lance** refers to its files by name, so they keep theirs. Its version file goes last: that makes the new copy current.
 - The catalog holds each file's name and size (`options["files"]`). Only those are read, and a copy whose files are gone or
   changed is reported instead of queried.
-- **Login:** `s3.py` asks the AWS tool (`aws configure export-credentials`) when no keys are set, because pyarrow, DuckDB and Lance
+- **Login:** `storage/s3.py` asks the AWS tool (`aws configure export-credentials`) when no keys are set, because pyarrow, DuckDB and Lance
   can't read an `aws login` themselves. Those keys last about 15 minutes: they are renewed in time, and `DuckDBEngine.refresh`
   opens the copies again. One file that takes longer than that to upload fails, and the earlier copy stays.
 - pyarrow can leave an empty `folder/` entry in a copy's folder. Readers ignore it.

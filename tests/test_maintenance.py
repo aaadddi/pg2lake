@@ -7,9 +7,11 @@ Iceberg and Delta on the same Parquet files, which is the setup --apply must nev
 import duckdb
 import pytest
 
+from pg2lake.copies import lakehouse, tableformats
+from pg2lake.doctor import health, maintenance
+from pg2lake.doctor.health import MB, DataFile, TableFacts, diagnose
+
 from lake_fixture import CHECK, build_lake
-from pg2lake import doctor, lakehouse, maintenance, tableformats
-from pg2lake.doctor import MB, DataFile, TableFacts, diagnose
 
 
 @pytest.fixture
@@ -23,7 +25,7 @@ def _iceberg(s):
 
 def _plan(s, **kw):
     tbl = _iceberg(s)
-    facts = doctor.gather(tbl, name="t")
+    facts = health.gather(tbl, name="t")
     return maintenance.plan(facts, diagnose(facts, **kw), **kw)
 
 

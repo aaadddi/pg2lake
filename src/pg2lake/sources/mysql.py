@@ -4,7 +4,7 @@ through DuckDB's `mysql_scanner` extension, attached as `src`.
 Unlike Postgres (sources/postgres.py), this needs no separate native client library: once
 attached, DuckDB exposes the server's own `information_schema` as `src.information_schema.*`,
 with each MySQL database showing up as a schema (`src.<database>.<table>`) - the same shape
-as Postgres's `src.<schema>.<table>`, so export.py doesn't need to special-case either kind.
+as Postgres's `src.<schema>.<table>`, so copies/export.py doesn't need to special-case either kind.
 
 A normalised DSN never names a database (one in the URL becomes `Settings.schema`): attaching the whole server (not one database) is what
 makes every database visible as a schema. `Settings.schema` is the chosen database name, used
@@ -17,8 +17,8 @@ from urllib.parse import unquote, urlsplit
 
 import duckdb
 
-from ..duck import connect as duckdb_connect
-from ..duck import load_extension
+from ..connection.duck import connect as duckdb_connect
+from ..connection.duck import load_extension
 from .column import Column
 
 LABEL = "MySQL"
@@ -306,5 +306,5 @@ def all_table_stats(settings) -> dict[str, tuple[int | None, int]]:
 def distinct_hint(settings, table: str) -> dict[str, int]:
     """MySQL has no fast, portable approx-distinct read without ANALYZE TABLE and version-
     dependent histogram stats (information_schema.COLUMN_STATISTICS, 8.0+ only). Returning
-    nothing just means auto-generated example queries skip that heuristic (presets.py)."""
+    nothing just means auto-generated example queries skip that heuristic (query/presets.py)."""
     return {}

@@ -3,14 +3,15 @@
 from pathlib import Path
 
 import pytest
-
-from pg2lake import catalog, copies, copy_destination, folders, storage
-from pg2lake.config import make_settings
-from pg2lake.engines import open_engines
-from pg2lake.runner import all_keys, verify_all
 from test_app_cdc import click, live
 from test_app_history import go_to, open_page
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
+
+from pg2lake.connection.config import make_settings
+from pg2lake.copies import catalog, destination, details, disk_use
+from pg2lake.query.engines import open_engines
+from pg2lake.query.runner import all_keys, verify_all
+from pg2lake.storage import folders
 
 
 def check_all(settings, *targets):
@@ -33,10 +34,10 @@ def test_every_format_works_in_another_folder(src, tmp_path):  # noqa: F811
     formats = ["parquet", "orc", "avro", "vortex", "lance", "arrow"]
     engines = check_all(s, *formats, "iceberg", "delta")
     assert not s.out_dir.exists() or not [p for p in s.out_dir.rglob("*") if p.is_file()]
-    listed = {c.format: c for c in copies.list_copies(s, "t", engines["duckdb"])}
+    listed = {c.format: c for c in details.list_copies(s, "t", engines["duckdb"])}
     assert all(listed[f].ready and listed[f].path.is_relative_to(folder) for f in formats)
-    assert all(copies.download(engines["duckdb"], c) for c in listed.values())
-    assert {r["format"] for r in storage.report(s, "t")} >= set(formats)
+    assert all(details.download(engines["duckdb"], c) for c in listed.values())
+    assert {r["format"] for r in disk_use.report(s, "t")} >= set(formats)
 
     # Without a choice the copy stays there; a new choice moves it and leaves the old files alone.
     src.sql("DELETE FROM t WHERE id = 1")
@@ -74,11 +75,11 @@ def test_files_of_others_are_never_replaced(src, tmp_path):  # noqa: F811
 
 def test_looking_creates_nothing(tmp_path):
     settings = make_settings("postgresql://u@localhost:1/db", home=tmp_path / "project")
-    assert copy_destination.last_folder(settings) == settings.out_dir
+    assert destination.last_folder(settings) == settings.out_dir
     assert folders.resolve_folder(settings, str(tmp_path / "new"), settings.out_dir) == (tmp_path / "new").resolve()
     with pytest.raises(ValueError, match="can't contain ="):              # engines would read it as a partition
         folders.resolve_folder(settings, str(tmp_path / "a=1"), settings.out_dir)
-    assert copy_destination.missing_copies(settings) == {} and not list(tmp_path.iterdir())
+    assert destination.missing_copies(settings) == {} and not list(tmp_path.iterdir())
 
 
 @live

@@ -15,9 +15,9 @@ import psycopg
 import pytest
 
 import pg2lake
-from s3_server import s3_folder
-
 from pg2lake.cdc import CDC, CDCError, iceberg, postgres, state
+
+from s3_server import s3_folder
 
 # With PG2LAKE_TEST_CDC_S3=1, every test here and in the files that import `src` keeps its tables on the S3 server of
 # test_s3.py (PG2LAKE_TEST_S3) instead of in the project's folder.
@@ -266,13 +266,14 @@ def test_doctor_and_register_know_about_replicated_tables(src):
     src.lake.convert("t")                              # a newer Parquet copy doesn't make this table stale
     with pytest.raises(ValueError, match="cdc drop"):
         src.lake.register("t", "iceberg")
-    from pg2lake import doctor, lakehouse, maintenance
+    from pg2lake.copies.details import lakehouse
+    from pg2lake.doctor import health, maintenance
 
     src.sql("UPDATE t SET v = 'x' WHERE id = 5")
     src.cdc.run_once()
     tbl = lakehouse.get_catalog(src.lake.settings).load_table((src.schema, "t"))
-    facts = doctor.gather(tbl, name="t")
-    r = maintenance.apply(src.lake.settings, "t", maintenance.plan(facts, doctor.diagnose(facts)))
+    facts = health.gather(tbl, name="t")
+    r = maintenance.apply(src.lake.settings, "t", maintenance.plan(facts, health.diagnose(facts)))
     assert r.verified and not r.rolled_back
     src.sql("UPDATE t SET v = 'y' WHERE id = 6")       # replication goes on after the rewrite
     src.cdc.run_once()

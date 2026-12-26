@@ -9,17 +9,20 @@ import threading
 import duckdb
 import psycopg
 import pytest
-
-import pg2lake
-from pg2lake import catalog, checks, fingerprint, formats, maintenance, tableformats
-from pg2lake.cli import main
-from pg2lake.export import export_table
-from pg2lake.rowcheck import DIFFERENT, MATCHED, OUTDATED
-from s3_server import s3_folder
 from test_app_cdc import live
 from test_cdc_postgres import FILL, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
 from test_checks import verify
 from test_verify import _overwrite, lake  # noqa: F401  (lake is a fixture)
+
+import pg2lake
+from pg2lake.cli.main import main
+from pg2lake.copies import catalog, formats, tableformats
+from pg2lake.copies.export import export_table
+from pg2lake.doctor import maintenance
+from pg2lake.verify import checks, fingerprint
+from pg2lake.verify.rowcheck import DIFFERENT, MATCHED, OUTDATED
+
+from s3_server import s3_folder
 
 MYSQL = os.environ.get("PG2LAKE_TEST_MYSQL")
 DAMAGE = "* REPLACE (CASE WHEN id = 7 THEN 'nameXX' ELSE name END AS name)"
@@ -59,11 +62,12 @@ def test_layout_does_not_matter(lake):  # noqa: F811
 def test_a_rewritten_iceberg_table_still_has_its_rows(lake):  # noqa: F811
     export_table(lake, "t", partition_by="day", transform="month")
     tableformats.register(lake, "t", "iceberg")
-    from pg2lake import doctor
-    from pg2lake.lakehouse import get_catalog
+    from pg2lake.copies.lakehouse import get_catalog
 
-    facts = doctor.gather(get_catalog(lake).load_table((lake.namespace, "t")), name="t")
-    done = maintenance.apply(lake, "t", maintenance.plan(facts, doctor.diagnose(facts)))
+    from pg2lake.doctor import health
+
+    facts = health.gather(get_catalog(lake).load_table((lake.namespace, "t")), name="t")
+    done = maintenance.apply(lake, "t", maintenance.plan(facts, health.diagnose(facts)))
     assert done.verified and not done.rolled_back
     change_source(lake, "DELETE FROM s.t WHERE id = 3")
     assert {r.key: r.status for r in verify(lake)}["iceberg"] == OUTDATED
@@ -185,7 +189,7 @@ def test_exit_codes(src, monkeypatch):  # noqa: F811
     with pytest.raises(SystemExit) as end:
         main(["verify", "t", "--engines", "duckdb", *where])
     assert end.value.code == 4
-    from pg2lake import cli
+    from pg2lake.cli import main as cli
 
     convert = cli.cmd_export
     monkeypatch.setattr(cli, "cmd_export", lambda args: (convert(args), src.sql("DELETE FROM t WHERE id = 2")))

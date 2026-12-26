@@ -13,8 +13,8 @@ import pytest
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.transforms import IdentityTransform
 
-from pg2lake import doctor
-from pg2lake.doctor import MB, DataFile, DeleteFile, TableFacts, diagnose, overlap
+from pg2lake.doctor import health
+from pg2lake.doctor.health import MB, DataFile, DeleteFile, TableFacts, diagnose, overlap
 
 DAY_MS = 86400_000
 NOW = 100 * DAY_MS
@@ -161,8 +161,8 @@ def test_sort_check_unjudged_without_key_does_not_count():
 
 
 def test_parse_helpers():
-    assert doctor.parse_size("16MB") == 16 * MB and doctor.parse_size("1.5 KB") == 1536
-    assert doctor.parse_duration("5d") == 5 * 86400 and doctor.parse_duration("0") == 0
+    assert health.parse_size("16MB") == 16 * MB and health.parse_size("1.5 KB") == 1536
+    assert health.parse_duration("5d") == 5 * 86400 and health.parse_duration("0") == 0
 
 
 # ---------------------------------------------------------------- real Iceberg tables
@@ -196,7 +196,7 @@ def test_appends_make_small_files_snapshots_manifests(catalog):
     tbl = catalog.create_table("ns.appends", schema=SCHEMA)
     for i in range(12):
         tbl.append(_batch(list(range(i * 100, i * 100 + 100))))
-    f = doctor.gather(catalog.load_table("ns.appends"))
+    f = health.gather(catalog.load_table("ns.appends"))
     assert len(f.data_files) == 12 and f.total_records == 1200
     assert len(f.snapshots) == 12 and len(f.manifests) == 12
 
@@ -218,7 +218,7 @@ def test_shuffled_appends_overlap(catalog):
     random.Random(1).shuffle(ids)
     for i in range(10):
         tbl.append(_batch(ids[i * 100:(i + 1) * 100]))
-    r = diagnose(doctor.gather(tbl), sort_key="id")
+    r = diagnose(health.gather(tbl), sort_key="id")
     assert check(r, "sort").details["key_fraction"] > 0.9
 
 
@@ -227,7 +227,7 @@ def test_partitioned_table(catalog):
     with tbl.update_spec() as spec:
         spec.add_field("g", IdentityTransform(), "g")
     tbl.append(pa.concat_tables([_batch([1, 2], "a"), _batch([3], "b"), _batch([4, 5, 6], "c")]))
-    f = doctor.gather(tbl)
+    f = health.gather(tbl)
     assert f.partition_fields == [("g", "identity")]
     assert sorted(d.partition for d in f.data_files) == [(("g", "a"),), (("g", "b"),), (("g", "c"),)]
     assert check(diagnose(f), "partitions").details["partitions"] == 3
@@ -235,5 +235,5 @@ def test_partitioned_table(catalog):
 
 def test_empty_table(catalog):
     tbl = catalog.create_table("ns.empty", schema=SCHEMA)
-    r = diagnose(doctor.gather(tbl))
+    r = diagnose(health.gather(tbl))
     assert r.score == 100 and r.overview["data_files"] == 0

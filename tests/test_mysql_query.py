@@ -3,8 +3,8 @@
 import duckdb
 import pytest
 
-from pg2lake import mysql_query
-from pg2lake.compare import UnsafeQuery
+from pg2lake.query.compare import UnsafeQuery
+from pg2lake.sources import mysql_query
 
 
 @pytest.mark.parametrize("mysql, expected", [

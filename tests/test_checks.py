@@ -5,13 +5,15 @@ import sqlite3
 import time
 
 import pytest
-
-from pg2lake import catalog, checks, runner, tableformats
-from pg2lake.cli import cmd_checks
-from pg2lake.engines import DuckDBEngine
-from pg2lake.export import export_table
-from pg2lake.rowcheck import DIFFERENT, FAILED, MATCHED, WAITING
 from test_verify import _overwrite, lake  # noqa: F401  (lake is a fixture)
+
+from pg2lake.cli.main import cmd_checks
+from pg2lake.copies import catalog, tableformats
+from pg2lake.copies.export import export_table
+from pg2lake.query import runner
+from pg2lake.query.engines import DuckDBEngine
+from pg2lake.verify import checks
+from pg2lake.verify.rowcheck import DIFFERENT, FAILED, MATCHED, WAITING
 
 
 def verify(s, table="t"):
@@ -68,7 +70,7 @@ def test_old_checks_of_the_same_table_are_removed(lake, monkeypatch):  # noqa: F
 
 
 def test_a_password_is_never_saved(tmp_path):
-    from pg2lake.config import make_settings
+    from pg2lake.connection.config import make_settings
 
     s = make_settings("postgresql://me@h/db", "hunter2222", home=tmp_path)
     checks.save(s, "t", [runner.VerifyResult("orc", FAILED, "can't connect: password=hunter2222 host=h")], 1.0)
@@ -88,7 +90,7 @@ def test_the_outcome_counts_even_if_it_cannot_be_saved(lake, monkeypatch):  # no
 def test_looking_creates_nothing_and_the_command_lists(lake, monkeypatch, capsys):  # noqa: F811
     from types import SimpleNamespace
 
-    monkeypatch.setattr("pg2lake.cli.get_settings", lambda: lake)
+    monkeypatch.setattr("pg2lake.cli.main.get_settings", lambda: lake)
     args = SimpleNamespace(table=None, limit=20)
     cmd_checks(args)
     assert "No checks" in capsys.readouterr().out and not (lake.warehouse / "pg2lake.db").exists()

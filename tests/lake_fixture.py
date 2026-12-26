@@ -8,9 +8,9 @@ from pathlib import Path
 
 import duckdb
 
-from pg2lake import catalog, formats, tableformats
-from pg2lake.config import Settings
-from pg2lake.export import PART_COL, source_query
+from pg2lake.connection.config import Settings
+from pg2lake.copies import catalog, formats, tableformats
+from pg2lake.copies.export import PART_COL, source_query
 
 ROWS = 30_000
 SOURCE = f"""

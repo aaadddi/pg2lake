@@ -1,9 +1,18 @@
-"""Times, durations and counts as text, the same in the command line and the interface."""
+"""Times, durations, sizes and counts as text, the same in the command line and the interface."""
 
 import time
 from datetime import UTC, datetime
 
 PERIODS = {"Last hour": 3600, "Last 24 hours": 86400, "Last 7 days": 7 * 86400, "All": None}
+
+
+def human(n: float) -> str:
+    """Bytes as a short human size: 512 B, 1.5 KB, 140.8 MB."""
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if abs(n) < 1024 or unit == "TB":
+            return f"{n:,.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return str(n)
 
 
 def counted(count: int, noun: str) -> str:

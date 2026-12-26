@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from pg2lake import catalog, cli
-from pg2lake.config import build_dsn, default_home, describe, make_settings, redact, source_id
+from pg2lake.cli import main as cli
+from pg2lake.connection.config import build_dsn, default_home, describe, make_settings, redact, source_id
+from pg2lake.copies import catalog
 
 PW = "p@ss'w:rd/ 1"
 
@@ -80,7 +81,7 @@ def test_cli_reports_an_unreachable_server(capsys):
 
 
 def test_timestamps_compare_as_moments():
-    from pg2lake.compare import _norm
+    from pg2lake.query.compare import _norm
 
     ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
     utc = dt.datetime(2024, 1, 1, 1, 0, tzinfo=dt.timezone.utc)

@@ -18,8 +18,8 @@ from dataclasses import dataclass, replace
 
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from ..config import Settings
-from ..lakehouse import get_catalog
+from ..connection.config import Settings
+from ..copies.lakehouse import get_catalog
 from . import postgres, state
 from .main import CDC, NotReady
 from .pgoutput import lsn_to_str

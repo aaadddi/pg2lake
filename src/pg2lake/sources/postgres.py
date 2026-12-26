@@ -196,7 +196,7 @@ def distinct_hint(settings, table: str) -> dict[str, int]:
 
 def attach(con: duckdb.DuckDBPyConnection, settings, read_only: bool = True) -> None:
     """ATTACH this Postgres database onto `con` as `src` (DuckDB's postgres_scanner)."""
-    from ..duck import load_extension
+    from ..connection.duck import load_extension
 
     load_extension(con, "postgres")
     mode = ", READ_ONLY" if read_only else ""

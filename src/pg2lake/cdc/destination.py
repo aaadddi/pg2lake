@@ -9,10 +9,10 @@ from pathlib import Path
 
 from pyiceberg.exceptions import NoSuchTableError
 
-from .. import folders, iceberg_files, s3
-from ..catalog import is_s3
-from ..config import Settings
-from ..lakehouse import get_catalog
+from ..connection.config import Settings
+from ..copies.catalog import is_s3
+from ..copies.lakehouse import get_catalog
+from ..storage import folders, iceberg_files, s3
 
 
 def resolve_folder(settings: Settings, text: str) -> Path | str:

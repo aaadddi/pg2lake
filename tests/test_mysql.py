@@ -14,7 +14,7 @@ import duckdb
 import pytest
 
 import pg2lake
-from pg2lake import catalog
+from pg2lake.copies import catalog
 from pg2lake.sources import mysql
 
 URL = os.environ.get("PG2LAKE_TEST_MYSQL")

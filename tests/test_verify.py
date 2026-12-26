@@ -9,11 +9,14 @@ from types import SimpleNamespace
 import duckdb
 import pytest
 
-from pg2lake import formats, maintenance, runner, sources, tableformats
-from pg2lake.compare import compare, verify_sql
-from pg2lake.config import Settings
-from pg2lake.engines import DuckDBEngine
-from pg2lake.export import export_table
+from pg2lake import sources
+from pg2lake.connection.config import Settings
+from pg2lake.copies import formats, tableformats
+from pg2lake.copies.export import export_table
+from pg2lake.doctor import maintenance
+from pg2lake.query import runner
+from pg2lake.query.compare import compare, verify_sql
+from pg2lake.query.engines import DuckDBEngine
 
 ROWS = """SELECT range::INTEGER AS id, (range * 10)::DECIMAL(12, 2) AS amt, 'name' || (range % 90 + 10) AS name,
     DATE '2024-01-01' + (range % 300)::INTEGER AS day, range::SMALLINT AS small, range / 7 AS ratio,

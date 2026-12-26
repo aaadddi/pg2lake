@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from pg2lake.compare import RunResult, compare
+from pg2lake.query.compare import RunResult, compare
 
 
 def res(*rows, cols=("x",)):

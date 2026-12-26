@@ -12,16 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from pg2lake.engines import spark_reachable
+from pg2lake.query.engines import spark_reachable
 
 pytest.importorskip("pyspark.sql.connect")
 if not spark_reachable():
     pytest.skip("Spark is not running (docker compose up -d spark)", allow_module_level=True)
 
-from lake_fixture import CHECK, ODD_NAMES, ROWS, build_lake  # noqa: E402
+from pg2lake.query.engines import SparkEngine  # noqa: E402
+from pg2lake.query.runner import all_keys, unsupported_keys  # noqa: E402
 
-from pg2lake.engines import SparkEngine  # noqa: E402
-from pg2lake.runner import all_keys, unsupported_keys  # noqa: E402
+from lake_fixture import CHECK, ODD_NAMES, ROWS, build_lake  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 

@@ -15,16 +15,18 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
-from .. import formats, iceberg_files, s3, sources
-from ..catalog import is_s3
-from ..config import Settings
-from ..duck import connect as connect_duckdb
-from ..duck import connect_with_source
-from ..export import _quote, portable_columns, source_query
-from ..lakehouse import CDC_POSITION as POSITION
-from ..lakehouse import CDC_SOURCE as SOURCE
-from ..lakehouse import drop_table, get_catalog, list_tables, register_table
-from ..lakehouse import versions as versions_now
+from .. import sources
+from ..connection.config import Settings
+from ..connection.duck import connect as connect_duckdb
+from ..connection.duck import connect_with_source
+from ..copies import formats
+from ..copies.catalog import is_s3
+from ..copies.export import _quote, portable_columns, source_query
+from ..copies.lakehouse import CDC_POSITION as POSITION
+from ..copies.lakehouse import CDC_SOURCE as SOURCE
+from ..copies.lakehouse import drop_table, get_catalog, list_tables, register_table
+from ..copies.lakehouse import versions as versions_now
+from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
 from .destination import s3_staging, staging_folder, table_folder
@@ -363,7 +365,7 @@ def _new_rows_sql(con, base: str | None, names: list[str], sql_types: list[str],
 
 def tidy(settings: Settings, table: str, retention_s: float) -> int:
     """Expire versions older than the retention and delete files nothing uses. Returns bytes freed."""
-    from ..maintenance import _remove_orphans
+    from ..doctor.maintenance import _remove_orphans
 
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     in_use = versions.protected(tbl)              # the current version, and those of kept snapshots

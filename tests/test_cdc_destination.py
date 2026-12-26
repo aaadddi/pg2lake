@@ -3,13 +3,14 @@
 from pathlib import Path
 
 import pytest
-
-from pg2lake import doctor, lakehouse, maintenance, storage
-from pg2lake.cdc import destination, iceberg, state
-from pg2lake.config import make_settings
 from test_app_cdc import app, click, live
 from test_app_history import go_to, open_page
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
+
+from pg2lake.cdc import destination, iceberg, state
+from pg2lake.connection.config import make_settings
+from pg2lake.copies import disk_use, lakehouse
+from pg2lake.doctor import health, maintenance
 
 
 @pytest.fixture
@@ -56,9 +57,9 @@ def test_everything_works_in_another_folder(src, tmp_path):  # noqa: F811
     files = [Path(t.file.file_path.removeprefix("file://")) for t in table.scan().plan_files()]
     assert files and all(f.is_relative_to(table_folder) for f in [*files, Path(table.metadata_location.removeprefix("file://"))])
     assert not (s.warehouse / s.namespace / "t").exists() and src.cdc.status()["folder"] == str(folder.resolve())
-    assert next(r for r in storage.report(s, "t") if r["format"] == "iceberg")["rows"] == 5000
-    facts = doctor.gather(table, name="t")
-    maintenance.apply(s, "t", maintenance.plan(facts, doctor.diagnose(facts), retention_s=0))
+    assert next(r for r in disk_use.report(s, "t") if r["format"] == "iceberg")["rows"] == 5000
+    facts = health.gather(table, name="t")
+    maintenance.apply(s, "t", maintenance.plan(facts, health.diagnose(facts), retention_s=0))
     src.sql("DELETE FROM t WHERE id = 1")
     src.check("t", engines="duckdb,clickhouse")
     from pg2lake.cdc import versions

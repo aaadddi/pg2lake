@@ -22,64 +22,67 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 
 ## Modules
 
-| Module | Role |
+Each folder's `__init__.py` lists its files. New code goes in the folder of its job; only `api.py` and `formatting.py`
+stay at the top.
+
+| Module (`src/pg2lake/`) | Role |
 |---|---|
 | `api.py` | The Python API: `pg2lake.connect()` returns a `Lake`. |
-| `config.py` | `Settings` from a URL and password (API, `--url`, UI form), then `PG2LAKE_*` variables, then `pg2lake.toml`; one folder per database; password redaction. |
-| `config_file.py` | The settings file `pg2lake.toml`: finding, checking and creating it (`pg2lake.example.toml` is the template). `cli_config.py` is `pg2lake config`. |
-| `storage.py` | Disk use and number of files per format, next to Postgres. |
-| `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
+| `connection/config.py` | `Settings` from a URL and password (API, `--url`, UI form), then `PG2LAKE_*` variables, then `pg2lake.toml`; one folder per database; password redaction. |
+| `connection/config_file.py` | The settings file `pg2lake.toml`: finding, checking and creating it (`pg2lake.example.toml` is the template). `cli/config.py` is `pg2lake config`. |
+| `connection/duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
+| `connection/connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
 | `sources/` | One module per database kind, dispatched by `Settings.kind`. `postgres.py`: psycopg connections, read-only, with a statement timeout. `mysql.py`: introspection through DuckDB's `mysql` extension. |
-| `duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
-| `export.py` | Source table → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
-| `formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
-| `catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
-| `lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
-| `tableformats.py` | Register the Parquet copy as Iceberg or Delta; `status()` decides whether a registered table is still safe to query. |
-| `engines.py` | Query engines: DuckDB, ClickHouse, Spark. See [engines.md](engines.md). |
-| `compare.py` | Running on Postgres and DuckDB, timing, result comparison, totals per column. See [verification.md](verification.md). |
-| `rowcheck.py` | Row-by-row check of a copy against its source, in DuckDB. |
-| `runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
-| `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
-| `maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
-| `folders.py` | Checks for folders a user chooses. |
-| `copy_destination.py` | Where converted copies go: the chosen folder, on this computer or in S3, or `out/`. |
-| `s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
-| `iceberg_files.py` | An Iceberg table's files, on this computer or in S3: reading, listing and deleting them. |
-| `s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
-| `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
-| `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
-| `app.py` | The Streamlit interface. |
-| `app_home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
-| `connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
-| `copies.py` | One table's copies for the Tables page: where they are, first rows, download. |
-| `app_cdc.py`, `app_cdc_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
-| `app_tables.py`, `app_table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
-| `source_query.py` | Behind that page: row counts, first rows, and one query on the source and on copies, compared. |
-| `mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
-| `fingerprint.py` | A hash over all rows of a table. `convert` saves it, so `verify` can tell a damaged copy from a source that changed. |
-| `checks.py`, `app_checks.py` | Saved results of `verify`; and the Verify page, which shows them and checks again. |
-| `app_history.py` | Its History page: the change log as a timeline, with filters. |
-| `app_snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
-| `app_changes.py`, `app_change_list.py`, `app_change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
-| `app_folder_picker.py` | A folder field with a "Browse" button. |
-| `app_convert_form.py` | The form on its Convert page. |
-| `app_missing_tables.py` | What pages show when a table's files can't be found, or S3 can't be used. |
-| `app_roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |
-| `app_charts.py` | The chart colours, the same on every page. |
-| `app_utils.py`, `formatting.py` | Helpers shared by the pages; times, durations and counts as text, also for the command line. |
-| `cli_cdc.py` | The `pg2lake cdc` commands, one function each. |
+| `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
+| `sources/mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
+| `storage/folders.py` | Checks for folders a user chooses. |
+| `storage/s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
+| `storage/iceberg_files.py` | An Iceberg table's files, on this computer or in S3: reading, listing and deleting them. |
+| `storage/s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
+| `copies/disk_use.py` | Disk use and number of files per format, next to Postgres. |
+| `copies/export.py` | Source table → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
+| `copies/formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
+| `copies/catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
+| `copies/lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
+| `copies/tableformats.py` | Register the Parquet copy as Iceberg or Delta; `status()` decides whether a registered table is still safe to query. |
+| `copies/destination.py` | Where converted copies go: the chosen folder, on this computer or in S3, or `out/`. |
+| `copies/details.py` | One table's copies for the Tables page: where they are, first rows, download. |
+| `verify/rowcheck.py` | Row-by-row check of a copy against its source, in DuckDB. |
+| `verify/fingerprint.py` | A hash over all rows of a table. `convert` saves it, so `verify` can tell a damaged copy from a source that changed. |
+| `verify/checks.py`, `ui/views/verify.py` | Saved results of `verify`; and the Verify page, which shows them and checks again. |
+| `query/engines.py` | Query engines: DuckDB, ClickHouse, Spark. See [engines.md](engines.md). |
+| `query/compare.py` | Running on Postgres and DuckDB, timing, result comparison, totals per column. See [verification.md](verification.md). |
+| `query/runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
+| `query/presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
+| `doctor/health.py` | Iceberg table health score from metadata only (README, "The doctor"). |
+| `doctor/maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
+| `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
+| `cli/main.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
+| `cli/cdc.py` | The `pg2lake cdc` commands, one function each. |
+| `ui/app.py` | The Streamlit interface. |
+| `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
+| `ui/views/replication.py`, `ui/views/replication_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
+| `ui/views/tables.py`, `ui/views/table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
+| `ui/views/history.py` | Its History page: the change log as a timeline, with filters. |
+| `ui/views/snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
+| `ui/views/changes.py`, `ui/views/change_list.py`, `ui/views/change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
+| `ui/views/convert_form.py` | The form on its Convert page. |
+| `ui/parts/folder_picker.py` | A folder field with a "Browse" button. |
+| `ui/parts/missing_tables.py` | What pages show when a table's files can't be found, or S3 can't be used. |
+| `ui/parts/roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |
+| `ui/parts/charts.py` | The chart colours, the same on every page. |
+| `ui/parts/utils.py`, `formatting.py` | Helpers shared by the pages; times, durations and counts as text, also for the command line. |
 
 ### Interface pattern
 
 Every page is built the same way. Use the shared helpers instead of drawing these again:
 
-- **Numbers first**, at most four: `app_utils.figures`.
+- **Numbers first**, at most four: `utils.figures`.
 - **Lists are tables.** With something behind a row: `table_with_button`, labelled "Details" (or "Open", "See changes").
   With many columns: `table_with_more` shows the main ones and a "Show all columns" switch.
 - **Details after a click**: the same page with a back button named after the list ("All tables", "All snapshots"), kept in
   `PAGE_VIEW_KEY`. Settings and background information go into closed expanders.
-- Sections use `st.subheader`; times `formatting.local_time` or `time_ago`; errors `show_error`; chart colours `app_charts`.
+- Sections use `st.subheader`; times `formatting.local_time` or `time_ago`; errors `show_error`; chart colours `ui/parts/charts.py`.
 
 ## On disk
 

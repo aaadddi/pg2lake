@@ -7,10 +7,10 @@ import time
 from datetime import UTC, datetime
 
 import pytest
+from test_cdc_postgres import FILL, SIMPLE, TYPES, URL, src  # noqa: F401  (src is a fixture)
 
 from pg2lake.cdc import CDCError, background, change_log, history, iceberg, postgres, state, versions
 from pg2lake.cdc.pgoutput import UNCHANGED
-from test_cdc_postgres import FILL, SIMPLE, TYPES, URL, src  # noqa: F401  (src is a fixture)
 
 pytestmark = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 
@@ -204,7 +204,8 @@ def test_background_run_follows_the_schedule_and_stops(src):  # noqa: F811
 
 
 def test_doctor_does_not_remove_a_kept_snapshot(src):  # noqa: F811
-    from pg2lake import doctor, lakehouse, maintenance
+    from pg2lake.copies.details import lakehouse
+    from pg2lake.doctor import health, maintenance
 
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
@@ -213,14 +214,14 @@ def test_doctor_does_not_remove_a_kept_snapshot(src):  # noqa: F811
         src.sql(f"UPDATE t SET v = '{i}' WHERE id = 1")
         src.cdc.run_once()
     settings = src.lake.settings
-    facts = doctor.gather(lakehouse.get_catalog(settings).load_table((src.schema, "t")), name="t")
-    maintenance.apply(settings, "t", maintenance.plan(facts, doctor.diagnose(facts), retention_s=0))
+    facts = health.gather(lakehouse.get_catalog(settings).load_table((src.schema, "t")), name="t")
+    maintenance.apply(settings, "t", maintenance.plan(facts, health.diagnose(facts), retention_s=0))
     assert versions.read(settings, "t", kept.tables["t"].version, limit=10_000).num_rows == 5000
     assert len(versions.available(settings, "t")) == 2                # the kept one and the current one
 
 
 def test_command_line(src, capsys):  # noqa: F811
-    from pg2lake.cli import main
+    from pg2lake.cli.main import main
 
     src.sql(SIMPLE, FILL)
     settings = src.lake.settings
