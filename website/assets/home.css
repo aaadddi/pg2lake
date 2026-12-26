@@ -14,7 +14,7 @@ main .alpha { font-size: 1rem; }
 .hero img { display: block; width: min(68rem, 100%); margin: clamp(2.5rem, 6vw, 4rem) auto 0; border-radius: .9rem; border: 1px solid var(--rule); }
 .hero .source { margin: 2.25rem auto 0; text-wrap: balance; }
 .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin: 2rem 0 0; }
-.button { padding: .85rem 1.6rem; border-radius: 3rem; background: var(--ink); color: var(--bg); font-size: 1.05rem; font-weight: 600; text-decoration: none; }
+.button { padding: .85rem 1.6rem; border-radius: 3rem; background: var(--accent); color: #fff; font-size: 1.05rem; font-weight: 600; text-decoration: none; }
 .button:hover { text-decoration: underline; }
 
 .what { padding: clamp(3.5rem, 8vw, 6rem) 0 clamp(2rem, 5vw, 3rem); text-align: center; }
@@ -43,22 +43,22 @@ main .card .label { font-size: 1rem; color: var(--muted); }
 .line { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .8rem 0; border-bottom: 1px solid var(--rule); }
 .line b { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
 .line s { font-weight: 400; color: var(--muted); }
-.wrong b { padding: 0 .5rem; border-radius: .4rem; background: #f9dfd6; color: #8c2f16; }
+.wrong b { padding: 0 .5rem; border-radius: .4rem; background: #f8e4df; color: #a14a35; }
 main .card .result { padding-top: 1rem; font-size: 1.05rem; font-weight: 600; }
 .good::before { content: "✓ "; }
 .scores { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 0; background: none; text-align: center; }
 .scores div { padding: 1.75rem 1rem; border-radius: 1.25rem; background: var(--code); }
 .scores b { display: block; font-size: clamp(3.5rem, 9vw, 5.5rem); line-height: 1.1; letter-spacing: -.04em; }
-.scores .after { background: var(--ink); color: var(--bg); }
+.scores .after { background: var(--accent); color: #fff; }
 main .scores .after .label { color: inherit; }
 
 .speed { margin-top: clamp(3rem, 7vw, 5rem); padding: clamp(3rem, 8vw, 6rem) 0; background: var(--code); }
-.speed h2 { font-size: clamp(3.2rem, 12vw, 7.5rem); line-height: .95; letter-spacing: -.05em; }
+.speed h2 { font-size: clamp(3.2rem, 12vw, 7.5rem); line-height: .95; letter-spacing: -.05em; color: var(--accent); }
 .speed dl { margin: 2rem 0; }
 .speed dl div { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; padding: .4rem 0; font-size: 1.1rem; }
 .speed dd { display: flex; align-items: center; gap: .9rem; margin: 0; font-size: 1.35rem; font-weight: 700; white-space: nowrap; }
-.speed i { height: 2.75rem; border-radius: .4rem; background: var(--rule); }
-.speed .copied i { flex: none; background: var(--ink); }
+.speed i { height: 2.75rem; border-radius: .4rem; background: #cfd4da; }
+.speed .copied i { flex: none; background: var(--accent); }
 
 .start { padding: clamp(3.5rem, 9vw, 7rem) 0 clamp(2rem, 5vw, 4rem); text-align: center; }
 .start p { max-width: 38rem; margin-inline: auto; text-wrap: balance; }

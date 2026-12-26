@@ -61,8 +61,9 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - UI (2026-12-18): sidebar navigation (`st.navigation`/`st.Page`, position sidebar) replaced the top `st.tabs`; the
   connection form moved out of a sidebar expander into its own full-page **Connectors** tab (status + reload stay as
   a condensed line in the sidebar, visible on every page). Connectors also shows placeholder cards for sources not
-  built yet (Snowflake, BigQuery, Oracle, MongoDB). Branding: only the name pg2lake; a plain black or white logo, a database holding a lake
-  (`ui/assets/logo.svg`, `logo_icon.svg`, and `_dark`). The user wants it simple: no gradients or brand colours, website too. `st.logo` takes pixel ints.
+  built yet (Snowflake, BigQuery, Oracle, MongoDB). Branding: only the name pg2lake; a plain grey logo, a database holding a lake
+  (`ui/assets/logo.svg`, `logo_icon.svg`, and `_dark`). The user wants it simple: white, soft greys and one
+  muted blue on the website, no gradients, no stark black and white. `st.logo` takes pixel ints.
 - MySQL connector (2026-12-18): `sources/` package (`postgres.py` moved from the old `pg.py`, `mysql.py` new) -
   one module per kind, dispatched by the new `Settings.kind`; `copies/export.py`/`query/presets.py`/the CLI/UI go through
   `sources.*`, never a kind directly. `Settings.pg_dsn`/`pg_schema` renamed to `dsn`/`schema` (generic across

@@ -1,10 +1,7 @@
-/* Shared by every page. Black, white and grey; colour only marks a wrong value. The landing page adds home.css. */
+/* Shared by every page. White and soft greys, with one blue accent. There is no dark version, on purpose. The landing page adds home.css. */
 :root {
-  --bg: #fff; --ink: #111; --muted: #595959; --rule: #cfcfcf; --code: #f3f3f3;
-  --link: #111;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #141414; --ink: #f2f2f2; --muted: #a8a8a8; --rule: #3a3a3a; --code: #1f1f1f; --link: #f2f2f2; }
+  color-scheme: light;
+  --bg: #fff; --ink: #3d434a; --muted: #6a7078; --rule: #dde0e4; --code: #f5f6f8; --accent: #4a6fa5; --link: var(--accent);
 }
 * { box-sizing: border-box; min-width: 0; }
 html { scroll-padding-top: 1rem; -webkit-text-size-adjust: 100%; }
@@ -42,11 +39,11 @@ footer { display: flex; gap: 1.4rem; border-top: 1px solid var(--rule); padding:
 .table { overflow-x: auto; margin: 0 0 1rem; }
 table { border-collapse: collapse; width: 100%; font-size: .93rem; }
 th, td { text-align: left; vertical-align: top; padding: .45rem 1.25rem .45rem 0; border-bottom: 1px solid var(--rule); }
-thead th { border-bottom-color: var(--ink); font-size: .87rem; }
+thead th { border-bottom-color: var(--muted); font-size: .87rem; }
 tbody th { font-weight: 700; }
 
 /* Documentation */
-.docs { display: grid; grid-template-columns: 11.5rem minmax(0, 45rem) 11rem; gap: 3rem; padding-top: 1.75rem; border-top: 1px solid var(--ink); }
+.docs { display: grid; grid-template-columns: 11.5rem minmax(0, 45rem) 11rem; gap: 3rem; padding-top: 1.75rem; border-top: 1px solid var(--rule); }
 .menu, .contents { position: sticky; top: 1.5rem; align-self: start; font-size: .92rem; }
 .menu p, .menu-small p, .contents p { font-weight: 700; margin: 0 0 .25rem; }
 .menu ul, .menu-small ul, .contents ul { list-style: none; padding: 0; margin: 0 0 1.25rem; }
