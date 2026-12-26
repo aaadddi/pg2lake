@@ -332,7 +332,7 @@ def test_a_date_iceberg_cannot_store_is_named(src):
         src.cdc.init(["t"])
     assert src.slots() == 0
     src.sql("DELETE FROM t")
-    src.cdc.init(["t"], replace=True)
+    src.cdc.init(["t"])                                # nothing is left in the way
     for bad in ("infinity", "0044-03-15 BC"):
         src.sql(f"INSERT INTO t VALUES (2, '{bad}')")
         with pytest.raises(ValueError, match="t holds a value Iceberg can't store"):

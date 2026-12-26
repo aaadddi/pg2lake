@@ -78,15 +78,17 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
         staged, data = s3_staging(settings, folder, table), f"{location}/data/{name}"
         files = list(s3.files(staged))
         s3.copy(staged, data, {f: f for f in files})
-        with formats.storable(table, "Iceberg"):
-            register_table(settings, table, in_s3=[f"{data}/{f}" for f in files], location=location)
+        register_table(settings, table, in_s3=[f"{data}/{f}" for f in files], location=location)
         s3.delete_folder(staged)
     else:
         data = location / "data" / name
         data.parent.mkdir(parents=True, exist_ok=True)
         staging_folder(settings, folder, table).rename(data)
-        with formats.storable(table, "Iceberg"):
+        try:
             register_table(settings, table, source_dir=data, location=location)
+        except BaseException:           # the files would look like someone else's when trying again
+            shutil.rmtree(data, ignore_errors=True)
+            raise
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     with tbl.transaction() as tx:
         tx.set_properties({
