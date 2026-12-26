@@ -1,22 +1,20 @@
 /* The landing page only; colours and basics come from style.css. */
 body { max-width: none; padding: 0; overflow-x: clip; }
 .top, .what, .who, .uses, .benefit, .speed > div, .start, footer { width: min(72rem, 100% - 2.5rem); margin-inline: auto; }
-.top { position: absolute; inset: 0 0 auto; color: #fff; z-index: 1; }
-.top img { filter: brightness(0) invert(1); }      /* the logo in white */
 main h2 { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.08; letter-spacing: -.02em; margin-bottom: .75rem; }
 main section p { font-size: 1.15rem; }
 main section .source { max-width: 44rem; margin: 1.25rem 0 0; font-size: .95rem; line-height: 1.5; color: var(--muted); }     /* where a number comes from */
 .source b { color: var(--ink); }
 
-.hero { padding: clamp(6.5rem, 13vw, 9rem) 1.25rem 0; text-align: center; color: #fff; background: linear-gradient(var(--deep), var(--deep)) top / 100% calc(100% - clamp(11rem, 22vw, 18rem)) no-repeat; }
-.alpha { display: inline-block; margin: 0 0 1.5rem; padding: .35rem 1rem; border: 1px solid rgb(255 255 255 / .45); border-radius: 3rem; }
+.hero { padding: clamp(2.5rem, 7vw, 5rem) 1.25rem 0; text-align: center; }
+.alpha { display: inline-block; margin: 0 0 1.5rem; padding: .35rem 1rem; border: 1px solid var(--rule); border-radius: 3rem; color: var(--muted); }
 main .alpha { font-size: 1rem; }
 .hero h1 { max-width: 19ch; margin: 0 auto 1.25rem; font-size: clamp(2.2rem, 6.2vw, 4.2rem); line-height: 1; letter-spacing: -.035em; text-wrap: balance; }
 .hero .lead { max-width: 42rem; margin: 0 auto; font-size: clamp(1.1rem, 2vw, 1.35rem); line-height: 1.45; text-wrap: balance; }
-.hero img { display: block; width: min(68rem, 100%); margin: clamp(2.5rem, 6vw, 4rem) auto 0; border-radius: .9rem; box-shadow: 0 1.5rem 4rem rgb(5 30 36 / .35); }
+.hero img { display: block; width: min(68rem, 100%); margin: clamp(2.5rem, 6vw, 4rem) auto 0; border-radius: .9rem; border: 1px solid var(--rule); }
 .hero .source { margin: 2.25rem auto 0; text-wrap: balance; }
 .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin: 2rem 0 0; }
-.button { padding: .85rem 1.6rem; border-radius: 3rem; background: #fff; color: var(--deep); font-size: 1.05rem; font-weight: 600; text-decoration: none; }
+.button { padding: .85rem 1.6rem; border-radius: 3rem; background: var(--ink); color: var(--bg); font-size: 1.05rem; font-weight: 600; text-decoration: none; }
 .button:hover { text-decoration: underline; }
 
 .what { padding: clamp(3.5rem, 8vw, 6rem) 0 clamp(2rem, 5vw, 3rem); text-align: center; }
@@ -51,19 +49,16 @@ main .card .result { padding-top: 1rem; font-size: 1.05rem; font-weight: 600; }
 .scores { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 0; background: none; text-align: center; }
 .scores div { padding: 1.75rem 1rem; border-radius: 1.25rem; background: var(--code); }
 .scores b { display: block; font-size: clamp(3.5rem, 9vw, 5.5rem); line-height: 1.1; letter-spacing: -.04em; }
-.scores .after { background: var(--deep); color: #fff; }
+.scores .after { background: var(--ink); color: var(--bg); }
 main .scores .after .label { color: inherit; }
 
-.speed { margin-top: clamp(3rem, 7vw, 5rem); padding: clamp(3rem, 8vw, 6rem) 0; background: var(--deep); color: #fff; }
+.speed { margin-top: clamp(3rem, 7vw, 5rem); padding: clamp(3rem, 8vw, 6rem) 0; background: var(--code); }
 .speed h2 { font-size: clamp(3.2rem, 12vw, 7.5rem); line-height: .95; letter-spacing: -.05em; }
 .speed dl { margin: 2rem 0; }
 .speed dl div { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; padding: .4rem 0; font-size: 1.1rem; }
 .speed dd { display: flex; align-items: center; gap: .9rem; margin: 0; font-size: 1.35rem; font-weight: 700; white-space: nowrap; }
-.speed i { height: 2.75rem; border-radius: .4rem; background: #5d8189; }
-.speed .copied i { flex: none; background: #8fd6dc; }
-.speed .source { color: #c4d8dc; }
-.speed .source b { color: #fff; }
-.speed a { color: inherit; }
+.speed i { height: 2.75rem; border-radius: .4rem; background: var(--rule); }
+.speed .copied i { flex: none; background: var(--ink); }
 
 .start { padding: clamp(3.5rem, 9vw, 7rem) 0 clamp(2rem, 5vw, 4rem); text-align: center; }
 .start p { max-width: 38rem; margin-inline: auto; text-wrap: balance; }

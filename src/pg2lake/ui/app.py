@@ -50,7 +50,8 @@ ASSETS = Path(__file__).parent / "assets"
 
 st.set_page_config(page_title="pg2lake", page_icon="🦆", layout="wide")
 # st.logo's own sizes stop at 32px tall, so the sizes are given in pixels.
-st.logo(str(ASSETS / "logo.svg"), size=38, icon_image=str(ASSETS / "logo_icon.svg"), icon_size=32)
+shade = "_dark" if st.context.theme.type == "dark" else ""
+st.logo(str(ASSETS / f"logo{shade}.svg"), size=38, icon_image=str(ASSETS / f"logo_icon{shade}.svg"), icon_size=32)
 
 # Every page's address, so that a refresh on one of them, which forgets the open connection, shows the
 # home page instead of "page not found".
