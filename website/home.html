@@ -2,19 +2,43 @@
 
 <section class="hero">
   <p class="alpha">Software in alpha</p>
-  <h1>Fast analytics, without slowing down your database</h1>
-  <p class="lead">pg2lake copies your Postgres or MySQL tables into open files made for analytics, and proves every row is right.</p>
-  <p class="actions">
-    <a class="button" href="https://github.com/aaadddi/pg2lake">View on GitHub</a>
-  </p>
+  <h1>Copy your database into a data lake, and know every row is right</h1>
+  <p class="lead">pg2lake turns your Postgres or MySQL tables into open files like Iceberg and Parquet, so your reports, notebooks and data tools can use those instead of your live database.</p>
+  <p class="actions"><a class="button" href="https://github.com/aaadddi/pg2lake">View on GitHub</a></p>
   <img src="assets/screens/storage.webp" width="1600" height="938" alt="The pg2lake app: 299 MB of Postgres tables take 23 to 65 MB as copies, depending on the format">
   <p class="source"><b>What this shows:</b> disk space for a test shop with 3 million orders. Postgres takes 299 MB with its indexes; the same rows take 23 to 65 MB as copies, because these files are compressed and have no indexes.</p>
 </section>
 
-<section class="flow" aria-label="What it works with">
-  <div><h2>Your database</h2><p>Postgres, MySQL, MariaDB</p></div>
-  <div><h2>Open formats</h2><p>Iceberg, Delta, Parquet and five more</p></div>
-  <div><h2>Your tools</h2><p>DuckDB, ClickHouse, Spark</p></div>
+<section class="what">
+  <h2>Your database has a job already</h2>
+  <p>It keeps your app running. Then someone opens a dashboard, a big report starts reading millions of rows, and everyone has to wait.</p>
+  <p>pg2lake gives those reports a copy of their own. You choose the tables, it saves them as files that analytics tools read quickly, and your database can get back to work.</p>
+  <div class="flow">
+    <div><h3>Your database</h3><p>Postgres, MySQL, MariaDB</p></div>
+    <div><h3>Open formats</h3><p>Iceberg, Delta, Parquet and five more</p></div>
+    <div><h3>Your tools</h3><p>DuckDB, ClickHouse, Spark</p></div>
+  </div>
+</section>
+
+<section class="who">
+  <h2>Who it's for</h2>
+  <ul>
+    <li><h3>Developers</h3><p>Your app runs on Postgres, and the reports are starting to slow it down.</p></li>
+    <li><h3>Data engineers</h3><p>You're building a lakehouse, and people need to trust what's in it.</p></li>
+    <li><h3>Small teams</h3><p>You want proper analytics, without a cluster to run or a data platform to pay for.</p></li>
+  </ul>
+</section>
+
+<section class="uses">
+  <h2>What you can do with it</h2>
+  <ul>
+    <li>Run heavy reports away from production</li>
+    <li>Explore your data freely in Python or SQL</li>
+    <li>Keep a copy in your own Amazon S3 bucket</li>
+    <li>See what a record looked like before it changed</li>
+    <li>Find the smallest and fastest format for your own data</li>
+    <li>Tidy up Iceberg tables that have become messy</li>
+  </ul>
 </section>
 
 <section class="benefit">
@@ -30,7 +54,6 @@
     <p class="result">2 of 3,000,000 rows are different</p>
   </div>
 </section>
-
 <section class="benefit flip">
   <div>
     <h2>Always up to date</h2>

@@ -126,8 +126,8 @@ def main() -> None:
     """Build every page, copy the assets, and check the links."""
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(HERE / "assets", OUT / "assets")
-    write(OUT / "index.html", "pg2lake: fast analytics without slowing down your database",
-          "Copy Postgres and MySQL tables into open files made for analytics, with every row checked.",
+    write(OUT / "index.html", "pg2lake: copy your database into a data lake",
+          "Turn Postgres and MySQL tables into open files like Iceberg and Parquet, with every row checked against your database.",
           (HERE / "home.html").read_text(), root="",
           extra_styles='<link rel="stylesheet" href="assets/home.css">\n')
     names = [n for group in MENU.values() for n in group]
