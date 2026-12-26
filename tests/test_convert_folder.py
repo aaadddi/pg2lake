@@ -19,7 +19,7 @@ def check_all(settings, *targets):
     keys = all_keys(engines, "t")
     assert set(targets) <= set(engines["duckdb"].targets), engines["duckdb"].problems
     results = verify_all(settings, engines, "t", keys)
-    assert results and all(ok for _, ok, _ in results), results
+    assert results and all(r.ok for r in results), results
     return engines
 
 

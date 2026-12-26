@@ -42,7 +42,7 @@ pg2lake sync orders --partition-by ordered_on --transform year --sort-by ordered
 ✓ orders [Parquet]: 3,000,000 rows identical in all 7 columns; 16 totals match Postgres's own.
 ```
 
-If the source changed between the export and the check, `verify` reports the difference. On a live table, use [CDC](keep-up-to-date.html).
+If the source changed between the export and the check, `verify` reports the difference. For a table that keeps changing, use [replication](keep-up-to-date.html): `verify` then compares both sides at the same moment.
 
 ## Query the copy
 

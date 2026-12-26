@@ -16,10 +16,13 @@ from .compare import RunResult, compare, run_postgres
 from .config import Settings, redact
 from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
+from .rowcheck import DIFFERENT, FAILED, MATCHED, WAITING
 
 # Why a pair wasn't run; also the "match" value of its row in summaries and saved benchmarks.
 NOT_SUPPORTED, NO_COPY = "not supported", "no copy"
 NOT_RUN = (NOT_SUPPORTED, NO_COPY)
+
+VERIFY_TIMEOUT_S = 60       # for bringing a replicated table up to date before it is compared
 
 TARGET_LABELS = {"postgres": "Postgres", "iceberg": "Iceberg (Parquet)", "delta": "Delta Lake (Parquet)"}
 
@@ -160,28 +163,80 @@ def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list
     return out
 
 
-def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str]) -> list[tuple[str, bool, str]]:
+@dataclass
+class VerifyResult:
+    """What checking one key's copy gave.
+
+    status    matched; different; failed: it couldn't be checked; or waiting: not within the time limit, so try again
+    position  for a replicated table, the place in Postgres's log at which both sides were compared
+    version   the Iceberg version that was read there
+    """
+    key: str
+    status: str
+    message: str
+    position: str = ""
+    version: int | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Whether the copy was proven identical."""
+        return self.status == MATCHED
+
+    @property
+    def symbol(self) -> str:
+        """The status as one character."""
+        return {MATCHED: "✓", WAITING: "…"}.get(self.status, "✗")
+
+
+def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str],
+               timeout_s: float = VERIFY_TIMEOUT_S) -> list[VerifyResult]:
     """Check each key's copy of `table` against the source, in two independent ways. Both must pass.
 
     rows     every row, all columns, compared in DuckDB (rowcheck.RowCheck), once per target
     totals   per-column totals as each engine reads the copy, against the totals Postgres computes
              itself. A source that can't run our SQL (MySQL) has them computed by DuckDB instead.
+
+    A replicated table is first brought up to date, and compared at one moment (cdc/moment.py). `timeout_s` limits that
+    part. Copies made by convert are compared with the source's data at that moment too.
     """
-    from .compare import LIVE_QUERY_KINDS, _quote, run_lakehouse, verify_sql, weak_note
+    from .cdc.main import NotReady
+    from .cdc.moment import replicated, same_moment
+
+    in_iceberg = [split_key(k)[0] for k in keys if split_key(k)[1] == "iceberg"]
+    if not in_iceberg or not replicated(settings, table):
+        return _verify(settings, engines, table, keys)
+    try:
+        with same_moment(settings, table, timeout_s) as moment:
+            for engine in dict.fromkeys(in_iceberg):
+                engines[engine].show_version(table, moment.metadata, moment.version)
+            return _verify(settings, engines, table, keys, moment)
+    except NotReady as e:
+        return [VerifyResult(k, WAITING, f"Not compared: {e}. Try again, or allow more than {timeout_s:g} s.") for k in keys]
+    except Exception as e:
+        why = redact(str(e) or type(e).__name__, settings.dsn, settings.kind)
+        return [VerifyResult(k, FAILED, f"Couldn't be compared: {why}") for k in keys]
+
+
+def _verify(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str], moment=None) -> list[VerifyResult]:
+    """The checks of verify_all, at `moment` if there is one."""
+    from .compare import LIVE_QUERY_KINDS, _quote, run_lakehouse, verify_sql
     from .rowcheck import RowCheck, fingerprint_type
 
     live = settings.kind in LIVE_QUERY_KINDS
     name = sources.LABELS.get(settings.kind, settings.kind)
+    where = (moment.position, moment.version) if moment else ("", None)
+    at = f" At log position {moment.position}." if moment else ""
     try:
-        check = RowCheck(settings, table)
+        check = RowCheck(settings, table, moment)
     except Exception as e:
         why = redact(f"{type(e).__name__}: {e}", settings.dsn, settings.kind)
-        return [(key, False, f"can't read {table} from {name}: {why}") for key in keys]
+        return [VerifyResult(key, FAILED, f"can't read {table} from {name}: {why}", *where) for key in keys]
     out, row_results = [], {}
     with check:
         if live:
             cols = sources.columns(settings, table)
-            ref = run_postgres(settings, verify_sql(cols, _quote(table)), runs=1)
+            ref = run_postgres(moment.settings if moment else settings, verify_sql(cols, _quote(table)), runs=1,
+                               snapshot=moment.snapshot if moment else "")
         else:
             cols = [(c, fingerprint_type(t)) for c, t in check.columns]
             ref = run_lakehouse(check.con, verify_sql(cols, f"{check.source} AS s"), runs=1)
@@ -190,21 +245,30 @@ def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys:
             engine, target = split_key(key)
             if target not in row_results:
                 row_results[target] = check.check(target)
-            same_rows, rows_msg = row_results[target]
-            r = engines[engine].run(sql, target, runs=1, engine_label=target_label(key))
-            if ref.error or not same_rows or r.error:
-                out.append((key, False, ref.error or (r.error if same_rows else rows_msg)))
-                continue
-            same_totals, totals_msg = compare(ref, r)
-            if not same_totals:
-                out.append((key, False, f"The rows match when DuckDB reads both sides, but the totals {name if live else 'DuckDB'} "
-                                        f"computed differ from {ENGINE_LABELS[engine]}'s. {totals_msg}"))
-            else:
-                by = f"{name}'s own" if live else f"DuckDB's on {name}"
-                msg = f"{rows_msg}; {len(ref.columns)} totals match {by}."
-                # DuckDB compared every value above; for another engine, some columns rest on its totals.
-                out.append((key, True, msg + (weak_note(cols) if engine != "duckdb" else "")))
+            status, message = row_results[target]
+            if status == MATCHED:
+                r = engines[engine].run(sql, target, runs=1, engine_label=target_label(key))
+                if ref.error or r.error:
+                    status, message = FAILED, ref.error or r.error
+                else:
+                    status, message = _compare_totals(ref, r, cols, message, name if live else "", name, engine)
+            out.append(VerifyResult(key, status, message + at, *where))
     return out
+
+
+def _compare_totals(ref: RunResult, found: RunResult, cols: list, rows_message: str, by: str, source: str,
+                    engine: str) -> tuple[str, str]:
+    """(status, message) for a copy whose rows match. `by`: the database that computed the source's totals, "" for DuckDB."""
+    from .compare import weak_note
+
+    same, message = compare(ref, found)
+    if not same:
+        return DIFFERENT, (f"The rows match when DuckDB reads both sides, but the totals {by or 'DuckDB'} "
+                           f"computed differ from {ENGINE_LABELS[engine]}'s. {message}")
+    whose = f"{by}'s own" if by else f"DuckDB's on {source}"
+    # DuckDB compared every value above; for another engine, some columns rest on its totals.
+    return MATCHED, (f"{rows_message}; {len(ref.columns)} totals match {whose}."
+                     + (weak_note(cols) if engine != "duckdb" else ""))
 
 
 def summary_rows(results: list[TargetRun]) -> list[dict]:

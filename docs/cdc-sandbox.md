@@ -15,13 +15,12 @@ uv run pg2lake cdc init customers orders order_items events documents --every 5s
 uv run pg2lake cdc run                                   # leave running; use a second terminal for the rest
 
 uv run python scripts/cdc_sandbox.py run --ops 20000 --duration 60 --check-wal
-uv run pg2lake verify --engines duckdb                   # once `cdc run` reports no more changes
+uv run pg2lake verify --engines duckdb                   # at any time, also during the load
 
 uv run pg2lake cdc drop && uv run python scripts/cdc_sandbox.py down
 ```
 
-`verify` compares with the live tables, so it fails while changes are still waiting. That is also a quick way to see that
-the test can fail. Use `--engines duckdb`: ClickHouse's `SUM` of a `bigint` overflows on the extreme values in `events.big`,
+`verify` brings the copies up to date and compares both sides at one moment, so it also works while the load runs. Use `--engines duckdb`: ClickHouse's `SUM` of a `bigint` overflows on the extreme values in `events.big`,
 which `verify` reports as a difference although the rows are identical.
 
 ## Choosing the load

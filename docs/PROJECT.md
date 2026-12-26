@@ -227,6 +227,9 @@ Limits:
 - ClickHouse and Spark results rest on their totals: the files are proven row by row, those engines' reading isn't.
 - MySQL can't run the same SQL, so DuckDB computes its totals too, and there is no independent check.
 
+A replicated table is brought up to date and read at one position of Postgres's log on both sides, so it can be checked while
+it changes. `verify` says "waiting" (exit code 3) if that takes over `--timeout`. See [verification.md](verification.md).
+
 On SF1 `lineitem` (6 million rows, 13 engine × copy pairs), `verify` takes 17.4 s, against 13.1 s with totals only.
 
 `doctor --apply` uses the same row hash, plus totals, before and after a rewrite.
@@ -324,6 +327,9 @@ password with a space, quote or `?` could never connect, a `tinyint(1)` such as 
 `timestamp` depended on the server's time zone. `verify` could see neither. K32 (an Avro copy couldn't be read
 if a column name had a space or other special character).
 
+**Fixed on 2026-12-26:** `verify` on a replicated table that was changing reported differences that weren't faults (part of
+K16), and an open `Lake` kept reading the version it was opened with after another process had replicated changes.
+
 ### Fix first
 
 | # | Problem | Evidence | Suggested fix |
@@ -348,7 +354,7 @@ if a column name had a space or other special character).
 
 | # | Problem |
 |---|---|
-| K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault |
+| K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault. Replicated tables are compared at one moment (fixed 2026-12-26) |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
 | K34 | Column names: Lance can't convert one with a dot (it says so) or be queried with a double quote in one, and Vortex changes a double quote or backslash (`verify` reports both) |
 | K35 | S3: programs other than pg2lake that read a copy's folder can see old and new files together for a few seconds while it is replaced |

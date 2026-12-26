@@ -33,13 +33,21 @@ the copy, 2 copy rows are not in the source. First in the source: (41, 15265, 23
 
 The example rows are real data. Keep that in mind when you ship the output to a log collector.
 
+## Replicated tables
+
+A table kept up to date by [replication](keep-up-to-date.html) can be checked while your application writes. `verify` applies the waiting changes, then reads Postgres and the copy at the same position in Postgres's log. Replication continues during the check.
+
+If that position can't be reached within `--timeout` (60 s by default), the result is "waiting" and the exit code is 3. Nothing was compared, so try again. The usual cause is a transaction that has written something and is still open, in any database of the server.
+
+During the check, reads and writes go on. `TRUNCATE` and `ALTER TABLE` on that table wait for it to end, and later statements on the table wait behind them. It also needs one free replication slot for a moment.
+
 ## Cost
 
 On SF1 `lineitem` (6 million rows, 13 engine × copy pairs), `verify` takes 17.4 s, against 13.1 s with aggregates only. The source is scanned once per table for the row hash.
 
 ## Limits
 
-- `verify` compares with the live table. Writes since the export show up as differences.
+- A copy made by `convert` is compared with the source as it is now. Writes since the export show up as differences.
 - Rows are compared after [type mapping](copy-tables.html#type-mapping), so digits lost from an unconstrained `numeric` aren't reported.
 - For ClickHouse and Spark, the row hash proves the files, and only the aggregates prove how those engines read them.
 - For MySQL, DuckDB computes the aggregates on both sides, so there is no independent check.

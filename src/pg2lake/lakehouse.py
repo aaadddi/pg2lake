@@ -239,8 +239,15 @@ def table_stats(settings: Settings, table: str) -> dict:
     }
 
 
+def iceberg_view(con: duckdb.DuckDBPyConnection, table: str, metadata_location: str) -> None:
+    """Point the view iceberg.<table> at one version of the table."""
+    metadata = iceberg_files.let_read(con, metadata_location)
+    con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
+    con.execute(f"""CREATE OR REPLACE VIEW iceberg."{table}" AS SELECT * FROM iceberg_scan('{metadata}')""")
+
+
 def connect_all(settings: Settings, problems: dict | None = None,
-                only: str | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
+                only: str | None = None, pinned: str | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
 
     Each target gets a schema with views named like the Postgres tables:
@@ -248,7 +255,8 @@ def connect_all(settings: Settings, problems: dict | None = None,
       delta.<table>              Delta tables (the Parquet copy with a _delta_log)
       <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
     Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
-    to get {"iceberg.<table>": reason} for them. `only` limits it to one table.
+    to get {"iceberg.<table>": reason} for them. `only` limits it to one table, and `pinned`
+    is then the metadata file of the Iceberg version to open instead of the current one.
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
     Never put a table's views in `main`: DuckDB always looks there too, so a query on a target without the
     table would read that copy instead of failing.
@@ -274,10 +282,7 @@ def connect_all(settings: Settings, problems: dict | None = None,
         except Exception as e:
             problems[f"iceberg.{name}"] = f"DuckDB's iceberg extension can't be loaded: {str(e).splitlines()[0]}"
             continue
-        metadata = iceberg_files.let_read(
-            con, get_catalog(settings).load_table((settings.namespace, name)).metadata_location)
-        con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
-        con.execute(f"""CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM iceberg_scan('{metadata}')""")
+        iceberg_view(con, name, pinned or get_catalog(settings).load_table((settings.namespace, name)).metadata_location)
         targets.setdefault("iceberg", []).append(name)
     for c in catalog.current(settings.warehouse, only, "parquet"):
         if not (Path(c.location) / "_delta_log").exists():

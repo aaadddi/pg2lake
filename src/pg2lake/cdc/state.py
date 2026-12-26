@@ -95,6 +95,30 @@ def lock(warehouse: Path, wait_s: float = 0):
 
 
 @contextmanager
+def reading(warehouse: Path):
+    """Held while versions of the replicated tables are read for long, so that clean-up leaves their files. Any number of
+    processes can hold it at once. Take it with lock() held."""
+    con = sqlite3.connect(warehouse / "cdc-reading.lock", timeout=5, isolation_level=None)
+    try:
+        con.execute("BEGIN")
+        con.execute("SELECT * FROM sqlite_master").fetchall()       # a shared lock, until the transaction ends
+        yield
+    finally:
+        con.close()
+
+
+def being_read(warehouse: Path) -> bool:
+    """Does any process hold reading()? With lock() held, none can start."""
+    if not (warehouse / "cdc-reading.lock").exists():
+        return False
+    try:
+        with _exclusive(warehouse / "cdc-reading.lock", ""):
+            return False
+    except Busy:
+        return True
+
+
+@contextmanager
 def runner(warehouse: Path):
     """Held by `cdc run` for as long as it repeats, so there is one at a time and others can see it."""
     # A moment's wait, because runner_active() takes the lock for an instant.

@@ -87,6 +87,7 @@ Accepted by every command:
 | 0 | Success |
 | 1 | A mismatch or a failed query (`verify`, `query`, `bench`) |
 | 2 | Invalid arguments or input |
+| 3 | `verify` couldn't bring a replicated table up to date within `--timeout`. Try again |
 
 ## Settings file
 

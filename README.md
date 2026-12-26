@@ -76,6 +76,7 @@ lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres 
   time and interval become text; arrays become JSON text. A `numeric` with no precision becomes a double (about 15
   digits), which is the one change that can lose digits: declare a precision (`numeric(20, 4)`) to keep it exact.
 - **`verify` compares every row, in all columns,** and reports how many differ, with an example row from each side.
+  A replicated table can be checked while the application writes: both sides are read at the same moment.
 
 ## How much space, how many files?
 
@@ -146,7 +147,7 @@ Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see a
 | `pg2lake bench [--queries all\|q6,q1,...] [--engines ...] [--targets ...] [--runs 5] [--label TEXT] [--out DIR]` | Every preset query on Postgres and every engine × target, plus storage per format. Saved in the catalog (`--history`, `--export ID`) and written as `report.md`, `queries.csv`, `storage.csv`, `benchmark.json` to `benchmarks/<timestamp>/`. Exits 1 on any mismatch. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [--as ...] [layout options]` | Convert to Parquet + `register` + `verify`. |
-| `pg2lake verify [TABLE...] [--formats ...] [--engines ...]` | Checks every copy (each file format, Iceberg and Delta) against the source: every row in all columns, and per-column totals as each engine reads them. Shows how many rows differ and an example. Exits non-zero on any difference. |
+| `pg2lake verify [TABLE...] [--formats ...] [--engines ...] [--timeout 60s]` | Checks every copy (each file format, Iceberg and Delta) against the source: every row in all columns, and per-column totals as each engine reads them. Shows how many rows differ and an example. Exits non-zero on any difference. A replicated table is brought up to date first; exit code 3 means that took longer than `--timeout`. |
 | `pg2lake storage [TABLE] [--format table\|markdown\|json\|csv]` | Disk use and number of files per format, next to Postgres, per table and in total. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
 | `pg2lake doctor [TABLE...] [--sort-key COL] [--json] [--dry-run \| --apply] [--retention 5d]` | Health score 0–100 for each lakehouse table, from Iceberg metadata only, with recommended fixes. `--dry-run` shows the fix plan; `--apply` runs it (rewrite, expire snapshots, remove orphans) and proves the data is unchanged (see below). |

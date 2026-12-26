@@ -5,6 +5,9 @@ Peeking doesn't move the slot: that is a separate step, done once the changes ar
 """
 
 import json
+import os
+import threading
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -223,6 +226,73 @@ def create_slot(settings, slot: str):
         row = conn.execute(sql.SQL("CREATE_REPLICATION_SLOT {} LOGICAL pgoutput EXPORT_SNAPSHOT").format(
             sql.Identifier(slot))).fetchone()
         yield lsn_to_int(row[1]), row[2]
+
+
+class TooSlow(Exception):
+    """Postgres didn't answer in the time given. The message says what it was waiting for."""
+
+
+@contextmanager
+def table_lock(settings, table: str, timeout_s: float):
+    """Keep a table from being emptied, changed or dropped. Reads and writes go on."""
+    with psycopg.connect(settings.dsn) as conn:
+        _lock_table(conn, settings.schema, table, timeout_s)
+        yield
+
+
+def _lock_table(conn, schema: str, table: str, timeout_s: float) -> None:
+    """Take the lock that a SELECT takes, for the rest of the transaction."""
+    conn.execute("SELECT set_config('lock_timeout', %s, true), set_config('idle_in_transaction_session_timeout', '0', true)",
+                 (str(max(1, int(timeout_s * 1000))),))
+    try:
+        conn.execute(sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(sql.Identifier(schema, table)))
+    except psycopg.errors.LockNotAvailable:
+        raise TooSlow(f"another session is changing the table {table}, such as with ALTER TABLE or TRUNCATE") from None
+
+
+@contextmanager
+def temporary_slot(settings, timeout_s: float):
+    """(position, snapshot name) of this moment, like create_slot, from a slot that disappears when the block ends.
+    Postgres first waits for transactions that are writing to end, in every database of the server."""
+    with psycopg.connect(settings.dsn, autocommit=True, replication="database") as conn:
+        conn.execute("SET idle_in_transaction_session_timeout = 0")
+        conn.execute("SET statement_timeout = 0")
+        # The time limits of Postgres's settings don't apply to this command.
+        timer = threading.Timer(timeout_s, _cancel, [conn])
+        timer.daemon = True
+        timer.start()
+        try:
+            row = conn.execute(sql.SQL("CREATE_REPLICATION_SLOT {} TEMPORARY LOGICAL pgoutput EXPORT_SNAPSHOT").format(
+                sql.Identifier(f"pg2lake_verify_{os.getpid()}_{uuid.uuid4().hex[:8]}"))).fetchone()
+        except psycopg.errors.QueryCanceled:
+            raise TooSlow("another session has had a transaction with changes open all this time") from None
+        except psycopg.errors.ConfigurationLimitExceeded:
+            raise ValueError("Postgres has no free replication slot, and verify needs one for a moment. Remove an unused "
+                             "one, or raise max_replication_slots") from None
+        finally:
+            timer.cancel()
+        yield lsn_to_int(row[1]), row[2]
+
+
+def _cancel(conn) -> None:
+    """Stop a connection's running command. It may just have ended."""
+    try:
+        conn.cancel_safe(timeout=5)
+    except psycopg.Error:
+        pass
+
+
+@contextmanager
+def hold_snapshot(settings, snapshot: str, table: str):
+    """Keep an exported snapshot usable, and the table locked as in table_lock, until the block ends. Yields the name to
+    adopt it by, which other sessions can use as often as they like."""
+    with psycopg.connect(settings.dsn) as conn:
+        conn.isolation_level, conn.read_only = psycopg.IsolationLevel.REPEATABLE_READ, True
+        conn.execute(sql.SQL("SET TRANSACTION SNAPSHOT {}").format(snapshot))
+        _lock_table(conn, settings.schema, table, LOCK_WAIT_S * 1.0)
+        name = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        conn.execute("SET LOCAL statement_timeout = 0")
+        yield name
 
 
 def drop(conn, slot: str, publication: str) -> None:

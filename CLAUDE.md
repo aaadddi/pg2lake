@@ -128,6 +128,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `_same_form` puts source values in the form copies hold: a new type needs a case in `tests/test_source_query.py`.
   `app_history.py` reads the same change log as Changes. A test's `press` needs new modules listed in `tests/conftest.py`.
 
+- Same-moment verify (2026-12-26): `cdc/moment.py`. A temporary slot gives (position, snapshot), `CDC.catch_up(position)` applies
+  exactly that far, engines get the version through `Engine.show_version`. `VerifyResult.status`: matched, different, failed, waiting
+  (exit code 3). Never compare a replicated table with the live source. `state.reading()` keeps clean-up away from versions being read:
+  anything new that deletes a table's files must ask `state.being_read`. An open `Lake` reopens its engines when a copy changes.
+  A test with an open write transaction holds up slots of tests running at the same time on that server.
+
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
   for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
 

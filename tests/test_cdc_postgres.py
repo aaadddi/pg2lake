@@ -47,7 +47,6 @@ class Source:
     def same(self, *tables, engines="duckdb"):
         if S3:
             engines = "duckdb"                        # the others can't read S3
-        self.lake.close()
         res = self.lake.verify(list(tables), engines=engines)
         assert res and [r for r in res if not r["ok"]] == []
 

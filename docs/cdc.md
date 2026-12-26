@@ -236,8 +236,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - **Infinite dates and dates before year 1 stop replication** with an error: PyIceberg can't store them. It continues
   once no such value is left in the row's latest version.
 - **`ALTER TABLE … TYPE … USING` with the same type** rewrites values without any trace in the WAL. `verify` finds it.
-- `verify` compares with the live table, so it reports differences while changes are still waiting: run `cdc run --once`
-  on a quiet table first.
+- `verify` applies the waiting changes and compares both sides at one position of the log, so it can run while the application
+  writes. It waits for transactions with open changes, up to `--timeout`. See [verification.md](verification.md).
 
 ## Tests
 
@@ -245,6 +245,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
   errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
+- `tests/test_cdc_verify.py`: `verify` on tables that are changing, after crashes, and when it can't finish in time.
 - `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
   setting back, and an application writing during setup and removal without a failed statement.
 - `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.
