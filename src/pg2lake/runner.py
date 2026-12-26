@@ -19,7 +19,7 @@ from .compare import RunResult, compare, run_postgres
 from .config import Settings, redact
 from .engines import ENGINE_LABELS, Engine
 from .formats import FORMATS
-from .rowcheck import DIFFERENT, FAILED, MATCHED, WAITING
+from .rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
 
 # Why a pair wasn't run; also the "match" value of its row in summaries and saved benchmarks.
 NOT_SUPPORTED, NO_COPY = "not supported", "no copy"
@@ -172,7 +172,8 @@ class VerifyResult:
 
     message   what was found, without data from the table
     example   for a difference, a row from each side
-    status    matched; different; failed: it couldn't be checked; or waiting: not within the time limit, so try again
+    status    matched; outdated: the copy is intact, but the source changed after it was made; different;
+              failed: it couldn't be checked; or waiting: not within the time limit, so try again
     position  for a replicated table, the place in Postgres's log at which both sides were compared
     version   the Iceberg version that was read there
     """
@@ -278,6 +279,8 @@ def _verify(settings: Settings, engines: dict[str, Engine], table: str, keys: li
                     status, message = FAILED, ref.error or r.error
                 else:
                     status, message = _compare_totals(ref, r, cols, message, name if live else "", name, engine)
+            elif status == OUTDATED and engine != "duckdb":
+                message += f" What {ENGINE_LABELS[engine]} reads can't be checked against a source that changed."
             out.append(VerifyResult(key, status, message + at, *where, example))
     return out
 

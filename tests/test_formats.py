@@ -180,3 +180,15 @@ def test_failed_write_keeps_previous_copy(con, tmp_path):
         formats.write(con, "SELECT no_such_column FROM src", "parquet", dest, target_bytes=1024**3)
     assert sorted(p.name for p in dest.rglob("*")) == before
     assert [p.name for p in tmp_path.iterdir()] == ["keep"]  # no temporary folder left behind
+
+
+@pytest.mark.parametrize("fmt", formats.FORMATS)
+def test_a_replaced_copy_is_read_anew_in_the_same_process(tmp_path, fmt):
+    """DuckDB's Vortex reader remembers a file by its path, and couldn't read another one in its place."""
+    dest = formats.location(tmp_path, fmt, "t")
+    for rows in (60_000, 59_000, 61_000):
+        con = duckdb.connect()
+        formats.write(con, f"SELECT range::INTEGER AS id, 'row ' || (range * 7919 % {rows}) AS v FROM range({rows})", fmt, dest, 1 << 20)
+        found = con.sql(f"SELECT count(*), max(id) FROM {formats.duckdb_source(con, fmt, dest, 'copy')}").fetchall()
+        con.close()
+        assert found == [(rows, rows - 1)]

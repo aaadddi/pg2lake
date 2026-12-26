@@ -39,7 +39,7 @@ from .compare import RunResult, compare
 from .config import Settings
 from .duck import connect as connect_duckdb
 from .duck import load_extension
-from .rowcheck import digest
+from .fingerprint import digest
 
 # Transform -> the next coarser one (None = unpartitioned), and roughly how many old
 # partitions fold into one new partition, to estimate partition sizes before rewriting.

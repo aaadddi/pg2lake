@@ -20,6 +20,7 @@ from .config import Settings, source_id
 from .copy_destination import check_unused, choose_folder
 from .doctor import parse_size
 from .duck import connect_with_source
+from .fingerprint import Tap
 from .folders import create_folder
 
 TRANSFORMS = {
@@ -156,7 +157,7 @@ def export_table(
     # A copy for S3 is made on this computer first: it needs the disk space until it is uploaded.
     with tempfile.TemporaryDirectory(prefix=".s3-", dir=settings.warehouse) as tmp:
         written = formats.location(Path(tmp), fmt, table) if in_s3 else dest
-        rows, notes, seconds = _write(settings, src, src_types, written, fmt, target_file_size, partition_by, transform, sort_by)
+        rows, notes, fingerprint, seconds = _write(settings, src, src_types, written, fmt, target_file_size, partition_by, transform, sort_by)
         m = formats.measure(fmt, written)
         files, replaced = {}, []
         if in_s3:
@@ -169,7 +170,7 @@ def export_table(
         source_table=table, format=fmt, location=str(dest),
         options={"target_file_size": target_file_size, "sort_by": sort_by,
                  "partition_by": partition_by, "transform": transform if partition_by else None,
-                 "conversions": notes,
+                 "conversions": notes, "fingerprint": fingerprint,
                  **({"folder": str(root)} if root != settings.out_dir else {}),
                  **({"files": files} if in_s3 else {})},
         rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
@@ -188,15 +189,17 @@ def export_table(
 
 
 def _write(settings: Settings, src: str, src_types: dict[str, str], dest: Path, fmt: str, target_file_size: str,
-           partition_by: str | None, transform: str, sort_by: list[str] | None) -> tuple[int, dict[str, str], float]:
-    """Read the table and write it to a local folder. Returns (rows, how column types were changed, seconds)."""
+           partition_by: str | None, transform: str, sort_by: list[str] | None) -> tuple[int, dict[str, str], dict, float]:
+    """Read the table and write it to a local folder. Returns (rows, how column types were changed, the fingerprint of
+    what was written, seconds)."""
     con = connect_with_source(settings)
     try:
         convert, notes = portable_columns(con, src, src_types)
-        query = source_query(src, partition_by, transform, sort_by, convert)
+        tap = Tap(con, f"({source_query(src, None, transform, None, convert)})")
+        query = source_query(tap.relation, partition_by, transform, sort_by)
         start = time.perf_counter()
         rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
                              partition_col=PART_COL if partition_by else None)
-        return rows, notes, time.perf_counter() - start
+        return rows, notes, tap.result(), time.perf_counter() - start
     finally:
         con.close()

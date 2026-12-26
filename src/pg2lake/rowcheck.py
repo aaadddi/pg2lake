@@ -10,29 +10,22 @@ by text of the same length. Here every whole row is hashed, and the hashes are a
 DuckDB reads both sides, so this works for every kind of source. It is also the reader that made the
 copy, so the totals, which Postgres computes itself, stay as an independent second check.
 The source is compared after the documented type conversions (export.portable_columns).
-A replicated table is read at one moment on both sides (cdc/moment.py).
+A replicated table is read at one moment on both sides (cdc/moment.py). For a copy made once, the fingerprint saved with it
+(fingerprint.py) tells whether the copy or the source changed.
 """
 
-from . import sources
+from . import fingerprint, sources
 from .config import Settings, redact
 from .export import _quote, portable_columns, source_query
+from .fingerprint import digest, row_hash
+from .formatting import local_time
 from .lakehouse import connect_all
 
-MATCHED, DIFFERENT, FAILED, WAITING = "matched", "different", "failed", "waiting"   # what a check can end with
+# What a check can end with. Outdated: the source changed after the copy was made, and the copy is intact.
+MATCHED, OUTDATED, DIFFERENT, FAILED, WAITING = "matched", "outdated", "different", "failed", "waiting"
 
 _INTEGERS = {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
              "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT"}
-
-
-def row_hash(columns: list[str]) -> str:
-    """SQL for one row's 64-bit hash. The outer hash mixes the combined value once more, so that
-    adding up many rows' hashes can't cancel out differences in a single column."""
-    return f"hash(hash({', '.join(columns)}))"
-
-
-def digest(columns: list[str]) -> str:
-    """SQL aggregate: the order-independent fingerprint of all rows."""
-    return f"SUM({row_hash(columns)}::HUGEINT)"
 
 
 def _family(duck_type: str) -> str:
@@ -52,6 +45,19 @@ def fingerprint_type(duck_type: str) -> str:
         return "numeric"
     return {"integer": "bigint", "timestamp": "timestamp without time zone", "VARCHAR": "text", "DATE": "date",
             "BOOLEAN": "boolean", "DOUBLE": "double precision", "FLOAT": "real"}.get(fam, duck_type)
+
+
+def _as_types(have: list, want: list) -> tuple[list[str], str]:
+    """How to read columns `have` as the types of `want`, both [(name, type)]: (an SQL expression per column, ""), or
+    ([], why they can't be compared)."""
+    if [c for c, _ in have] != [c for c, _ in want]:
+        return [], f"Different columns: {', '.join(c for c, _ in want)} in the source, {', '.join(c for c, _ in have)} in the copy."
+    exprs = []
+    for (name, expected), (_, got) in zip(want, have):
+        if _family(expected) != _family(got):
+            return [], f"Column {name!r} is {got} in the copy, expected {expected}."
+        exprs.append(_quote(name) if expected == got else f"CAST({_quote(name)} AS {expected})")
+    return exprs, ""
 
 
 class RowCheck:
@@ -98,30 +104,42 @@ class RowCheck:
             self.con.execute(f"SELECT * FROM postgres_query('src', '{adopt}')").fetchall()
 
     def check(self, target: str) -> tuple[str, str, str]:
-        """(MATCHED, DIFFERENT or FAILED, why, example of rows that differ): does `target`'s copy hold exactly the source's
+        """(MATCHED, OUTDATED, DIFFERENT or FAILED, why, example of rows that differ): does `target`'s copy hold exactly the source's
         rows? Never raises."""
         if self.table not in self.targets.get(target, []):
             return FAILED, self.problems.get(f"{target}.{self.table}", "no such copy"), ""
         try:
             same, message, example = self._check(target)
-            return MATCHED if same else DIFFERENT, message, example
+            if same:
+                return MATCHED, message, example
+            status, reason = self._what_changed(target)
+            return status, f"{reason} {message}".lstrip(), example
         except Exception as e:
             if self.moment:                       # an error can end the transaction, and the next copy needs one
                 self.con.execute("ROLLBACK")
                 self._adopt_snapshot()
             return FAILED, redact(f"row check failed: {type(e).__name__}: {e}", self.settings.dsn, self.settings.kind), ""
 
+    def _what_changed(self, target: str) -> tuple[str, str]:
+        """For a copy that isn't like the source: (OUTDATED or DIFFERENT, which of the two changed)."""
+        written, made_at = fingerprint.of_copy(self.settings, self.table, target)
+        if written is None:
+            return DIFFERENT, ("" if not made_at else
+                               "Either the source changed since the copy was made, or the copy is damaged: this copy has no "
+                               "fingerprint to tell which. Convert it again to get one.")
+        copy = f"{_quote(target)}.{_quote(self.table)}"
+        exprs, _ = _as_types(self._describe(copy), written.columns)
+        if exprs and self._digest(copy, exprs) == (written.rows, written.digest):
+            return OUTDATED, (f"The copy is intact, but the source changed after it was made ({local_time(made_at)}). Convert "
+                              "it again to update it.")
+        return DIFFERENT, "The copy is damaged or was changed: it no longer holds the rows that were written to it."
+
     def _check(self, target: str) -> tuple[bool, str, str]:
         copy = f"{_quote(target)}.{_quote(self.table)}"
         have = self._describe(copy)
-        if [c for c, _ in have] != [c for c, _ in self.columns]:
-            return False, (f"Different columns: {', '.join(c for c, _ in self.columns)} in the source, "
-                           f"{', '.join(c for c, _ in have)} in the copy."), ""
-        exprs = []
-        for (name, want), (_, got) in zip(self.columns, have):
-            if _family(want) != _family(got):
-                return False, f"Column {name!r} is {got} in the copy, expected {want}.", ""
-            exprs.append(_quote(name) if want == got else f"CAST({_quote(name)} AS {want})")
+        exprs, problem = _as_types(have, self.columns)
+        if problem:
+            return False, problem, ""
         rows, dig = self._digest(copy, exprs)
         if (rows, dig) == (self.rows, self.digest):
             return True, f"{rows:,} rows identical in all {len(exprs)} columns", ""

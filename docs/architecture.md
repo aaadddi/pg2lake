@@ -57,6 +57,7 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `app_tables.py`, `app_table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
 | `source_query.py` | Behind that page: row counts, first rows, and one query on the source and on copies, compared. |
 | `mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
+| `fingerprint.py` | A hash over all rows of a table. `convert` saves it, so `verify` can tell a damaged copy from a source that changed. |
 | `checks.py`, `app_checks.py` | Saved results of `verify`; and the Verify page, which shows them and checks again. |
 | `app_history.py` | Its History page: the change log as a timeline, with filters. |
 | `app_snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
@@ -88,7 +89,7 @@ out/
   parquet/<table>/_delta_log/          Delta's log, added by `register --as delta` (same Parquet files)
   orc/<table>/part-00000.orc ...
   avro/<table>/part-00000.avro ...
-  vortex/<table>/part-00000.vortex ...
+  vortex/<table>/part-00000-<id>.vortex ...
   arrow/<table>/part-00000.arrow ...
   lance/<table>.lance/                 data/, _versions/, _transactions/
 warehouse/

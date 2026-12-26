@@ -72,6 +72,7 @@ same SQL on the source and on every engine × copy ─▶ results compared, medi
 | `tableformats.py` | Register as Iceberg or Delta; `ok` / `stale` / `broken` status |
 | `engines.py` | DuckDB, ClickHouse and Spark behind one interface |
 | `compare.py`, `rowcheck.py`, `runner.py` | Run, time, compare; totals per column; row-by-row check |
+| `fingerprint.py` | The fingerprint of a table's rows, saved with each copy |
 | `doctor.py`, `maintenance.py` | Health score; plan, apply, verify, roll back |
 | `storage.py`, `benchmark.py`, `presets.py` | Size report, saved benchmarks, example queries |
 | `api.py`, `cli.py`, `app.py` | Python API, command line, Streamlit UI |
@@ -280,7 +281,7 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
 ## 12. Interfaces
 
 - **CLI:** `convert` (alias `export`), `register`, `sync`, `verify`, `checks`, `query`, `bench`, `storage`, `catalog`, `tables`,
-  `doctor`, `ui`. Bad input exits 2; a mismatch exits 1.
+  `doctor`, `ui`. Bad input exits 2; a mismatch exits 1, a copy older than its source 4.
 - **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`, `checks`,
   `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
 - **UI:** the home page lists the connections (`app_home.py`, saved without passwords by `connections.py`). Opening one gives
@@ -328,7 +329,8 @@ password with a space, quote or `?` could never connect, a `tinyint(1)` such as 
 if a column name had a space or other special character).
 
 **Fixed on 2026-12-26:** `verify` on a replicated table that was changing reported differences that weren't faults (part of
-K16), and an open `Lake` kept reading the version it was opened with after another process had replicated changes.
+K16), and an open `Lake` kept reading the version it was opened with after another process had replicated changes. A second conversion to Vortex in
+one process couldn't be read there, because DuckDB's Vortex reader remembers files by their path.
 
 ### Fix first
 
@@ -354,7 +356,7 @@ K16), and an open `Lake` kept reading the version it was opened with after anoth
 
 | # | Problem |
 |---|---|
-| K16 | Copies of different tables, or different formats of one table, come from different moments. If the source is changing, `verify` reports a difference that isn't a fault. Replicated tables are compared at one moment (fixed 2026-12-26) |
+| K16 | Copies of different tables, or different formats of one table, come from different moments. `verify` compares replicated tables at one moment, and says of the others whether the source or the copy changed (fixed 2026-12-26) |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
 | K34 | Column names: Lance can't convert one with a dot (it says so) or be queried with a double quote in one, and Vortex changes a double quote or backslash (`verify` reports both) |
 | K35 | S3: programs other than pg2lake that read a copy's folder can see old and new files together for a few seconds while it is replaced |

@@ -18,6 +18,7 @@ not, so they are scanned through pyarrow.dataset (`read_via` says so; timings in
 import os
 import re
 import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -355,7 +356,9 @@ def _write_vortex(con, query, dest, target_bytes, _) -> int:
     out = duckdb.connect()  # separate connection: `con` is busy streaming the query
     load_extension(out, "vortex")
     reader = _batches(con, query)
-    roller = _Roller(dest, ".vortex")
+    # A new name each time: the reader remembers a file by its path for as long as the process runs, so it would read a
+    # replaced one with the old one's layout.
+    roller = _Roller(dest, f"-{uuid.uuid4().hex[:8]}.vortex")
     rows, rows_per_file, pending, pending_rows = 0, None, [], 0
 
     def copy(batches, path):
