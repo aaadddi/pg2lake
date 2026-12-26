@@ -19,6 +19,7 @@ import duckdb
 
 from ..duck import connect as duckdb_connect
 from ..duck import load_extension
+from .column import Column
 
 LABEL = "MySQL"
 DEFAULT_PORT = 3306
@@ -189,14 +190,17 @@ def _literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def attach(con: duckdb.DuckDBPyConnection, settings, read_only: bool = True) -> None:
+def attach(con: duckdb.DuckDBPyConnection, settings, read_only: bool = True, database: str | None = None) -> None:
     """ATTACH the whole MySQL server onto `con` as `src` (DuckDB's mysql_scanner): every database
-    becomes visible as a schema, so `src.<schema>.<table>` works just like Postgres.
+    becomes visible as a schema, so `src.<schema>.<table>` works just like Postgres. With `database`, only that one is
+    attached, and it is what table names mean in queries sent to the server.
 
     The login goes in a DuckDB secret, held in memory and only while attaching: in the connection string, a "?"
     would be read as the start of URL options, and DuckDB would repeat the password in its errors."""
     load_extension(con, "mysql")
     parts = _parse(settings.dsn)
+    if database:
+        parts["database"] = database
     login = {k: parts.pop(k) for k in ("user", "password") if k in parts}
     mode = ", READ_ONLY" if read_only else ""
     try:
@@ -280,6 +284,23 @@ def table_stats(settings, table: str) -> dict:
         "table_bytes": data_len,
         "index_bytes": index_len,
     }
+
+
+def table_schema(settings, table: str) -> list[Column]:
+    """The columns in table order, with their full types, such as varchar(50)."""
+    with connect(settings) as con:
+        rows = con.execute(
+            "SELECT column_name, column_type, is_nullable = 'YES', column_key = 'PRI' FROM src.information_schema.columns "
+            "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position", [settings.schema, table]).fetchall()
+        return [Column(*row) for row in rows]
+
+
+def all_table_stats(settings) -> dict[str, tuple[int | None, int]]:
+    """Every table's (row estimate, bytes without indexes), from MySQL's statistics, which can be a day old."""
+    with connect(settings) as con:
+        return {name: (rows, size or 0) for name, rows, size in con.execute(
+            "SELECT table_name, table_rows, data_length FROM src.information_schema.tables "
+            "WHERE table_schema = ? AND table_type = 'BASE TABLE'", [settings.schema]).fetchall()}
 
 
 def distinct_hint(settings, table: str) -> dict[str, int]:

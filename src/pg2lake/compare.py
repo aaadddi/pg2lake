@@ -16,6 +16,8 @@ import time
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
+from psycopg.types.string import TextLoader
+
 from . import sources
 from .config import Settings
 from .sources import postgres as pg
@@ -65,6 +67,7 @@ class RunResult:
     times: list[float] = field(default_factory=list)  # seconds, one per timed run
     error: str | None = None
     cold: float | None = None  # seconds for the warm-up run, when there was one (not in `times`)
+    types: list[str] = field(default_factory=list)  # Postgres's names of the columns' types; only from run_postgres
 
     @property
     def first(self) -> float | None:
@@ -101,6 +104,8 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
     try:
         sql = check_sql(sql)
         with pg.connect(settings, read_only=True, timeout_s=timeout_s) as conn, conn.cursor() as cur:
+            # As text, like in the copies: Python has no months, so "1 mon" would become 30 days.
+            cur.adapters.register_loader("interval", TextLoader)
             for i in range(runs + warmup):   # warmup is a bool: one extra run when True
                 start = time.perf_counter()
                 cur.execute(sql)
@@ -111,6 +116,7 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
                 else:
                     res.times.append(elapsed)
             res.columns = [d.name for d in cur.description]
+            res.types = [t.name if (t := cur.adapters.types.get(d.type_code)) else "" for d in cur.description]
             res.truncated = len(rows) > MAX_ROWS
             res.rows = rows[:MAX_ROWS]
     except Exception as e:  # shown in the UI / CLI

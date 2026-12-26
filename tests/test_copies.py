@@ -76,14 +76,14 @@ def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch, press):
     at.session_state["settings"] = replace(settings, dsn="host=localhost port=1 connect_timeout=1")
     at.run()
     assert not at.exception and not at.warning and not at.error
-    status = at.dataframe[0].value.set_index("table")["status"]
-    assert status["never_copied"] == "—" and "Iceberg (Parquet) needs an update" in status["t"]
-
-    # What a click on the table's row does; AppTest can only switch to pages that are files.
-    at.session_state["table_pick"] = "t"
+    assert not at.dataframe                       # the Overview has no list of tables
     at._page_hash = next(h for h, p in at._registered_pages.items() if p.get("url_pathname") == "tables")
     at.run()
     assert not at.exception and at.title[0].value == "Tables"
+    status = at.dataframe[0].value.set_index("table")["status"]
+    assert status["never_copied"] == "—" and "Iceberg (Parquet) needs an update" in status["t"]
+    press(at, 1)                                  # the source is away, the copies still work
+    assert at.error and "Copies" in [s.value for s in at.subheader]
     listed = at.dataframe[0].value
     row = {copy: i for i, copy in enumerate(listed["copy"])}
     assert listed["status"][row["Iceberg (Parquet)"]] == "needs an update" and listed["status"][row["Parquet"]] == "ready"
@@ -92,7 +92,7 @@ def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch, press):
     at.toggle[0].set_value(True).run()
     assert len(at.dataframe[0].value) == 100
 
-    next(b for b in at.button if b.label == "All copies").click().run()
+    next(b for b in at.button if b.label == "Back to t").click().run()
     press(at, row["Iceberg (Parquet)"])
     assert "needs an update" in at.markdown[0].value
     next(b for b in at.button if b.label == "Update Iceberg (Parquet)").click()
@@ -103,5 +103,7 @@ def test_page_explains_and_fixes_an_outdated_copy(lake, monkeypatch, press):
     assert len(at.dataframe[0].value) == 100
     assert not any(b.label.startswith("Update") for b in at.button)
 
-    at.selectbox[0].set_value("never_copied").run()
-    assert "no copies yet" in at.info[0].value and any(b.label == "Make a copy" for b in at.button)
+    next(b for b in at.button if b.label == "Back to t").click().run()
+    next(b for b in at.button if b.label == "All tables").click().run()
+    press(at, 0)
+    assert "no copies yet" in at.caption[-1].value and any(b.label == "Make a copy" for b in at.button)
