@@ -1,7 +1,7 @@
-/* The logo's sunset is the only strong colour: behind the screenshot, on the main button and on the copy's bar. */
+/* Shared by every page. The logo's sunset is the only strong colour. The landing page adds home.css. */
 :root {
   --bg: #fff; --ink: #111; --muted: #595959; --rule: #cfcfcf; --code: #f3f3f3;
-  --accent: #c4246b; --link: #a81d5a; --sunset: linear-gradient(120deg, #ff8a2b, #ff3d8b);
+  --link: #a81d5a; --sunset: linear-gradient(120deg, #ff8a2b, #ff3d8b);
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #17131a; --ink: #f1edf2; --muted: #b3aab6; --rule: #3c3541; --code: #241e28; --link: #ff8fbd; }
@@ -33,29 +33,6 @@ pre code { font-size: inherit; }
 .top a:hover { text-decoration: underline; }
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; font-size: 1.15rem; }
 footer { display: flex; gap: 1.4rem; border-top: 1px solid var(--rule); padding: 1.1rem 0 2.5rem; margin-top: 3rem; color: var(--muted); font-size: .92rem; }
-
-/* Homepage */
-.hero { max-width: 46rem; margin: 0 auto; padding: clamp(2rem, 6vw, 4.5rem) 0 clamp(2rem, 4vw, 3rem); text-align: center; }
-.hero h1 { font-size: clamp(2.1rem, 5.5vw, 3.4rem); line-height: 1.07; letter-spacing: -.025em; text-wrap: balance; }
-.hero p { font-size: clamp(1.05rem, 2vw, 1.25rem); color: var(--muted); text-wrap: balance; }
-.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin: 1.75rem 0 0; }
-.button { padding: .75rem 1.35rem; border-radius: .6rem; background: var(--accent); border: 1px solid var(--accent); color: #fff; font-size: 1rem; font-weight: 600; text-decoration: none; }
-.button:hover { text-decoration: underline; }
-.button.plain { background: none; border-color: var(--rule); color: var(--ink); }
-.shot { margin: 0; padding: clamp(1rem, 5vw, 4rem) clamp(1rem, 5vw, 4rem) 0; border-radius: 1.25rem; background: var(--sunset); overflow: hidden; }
-.shot img { display: block; width: 100%; border-radius: .6rem .6rem 0 0; box-shadow: 0 1rem 3rem rgb(60 0 40 / .35); }
-.points { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem 3rem; padding: clamp(2.5rem, 6vw, 4.5rem) 0; }
-.points h2 { margin-bottom: .35rem; }
-.points p { margin: 0; color: var(--muted); }
-.speed { padding: clamp(2.5rem, 6vw, 4rem) 0; border-top: 1px solid var(--rule); }
-.speed h2 { font-size: clamp(1.4rem, 3vw, 1.9rem); }
-.speed dl { margin: 1.5rem 0; }
-.speed dl div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; padding: .4rem 0; }
-.speed dd { display: flex; align-items: center; gap: .75rem; margin: 0; font-size: 1.15rem; font-weight: 700; white-space: nowrap; }
-.speed i { height: 2.25rem; border-radius: .3rem; background: var(--rule); }
-.speed .copied i { background: var(--sunset); flex: none; }
-.speed p { margin: 0; }
-.alpha { margin: 0; padding: 1.1rem 1.35rem; border-radius: .6rem; background: var(--code); }
 
 /* Code and tables */
 .code { position: relative; }
@@ -90,10 +67,4 @@ tbody th { font-weight: 700; }
   .docs { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   .menu { display: none; }
   .menu-small { display: block; }
-  .points { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 34rem) {
-  .shot { padding-right: 0; }                 /* a phone shows the left part of the screenshot, large enough to read */
-  .shot img { width: 44rem; max-width: none; border-radius: .6rem 0 0 0; margin-left: 0; }
-  .speed dl div { grid-template-columns: minmax(0, 1fr); }
 }

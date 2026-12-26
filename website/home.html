@@ -1,42 +1,80 @@
-<main id="main" class="home">
+<main id="main">
 
 <section class="hero">
-  <h1>Run your analytics on a copy, not on production</h1>
-  <p>pg2lake copies Postgres and MySQL tables into open formats like Parquet and Iceberg, and checks that every row is identical.</p>
+  <h1>Fast analytics, without slowing down your database</h1>
+  <p>pg2lake copies your Postgres or MySQL tables into open files made for analytics, and proves every row is right.</p>
   <p class="actions">
     <a class="button" href="docs/get-started.html#test-database">Try it in five minutes</a>
     <a class="button plain" href="https://github.com/aaadddi/pg2lake">View on GitHub</a>
   </p>
+  <img src="assets/screens/storage.webp" width="1600" height="938" alt="The pg2lake app: 299 MB of Postgres tables take 23 to 65 MB as copies, depending on the format">
+  <p class="source"><b>What this shows:</b> disk space for a test shop with 3 million orders. Postgres takes 299 MB with its indexes; the same rows take 23 to 65 MB as copies, because these files are compressed and have no indexes.</p>
 </section>
 
-<figure class="shot">
-  <img src="assets/screens/storage.webp" width="1600" height="938" alt="The pg2lake interface: 299 MB of Postgres tables take 23 to 65 MB as copies, depending on the format">
-</figure>
+<section class="flow" aria-label="What it works with">
+  <div><h2>Your database</h2><p>Postgres, MySQL, MariaDB</p></div>
+  <div><h2>Open formats</h2><p>Iceberg, Delta, Parquet and five more</p></div>
+  <div><h2>Your tools</h2><p>DuckDB, ClickHouse, Spark</p></div>
+</section>
 
-<section class="points">
+<section class="benefit">
   <div>
-    <h2>Copy</h2>
-    <p>Pick your tables and a format. Keep the files on your computer or in Amazon S3.</p>
+    <h2>Trust every number</h2>
+    <p>pg2lake compares every row with your database. If a single value is wrong, it shows you where.</p>
+    <p class="source"><b>Where this comes from:</b> we swapped the totals of two orders in a test table of 3 million. The sum stayed the same, so comparing totals would have missed it.</p>
   </div>
-  <div>
-    <h2>Check</h2>
-    <p>Every row is compared with your database. If one value is different, you see which.</p>
+  <div class="card" role="img" aria-label="Example: order 41 has a total of 92.51 in Postgres and 268.11 in the copy">
+    <p class="label">Order 41</p>
+    <p class="line"><span>Postgres</span><b>92.51</b></p>
+    <p class="line wrong"><span>Copy</span><b>268.11</b></p>
+    <p class="result">2 of 3,000,000 rows are different</p>
   </div>
+</section>
+
+<section class="benefit flip">
   <div>
-    <h2>Keep up to date</h2>
-    <p>Changes in Postgres are applied to your Iceberg copy, so you don't have to copy it all again.</p>
+    <h2>Always up to date</h2>
+    <p>New, changed and deleted rows in Postgres reach your copy on a schedule. You can look up what changed, and when.</p>
+    <p class="source"><b>Where this comes from:</b> one real entry in the change log of our test shop. The schedule is yours to choose.</p>
+  </div>
+  <div class="card" role="img" aria-label="Example: order 42 changed from shipped to returned, and its quantity from 2 to 1">
+    <p class="label">Order 42, changed at 14:17</p>
+    <p class="line"><span>Status</span><b><s>shipped</s> returned</b></p>
+    <p class="line"><span>Quantity</span><b><s>2</s> 1</b></p>
+    <p class="result good">Applied to the copy</p>
+  </div>
+</section>
+
+<section class="benefit">
+  <div>
+    <h2>Tables that stay healthy</h2>
+    <p>Iceberg tables collect too many small files over time. The doctor finds the problem and fixes it.</p>
+    <p class="source"><b>What the score means:</b> 100 is a well laid out table. Points are lost for things like small files, leftover deletes and poor sorting. This is a test table of 6 million rows. On a local disk its queries didn't get faster; fewer files matter most in cloud storage, where opening each one takes time. <a href="docs/doctor.html">How it's scored</a></p>
+  </div>
+  <div class="card scores" role="img" aria-label="A health score of 60 out of 100 with 84 files becomes 100 with 7 files">
+    <div><p class="label">Before</p><b>60</b><p>out of 100<br>84 files</p></div>
+    <div class="after"><p class="label">After</p><b>100</b><p>out of 100<br>7 files</p></div>
   </div>
 </section>
 
 <section class="speed">
-  <h2>The same report, on 6 million rows</h2>
-  <dl>
-    <div><dt>Postgres</dt><dd><i style="width: 100%"></i>849 ms</dd></div>
-    <div class="copied"><dt>Parquet copy</dt><dd><i style="width: 2.7%"></i>23 ms</dd></div>
-  </dl>
-  <p>TPC-H query 1 on a laptop, with DuckDB reading the copy. For finding a single row by its key, Postgres is still faster. <a href="docs/compare.html#reference-results">See all the numbers</a></p>
+  <div>
+    <h2>37× faster</h2>
+    <p>The same report on 6 million rows, in Postgres and on a copy.</p>
+    <dl>
+      <div><dt>Postgres</dt><dd><i style="width: 100%"></i>849 ms</dd></div>
+      <div class="copied"><dt>Copy</dt><dd><i style="width: 2.7%"></i>23 ms</dd></div>
+    </dl>
+    <p class="source"><b>How we measured:</b> the report adds up and averages sales by status (query 1 of TPC-H, a standard database test). Each time is the middle one of 5 runs on one laptop, after a warm-up. Postgres 17 ran in Docker with its default settings, and DuckDB read a Parquet copy. Both gave the same answer.</p>
+    <p class="source"><b>What it means for you:</b> expect gains on reports that read many rows, though yours will differ. Postgres stays faster at finding a single row: 0.2 ms, against 9.8 ms on this copy. <a href="docs/compare.html#reference-results">All results</a></p>
+  </div>
 </section>
 
-<p class="alpha">pg2lake is free, open source and still an alpha. <a href="docs/safety-and-limits.html">Read the limits</a> before using it on a production database.</p>
+<section class="start">
+  <h2>See it on a test database first</h2>
+  <p>It runs on your own computer. Free and open source.</p>
+  <p class="actions"><a class="button" href="docs/get-started.html#test-database">Try it in five minutes</a></p>
+  <p class="small">pg2lake is an alpha. <a href="docs/safety-and-limits.html">Read the limits</a> before you use it in production.</p>
+</section>
 
 </main>
