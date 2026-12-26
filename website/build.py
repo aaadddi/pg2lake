@@ -20,10 +20,7 @@ from string import Template
 
 import markdown
 
-from latency_chart import latency_chart
-
 HERE = Path(__file__).parent
-BENCHMARK = HERE.parent / "benchmarks" / "2026-12-15-tpch-sf1" / "queries.csv"      # what the homepage plots
 OUT = HERE / "_site"
 
 # The order of the documentation menu: group title -> page names (docs/<name>.md).
@@ -128,9 +125,9 @@ def main() -> None:
     """Build every page, copy the assets, and check the links."""
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(HERE / "assets", OUT / "assets")
-    write(OUT / "index.html", "pg2lake: Postgres to Iceberg, verified row by row",
-          "Export Postgres tables to Parquet, Iceberg and Delta, hash every row against the source, and apply WAL changes.",
-          Template((HERE / "home.html").read_text()).substitute(latency_chart=latency_chart(BENCHMARK)), root="")
+    write(OUT / "index.html", "pg2lake: run analytics on a copy of your database",
+          "Copy Postgres and MySQL tables into open formats like Parquet and Iceberg, and check that every row is identical.",
+          (HERE / "home.html").read_text(), root="")
     names = [n for group in MENU.values() for n in group]
     unlisted = {p.stem for p in (HERE / "docs").glob("*.md")} - set(names)
     if unlisted:

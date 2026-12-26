@@ -1,14 +1,14 @@
-/* Two colours carry meaning everywhere: blue is Postgres, red is the copy. Everything else is black on white. */
+/* The logo's sunset is the only strong colour: behind the screenshot, on the main button and on the copy's bar. */
 :root {
   --bg: #fff; --ink: #111; --muted: #595959; --rule: #cfcfcf; --code: #f3f3f3;
-  --postgres: #2b5f8f; --copy: #d1390f; --link: #1a4fa3;
+  --accent: #c4246b; --link: #a81d5a; --sunset: linear-gradient(120deg, #ff8a2b, #ff3d8b);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #161616; --ink: #ececec; --muted: #a6a6a6; --rule: #3d3d3d; --code: #222; --postgres: #7db4e6; --copy: #ff7a50; --link: #8db8ff; }
+  :root { --bg: #17131a; --ink: #f1edf2; --muted: #b3aab6; --rule: #3c3541; --code: #241e28; --link: #ff8fbd; }
 }
 * { box-sizing: border-box; min-width: 0; }
 html { scroll-padding-top: 1rem; -webkit-text-size-adjust: 100%; }
-body { margin: 0 auto; max-width: 76rem; padding: 0 max(1.25rem, 3vw); background: var(--bg); color: var(--ink); font: 1rem/1.55 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+body { margin: 0 auto; max-width: 76rem; padding: 0 max(1.25rem, 3vw); background: var(--bg); color: var(--ink); font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 h1, h2, h3 { line-height: 1.2; font-weight: 700; }
 h1 { font-size: clamp(1.75rem, 3.6vw, 2.6rem); line-height: 1.12; margin: 0 0 1rem; }
 h2 { font-size: 1.3rem; margin: 0 0 .75rem; }
@@ -27,45 +27,39 @@ pre code { font-size: inherit; }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 1rem; top: 1rem; background: var(--bg); padding: .5rem; }
 
-.top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: 1.1rem 0; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.1rem 0; }
 .top nav { display: flex; gap: 1.4rem; }
 .top a { color: inherit; text-decoration: none; }
 .top a:hover { text-decoration: underline; }
-.brand { font-weight: 700; font-size: 1.1rem; }
+.brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; font-size: 1.15rem; }
 footer { display: flex; gap: 1.4rem; border-top: 1px solid var(--rule); padding: 1.1rem 0 2.5rem; margin-top: 3rem; color: var(--muted); font-size: .92rem; }
 
-/* Homepage: a heading in the left column, its content in the right one */
-.intro { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 3.5rem; padding: 2.5rem 0 3rem; }
-.intro p { max-width: 38rem; }
-.intro pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.sheet { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 1rem 3.5rem; border-top: 1px solid var(--ink); padding: 1.25rem 0 2.5rem; }
-.sheet > div > p, .sheet > div > ul { max-width: 46rem; }
-.sheet > div > :last-child { margin-bottom: 0; }
-.note { color: var(--muted); font-size: .92rem; }
-del, ins { text-decoration: none; font-weight: 700; }
-del { color: var(--postgres); }
-ins { color: var(--copy); }
-
-/* Latency plot (latency_chart.py) */
-.plot { margin: .25rem 0 1rem; font-size: .85rem; }
-.query { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); gap: 0 1rem; align-items: center; padding: .55rem 0; border-top: 1px solid var(--rule); }
-.query p { margin: 0; font-size: .92rem; line-height: 1.35; }
-.query b { display: block; color: var(--postgres); }
-.lanes { position: relative; }
-.lane { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: center; height: 1.15rem; color: var(--muted); }
-.lane > div { position: relative; height: 1px; background: var(--rule); }
-.lane i { position: absolute; top: -.3rem; width: .65rem; height: .65rem; margin-left: -.325rem; border-radius: 50%; background: var(--copy); border: 1px solid var(--bg); }
-.lane i:hover { z-index: 1; background: var(--ink); }
-.overlay { position: absolute; inset: 0 0 0 5rem; pointer-events: none; }
-.overlay u { position: absolute; top: -.1rem; bottom: -.1rem; width: 3px; margin-left: -1.5px; background: var(--postgres); text-decoration: none; }
-.axis { border-top: 1px solid var(--rule); padding: .3rem 0 0 17.5rem; color: var(--muted); }
-.axis div { position: relative; height: 1.3rem; }
-.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
-.axis span:last-child { transform: translateX(-100%); }
+/* Homepage */
+.hero { max-width: 46rem; margin: 0 auto; padding: clamp(2rem, 6vw, 4.5rem) 0 clamp(2rem, 4vw, 3rem); text-align: center; }
+.hero h1 { font-size: clamp(2.1rem, 5.5vw, 3.4rem); line-height: 1.07; letter-spacing: -.025em; text-wrap: balance; }
+.hero p { font-size: clamp(1.05rem, 2vw, 1.25rem); color: var(--muted); text-wrap: balance; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin: 1.75rem 0 0; }
+.button { padding: .75rem 1.35rem; border-radius: .6rem; background: var(--accent); border: 1px solid var(--accent); color: #fff; font-size: 1rem; font-weight: 600; text-decoration: none; }
+.button:hover { text-decoration: underline; }
+.button.plain { background: none; border-color: var(--rule); color: var(--ink); }
+.shot { margin: 0; padding: clamp(1rem, 5vw, 4rem) clamp(1rem, 5vw, 4rem) 0; border-radius: 1.25rem; background: var(--sunset); overflow: hidden; }
+.shot img { display: block; width: 100%; border-radius: .6rem .6rem 0 0; box-shadow: 0 1rem 3rem rgb(60 0 40 / .35); }
+.points { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem 3rem; padding: clamp(2.5rem, 6vw, 4.5rem) 0; }
+.points h2 { margin-bottom: .35rem; }
+.points p { margin: 0; color: var(--muted); }
+.speed { padding: clamp(2.5rem, 6vw, 4rem) 0; border-top: 1px solid var(--rule); }
+.speed h2 { font-size: clamp(1.4rem, 3vw, 1.9rem); }
+.speed dl { margin: 1.5rem 0; }
+.speed dl div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; padding: .4rem 0; }
+.speed dd { display: flex; align-items: center; gap: .75rem; margin: 0; font-size: 1.15rem; font-weight: 700; white-space: nowrap; }
+.speed i { height: 2.25rem; border-radius: .3rem; background: var(--rule); }
+.speed .copied i { background: var(--sunset); flex: none; }
+.speed p { margin: 0; }
+.alpha { margin: 0; padding: 1.1rem 1.35rem; border-radius: .6rem; background: var(--code); }
 
 /* Code and tables */
 .code { position: relative; }
-.copy { position: absolute; top: 0; right: 0; padding: .55rem .7rem; font: .8rem "Helvetica Neue", Arial, sans-serif; color: var(--muted); background: var(--code); border: 0; cursor: pointer; }
+.copy { position: absolute; top: 0; right: 0; padding: .55rem .7rem; font: .8rem system-ui, sans-serif; color: var(--muted); background: var(--code); border: 0; cursor: pointer; }
 .copy:hover { color: var(--ink); text-decoration: underline; }
 .code pre { padding-right: 4rem; }
 .table { overflow-x: auto; margin: 0 0 1rem; }
@@ -93,18 +87,13 @@ tbody th { font-weight: 700; }
 
 @media (max-width: 70rem) { .contents { display: none; } .docs { grid-template-columns: 11.5rem minmax(0, 1fr); } }
 @media (max-width: 52rem) {
-  .intro, .sheet, .docs { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
-  .intro { padding: 1.5rem 0 2rem; }
+  .docs { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   .menu { display: none; }
   .menu-small { display: block; }
-  .query { grid-template-columns: minmax(0, 1fr); }
-  .query b { display: inline; margin-left: .6rem; }
-  .axis { padding-left: 5rem; }
+  .points { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 34rem) {
-  .top .wide { display: none; }
-  .axis span:nth-child(even):not(:last-child) { display: none; }
-  .stack thead { display: none; }
-  .stack tr { display: block; border-bottom: 1px solid var(--rule); padding: .5rem 0; }
-  .stack th, .stack td { display: block; border: 0; padding: .1rem 0; }
+  .shot { padding-right: 0; }                 /* a phone shows the left part of the screenshot, large enough to read */
+  .shot img { width: 44rem; max-width: none; border-radius: .6rem 0 0 0; margin-left: 0; }
+  .speed dl div { grid-template-columns: minmax(0, 1fr); }
 }
