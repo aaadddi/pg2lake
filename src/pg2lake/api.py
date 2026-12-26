@@ -205,5 +205,5 @@ class Lake:
         from .copies import lakehouse
         from .doctor import health
 
-        tbl = lakehouse.get_catalog(self.settings).load_table((self.settings.namespace, table))
+        tbl = lakehouse.open_table(self.settings, table)
         return health.diagnose(health.gather(tbl, name=table), **options).to_dict()

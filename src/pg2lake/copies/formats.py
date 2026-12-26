@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -104,6 +105,16 @@ def parse_formats(text: str) -> list[str]:
 
 # ---------------------------------------------------------------- writing
 
+@contextmanager
+def storable(table: str, label: str):
+    """Some formats can't hold dates outside years 1 to 9999; say so instead of "date value out of range"."""
+    try:
+        yield
+    except (OverflowError, duckdb.ConversionException) as e:
+        raise ValueError(f"{table} holds a value {label} can't store, such as a date that is infinite or before "
+                         f"year 1 ({str(e).splitlines()[0]})") from None
+
+
 def write(
     con: duckdb.DuckDBPyConnection,
     query: str,
@@ -166,7 +177,14 @@ def _write_parquet(con, query, dest, target_bytes, partition_col) -> int:
         options.append(f'PARTITION_BY ("{partition_col}")')
     con.execute(f"COPY ({query}) TO '{dest}' ({', '.join(options)})")
     files = sorted(str(p) for p in dest.rglob("*.parquet"))
-    if not files:
+    if not files:       # partitioned and empty: write one file without rows, which carries the columns
+        import pyarrow.parquet as pq
+
+        folder = dest / f"{partition_col}=__HIVE_DEFAULT_PARTITION__"
+        folder.mkdir(parents=True)
+        # Not with COPY: DuckDB may mark columns without rows as never NULL, and PyIceberg then can't register the file.
+        columns = con.sql(f"SELECT * EXCLUDE ({quote(partition_col)}) FROM ({query})").to_arrow_reader(BATCH_ROWS).schema
+        pq.write_table(columns.empty_table(), folder / "data_0.parquet", compression="zstd")
         return 0
     return int(con.execute("SELECT COALESCE(SUM(num_rows), 0) FROM parquet_file_metadata(?)", [files]).fetchall()[0][0])
 

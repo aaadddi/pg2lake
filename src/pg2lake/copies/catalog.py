@@ -75,19 +75,27 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
     return con
 
 
-def claim(warehouse: Path, source: str) -> None:
-    """Tie this warehouse to one Postgres source ("host:port/db schema"), on its first conversion.
+def claim(warehouse: Path, source: str) -> bool:
+    """Tie this warehouse to one Postgres source ("host:port/db schema"), on its first conversion. True if it was free.
 
     Copies are named after tables only, so converting a second database into the same folder would
     silently replace the first one's copies. A warehouse from before this check is claimed as it is.
     """
     with _connect(warehouse) as con:
         con.execute("CREATE TABLE IF NOT EXISTS source (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)")
-        con.execute("INSERT OR IGNORE INTO source VALUES (1, ?)", (source,))
+        new = con.execute("INSERT OR IGNORE INTO source VALUES (1, ?)", (source,)).rowcount == 1
         have = con.execute("SELECT name FROM source").fetchone()[0]
     if have != source:
         raise ValueError(f"{warehouse.parent} already holds copies of {have}, not {source}. "
                          "Use another --home, or leave it out to give each database its own folder.")
+    return new
+
+
+def release(warehouse: Path) -> None:
+    """Undo a claim whose first conversion failed, so the folder can be used for another database. Kept if anything
+    was converted in the meantime."""
+    with _connect(warehouse) as con:
+        con.execute("DELETE FROM source WHERE NOT EXISTS (SELECT 1 FROM conversions)")
 
 
 def record(warehouse: Path, c: Conversion) -> Conversion:

@@ -134,7 +134,7 @@ class CDC:
                                "Pass --replace to replace it (copies in out/ are not touched).")
             check_unused(s, root, tables)
             prepare(root)
-            catalog.claim(s.warehouse, source_id(s))
+            claimed = catalog.claim(s.warehouse, source_id(s))
 
             found = [postgres.describe_table(conn, s.schema, t) for t in tables]
             name = self._name()
@@ -166,6 +166,8 @@ class CDC:
                 record_first_snapshot(s, rows, captured_at, position, time.perf_counter() - began)
             except BaseException:
                 self._undo(conn, p)
+                if claimed:
+                    catalog.release(s.warehouse)
                 raise
         return rows
 

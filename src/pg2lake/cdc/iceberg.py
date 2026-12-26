@@ -9,7 +9,6 @@ stores the log position (POSITION), so the data and how far it got can never dis
 import logging
 import shutil
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
@@ -38,16 +37,6 @@ FILE = "__pg2lake_file"
 
 
 # ---------------------------------------------------------------- first snapshot
-
-@contextmanager
-def _storable(table: str):
-    """PyIceberg can't write dates outside years 1 to 9999; say so instead of "date value out of range"."""
-    try:
-        yield
-    except (OverflowError, duckdb.ConversionException) as e:
-        raise ValueError(f"{table} holds a value Iceberg can't store, such as a date that is infinite or before "
-                         f"year 1 ({str(e).splitlines()[0]})") from None
-
 
 def write_snapshots(settings: Settings, tables: list[str], folder: Path | str, snapshot: str,
                     target_bytes: int) -> dict[str, int]:
@@ -89,14 +78,14 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
         staged, data = s3_staging(settings, folder, table), f"{location}/data/{name}"
         files = list(s3.files(staged))
         s3.copy(staged, data, {f: f for f in files})
-        with _storable(table):
+        with formats.storable(table, "Iceberg"):
             register_table(settings, table, in_s3=[f"{data}/{f}" for f in files], location=location)
         s3.delete_folder(staged)
     else:
         data = location / "data" / name
         data.parent.mkdir(parents=True, exist_ok=True)
         staging_folder(settings, folder, table).rename(data)
-        with _storable(table):
+        with formats.storable(table, "Iceberg"):
             register_table(settings, table, source_dir=data, location=location)
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     with tbl.transaction() as tx:
@@ -184,7 +173,7 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
                          f"run `pg2lake doctor {table} --apply` first")
     files = {iceberg_files.plain(t.file.file_path): t.file for t in tasks}
 
-    with _storable(table), connect_duckdb() as con:
+    with formats.storable(table, "Iceberg"), connect_duckdb() as con:
         iceberg_files.let_read(con, tbl.location())
         def write_log(copy_rows_sql: str | None) -> None:
             """Write the change log; the SQL reads the rows of the copy that it refers to."""
