@@ -57,16 +57,20 @@ stay at the top.
 | `doctor/health.py` | Iceberg table health score from metadata only (README, "The doctor"). |
 | `doctor/maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
-| `cli/main.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
-| `cli/cdc.py` | The `pg2lake cdc` commands, one function each. |
-| `ui/app.py` | The Streamlit interface. |
+| `cli/main.py` | The `pg2lake` command: puts the commands together, runs one, turns errors into one line. |
+| `cli/convert.py`, `cli/verify.py`, `cli/overview.py`, `cli/doctor.py`, `cli/query.py`, `cli/bench.py`, `cli/config.py`, `cli/ui.py` | The commands: a `cmd_*` function each, and their options in `add_commands()`. |
+| `cli/cdc.py`, `cli/cdc_actions.py` | The options of `pg2lake cdc`, and one function per action. |
+| `cli/common.py` | The running command's settings, and options that several commands share. |
+| `ui/app.py` | The Streamlit interface: the logo, the menu, and what each page gets. |
+| `ui/parts/state.py` | What the pages know about the open connection: its tables, the engines, and the copies they can read. |
+| `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
 | `ui/views/replication.py`, `ui/views/replication_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
 | `ui/views/tables.py`, `ui/views/table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
 | `ui/views/history.py` | Its History page: the change log as a timeline, with filters. |
 | `ui/views/snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
 | `ui/views/changes.py`, `ui/views/change_list.py`, `ui/views/change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
-| `ui/views/convert_form.py` | The form on its Convert page. |
+| `ui/views/convert.py`, `ui/views/convert_form.py` | Its Convert page: the copies per format and registering them; and the form that makes new ones. |
 | `ui/parts/folder_picker.py` | A folder field with a "Browse" button. |
 | `ui/parts/missing_tables.py` | What pages show when a table's files can't be found, or S3 can't be used. |
 | `ui/parts/roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |

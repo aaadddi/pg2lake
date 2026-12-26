@@ -94,7 +94,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   before/after, commit time, xid, LSN, raw pgoutput message), `versions.py` (Iceberg tags keep manual snapshots; every
   expiry must skip `refs`, PyIceberg raises on tagged ones), `recorder.py` (crash repair by table LSN), `background.py`
   (schedule as its own process, started from the UI, stopped through a flag file). UI: `ui/views/snapshots.py`, `ui/views/changes.py`,
-  `ui/views/replication_setup.py`, `ui/parts/roadmap.py` ("Coming soon" per page; Postgres-only pages say so for MySQL). CLI: `cli/cdc.py`.
+  `ui/views/replication_setup.py`, `ui/parts/roadmap.py` ("Coming soon" per page; Postgres-only pages say so for MySQL). CLI: `cli/cdc.py`, `cli/cdc_actions.py`.
 - CDC without a primary key (2026-12-24): users can't be asked to change their schema. `keys[t] == []` means whole rows:
   `batch.row_counts` (row → copies added/removed) and `iceberg._rewrite_whole_rows`. Setup sets `REPLICA IDENTITY FULL`
   *before* publishing (else the app's updates fail) and `_undo` restores it after. Tests: `tests/test_cdc_no_key.py`.
@@ -146,8 +146,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `doctor/`,
   `cdc/`, `cli/`, `ui/` (`views/` = pages, `parts/` = shared pieces). Each `__init__.py` only describes its files: no imports there,
   because modules of different folders import each other. Put new code in the folder of its job, not at the top.
+  `ui/app.py` is only the menu: a page is a `render()` in `ui/views/`, given the `State` of `ui/parts/state.py`. `cli/main.py` only
+  runs commands: each file in `cli/` has its `cmd_*` functions and an `add_commands(sub)` with their options.
 
 ## Gotchas learned
+- Tests connect to `127.0.0.1`, not `localhost`: that tries `::1` first, and on a port macOS also gives to outgoing connections (49152
+  and up, e.g. 55433) an attempt can connect to itself: "invalid response to SSL negotiation", a few times in a million.
 - Never name a folder `pages/` next to `ui/app.py`: Streamlit treats its files as pages of its own.
 - DuckDB's Vortex reader remembers a file by its path for the whole process: never reuse a Vortex file name.
 - DuckDB's `mysql_query` can't be interrupted while MySQL works: the time limit is a `MAX_EXECUTION_TIME` hint (MariaDB ignores it).

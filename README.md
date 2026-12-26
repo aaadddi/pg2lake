@@ -478,8 +478,8 @@ src/pg2lake/
   query/        DuckDB, ClickHouse and Spark; one query everywhere, compared and timed; presets, benchmarks
   doctor/       table health score, and applying its fixes
   cdc/          replication from Postgres's log to Iceberg (docs/cdc.md)
-  cli/          the pg2lake command
-  ui/           the Streamlit interface: ui/app.py, views/ (pages), parts/ (shared pieces)
+  cli/          the pg2lake command: one file per group of commands
+  ui/           the Streamlit interface: app.py (menu), views/ (one file per page), parts/ (shared pieces)
 docs/           architecture, formats, engines, verification
 docker-compose.yml  Spark Connect server (optional engine)
 website/        homepage and user guide for GitHub Pages (docs/*.md, put into layout.html by build.py)
