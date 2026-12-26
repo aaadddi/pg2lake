@@ -281,8 +281,8 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
 - **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`,
   `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
 - **UI:** the home page lists the connections (`app_home.py`, saved without passwords by `connections.py`). Opening one gives
-  Overview, Tables (rows, files and downloads per copy, `copies.py`), Replication, Snapshots, Changes, Convert, Storage, Doctor, Query and
-  Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). Every page follows one pattern
+  Overview, Tables (columns, rows, a query on source and copies, files and downloads per copy), Replication, History, Snapshots,
+  Changes, Convert, Storage, Doctor, Query and Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). Every page follows one pattern
   ([architecture.md](architecture.md#interface-pattern)). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
 
 Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
@@ -305,6 +305,7 @@ These need a server, and are skipped without one:
 | `test_spark.py` | `docker compose up -d spark` |
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
+| `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
 | `test_cdc_s3.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`. Add `PG2LAKE_TEST_CDC_S3=1` to run the other replication tests in S3 too |
 

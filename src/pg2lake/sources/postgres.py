@@ -13,6 +13,8 @@ import duckdb
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from .column import Column
+
 LABEL = "Postgres"
 DEFAULT_PORT = 5432
 
@@ -151,6 +153,33 @@ def table_stats(settings, table: str) -> dict:
         "table_bytes": heap,
         "index_bytes": indexes,
     }
+
+
+def table_schema(settings, table: str) -> list[Column]:
+    """The columns in table order, with their full types, such as numeric(12,2)."""
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, "
+            "       EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid "
+            "WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+            (settings.schema, table))
+        return [Column(*row) for row in cur.fetchall()]
+
+
+def all_table_stats(settings) -> dict[str, tuple[int | None, int]]:
+    """Every table's (row estimate, bytes without indexes). The estimate is None if Postgres never made one. Partitions
+    are added up."""
+    with connect(settings) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.relname, CASE WHEN min(p.reltuples) < 0 THEN NULL ELSE sum(p.reltuples)::bigint END, "
+            "       coalesce(sum(pg_relation_size(p.oid)), 0)::bigint "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "LEFT JOIN LATERAL (SELECT c.oid WHERE c.relkind = 'r' UNION ALL "
+            "                   SELECT t.relid FROM pg_partition_tree(c.oid) t WHERE c.relkind = 'p' AND t.isleaf) leaf ON true "
+            "LEFT JOIN pg_class p ON p.oid = leaf.oid "
+            "WHERE n.nspname = %s AND c.relkind IN ('r', 'p') GROUP BY c.oid, c.relname", (settings.schema,))
+        return {name: (rows, size) for name, rows, size in cur.fetchall()}
 
 
 def distinct_hint(settings, table: str) -> dict[str, int]:

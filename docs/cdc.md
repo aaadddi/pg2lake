@@ -31,6 +31,7 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 - **Replication**, once set up: whether the schedule runs, and when it last looked. **Snapshot settings** sets how often to
   take a snapshot, and how long to keep past data and the change log. **Postgres's log (WAL)** shows the positions, and the
   changes waiting (read without applying them).
+- **History**: every change, newest first, grouped by day, by time frame (also from–to), type of change, table and row.
 - **Snapshots**: totals and a table of captures. **Details** opens one: rows, changes, and the data as it was.
   **Take snapshot** makes a manual one.
 - **Changes**: how many rows were inserted, updated and deleted, over time and per table. **See changes** lists them with

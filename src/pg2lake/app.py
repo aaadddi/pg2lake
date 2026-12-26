@@ -10,9 +10,10 @@ kept in st.session_state so they survive reruns.
 It starts on the home page (app_home.py): the connections, and a button to make a new one. Opening one
 puts its Settings in st.session_state.settings, and only then do the pages below exist:
   Overview        what this connection has, and where to go
-  Tables          one table's copies: rows, files on disk, download, and fixing one that is out of date
+  Tables          every table; one with its columns, rows, a query on the source and copies, and its copies
   Convert         convert, see per-format details, register Iceberg/Delta, verify
   Replication     tables kept up to date from Postgres's log: schedule and settings (app_cdc.py)
+  History         what changed in the source, newest first, by time frame and kind (app_history.py)
   Snapshots       every capture: when, what changed, its data, and manual ones (app_snapshots.py)
   Changes         every change with its log entry (app_changes.py)
   Query           run SQL on every engine x target, compare timings and results
@@ -30,7 +31,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import app_cdc, app_changes, app_convert_form, app_home, app_missing_tables, app_roadmap, app_snapshots
+from pg2lake import app_cdc, app_changes, app_convert_form, app_history, app_home, app_missing_tables, app_roadmap, app_snapshots
 from pg2lake import app_tables, app_utils
 from pg2lake import benchmark, catalog, config, copy_destination, doctor, lakehouse, maintenance, presets
 from pg2lake import sources, storage
@@ -40,7 +41,7 @@ from pg2lake.config import describe, source_id
 from pg2lake.formats import FORMATS, TYPE_CHANGES
 from pg2lake.engines import ENGINE_LABELS, available, open_engines
 from pg2lake.app_charts import main_color, series_colors
-from pg2lake.app_utils import figures, table_with_button, table_with_more
+from pg2lake.app_utils import figures, table_with_more
 from pg2lake.formatting import local_time, plain
 from pg2lake.runner import (NOT_RUN, all_keys, missing_copies, read_via, run_all, split_key, target_label,
                             unsupported_keys, verify_all)
@@ -54,7 +55,7 @@ st.logo(str(ASSETS / "logo.svg"), size=64, icon_image=str(ASSETS / "logo_icon.sv
 
 # Every page's address, so that a refresh on one of them, which forgets the open connection, shows the
 # home page instead of "page not found".
-PAGE_PATHS = ["tables", "replication", "snapshots", "changes", "convert", "query", "benchmark", "storage", "doctor", "connections"]
+PAGE_PATHS = ["tables", "replication", "history", "snapshots", "changes", "convert", "query", "benchmark", "storage", "doctor", "connections"]
 settings = st.session_state.get("settings")
 if settings is None:
     st.navigation([st.Page(app_home.render, title="Connections", default=True),
@@ -126,21 +127,15 @@ except Exception:
 
 
 def table_status(name: str, replicated: bool) -> str:
-    """A few words for the overview; the Tables page explains and fixes it."""
+    """A few words for the list on the Tables page; a copy's details explain and fix it."""
     bad = [target_label(p.split(".", 1)[0]) for p, reasons in problems.items()
            if p.split(".", 1)[1] == name and "DuckDB" in {e for es in reasons.values() for e in es}]
     return ", ".join([*(["replicated"] if replicated else []), *(f"{b} needs an update" for b in bad)])
 
 
-def show_table(name: str):
-    """Open the Tables page with this table chosen."""
-    st.session_state.table_pick = name
-    st.switch_page(tables_page)
-
-
 # ---- Overview page ------------------------------------------------------------------------------
 def render_overview():
-    """The connection at a glance: counts, what each page does, and every table's state."""
+    """The connection at a glance: counts, and what each page does."""
     label = sources.LABELS[settings.kind]
     st.title("Overview")
     st.caption(f"{plain(app_home.name_of(settings))} · {label} · `{describe(settings)}` · {app_home.SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
@@ -153,15 +148,6 @@ def render_overview():
     figures({f"Tables in {label}": f"{len(source_tables):,}" if not source_error else "—",
              "Tables copied": f"{len({t for ts in targets.values() for t in ts}):,}",
              "Tables replicated": f"{len(pipeline):,}"})
-
-    names = sorted({*source_tables, *(t for ts in targets.values() for t in ts)})
-    if names:
-        st.subheader("Tables")
-        clicked = table_with_button([{
-            "table": n, "copies": sum(n in ts for ts in targets.values()),
-            "status": table_status(n, n in pipeline) or "—"} for n in names], "Details", key="overview_tables")
-        if clicked is not None:
-            show_table(names[clicked])
 
     st.subheader("What do you want to do?")
     for row in (ACTIONS[i:i + 3] for i in range(0, len(ACTIONS), 3)):
@@ -192,7 +178,10 @@ def render_tables():
         st.error(f"The copies can't be opened: {lake_error}")
         return
     names = sorted({*source_tables, *(t for ts in targets.values() for t in ts), *(p.split(".", 1)[1] for p in problems)})
-    app_tables.render(settings, names, engines["duckdb"], reload_lake, lambda: st.switch_page(convert_page))
+    replicated = app_home.replicated(settings)
+    statuses = {n: (sum(n in ts for ts in targets.values()), table_status(n, n in replicated)) for n in names}
+    app_tables.render(settings, names, source_tables, engines["duckdb"], statuses, reload_lake,
+                      lambda: st.switch_page(convert_page))
 
 
 # ---- Query page -----------------------------------------------------------------------------
@@ -829,6 +818,11 @@ def render_snapshots():
     app_snapshots.render(settings, lambda: st.switch_page(replication_page), open_changes)
 
 
+def render_history():
+    """The History page, with links to where replication is set up."""
+    app_history.render(settings, lambda: st.switch_page(replication_page))
+
+
 def render_changes():
     """The Changes page."""
     app_changes.render(settings)
@@ -838,7 +832,8 @@ overview_page = st.Page(render_overview, title="Overview", icon=":material/home:
 tables_page = make_page(render_tables, "Tables", "table", "tables")
 replication_page = make_page(render_replication, "Replication", "sync", "replication", needs_postgres=True)
 snapshots_page = make_page(render_snapshots, "Snapshots", "photo_camera", "snapshots", needs_postgres=True)
-changes_page = make_page(render_changes, "Changes", "history", "changes", needs_postgres=True)
+history_page = make_page(render_history, "History", "manage_history", "history", needs_postgres=True)
+changes_page = make_page(render_changes, "Changes", "difference", "changes", needs_postgres=True)
 convert_page = make_page(render_convert, "Convert", "swap_horiz", "convert")
 storage_page = make_page(render_storage, "Storage", "database", "storage")
 doctor_page = make_page(render_doctor, "Doctor", "healing", "doctor")
@@ -847,8 +842,10 @@ benchmark_page = make_page(render_benchmark, "Benchmark", "speed", "benchmark", 
 
 # The cards on the Overview page.
 ACTIONS = [
+    (tables_page, "See each table's columns and rows, and query it next to its copies."),
     (replication_page, "Keep Iceberg copies up to date from the database's log, on a schedule."),
     (snapshots_page, "See every snapshot, open its data, or take one now."),
+    (history_page, "Follow what changed in the database, by time frame and kind of change."),
     (changes_page, "See each change with its time, old and new values, and log entry."),
     (convert_page, "Copy tables into Parquet, Iceberg and other formats, and check the copies."),
     (storage_page, "Compare disk use and number of files."),
@@ -860,7 +857,7 @@ ACTIONS = [
 nav = st.navigation({
     "": [make_page(app_home.close, "All connections", "arrow_back", "connections")],
     app_home.name_of(settings): [overview_page, tables_page],
-    "Data changes": [replication_page, snapshots_page, changes_page],
+    "Data changes": [replication_page, history_page, snapshots_page, changes_page],
     "Copies": [convert_page, storage_page, doctor_page],
     "Compare": [query_page, benchmark_page],
 })

@@ -69,11 +69,11 @@ def test_first_visit_offers_a_new_connection_and_its_types():
     state = {b.key: b.disabled for b in at.button if (b.key or "").startswith("type_")}
     assert not state["type_Postgres"] and not state["type_MySQL"] and state["type_MongoDB"]
     click(at, "type_MySQL")
-    assert at.title[0].value == "Connect to MySQL"
+    assert at.title[0].value == "Connections" and at.subheader[-1].value == "🐬 Connect to MySQL"      # over the list
     fill(at, URL="mysql://root@localhost:1", Password=PW, Database="shop")
     assert at.error and PW not in at.error[0].value and connections.load() == []
-    click(click(at, "Back"), "Cancel")
-    assert at.title[0].value == "Connections"
+    click(at, "Back")
+    assert not at.text_input and "type_MySQL" in {b.key for b in at.button}
 
 
 def test_unreachable_and_locked_connections_are_listed():
@@ -88,6 +88,42 @@ def test_unreachable_and_locked_connections_are_listed():
     assert [c.name for c in connections.load()] == ["Gone"] and "Removed Locked" in at.success[0].value
     connections._path().write_text("{broken")
     assert "can't be read" in app().error[0].value
+
+
+def test_archive_and_restore(press, monkeypatch):
+    for name in ("one", "two"):
+        connections.add(make_settings(f"postgresql://me@localhost:1/{name}"), name)
+    at = app()
+    click(at, "Archive")
+    assert [c.archived for c in connections.load()] == [True, False] and "Archived one" in at.success[0].value
+    assert [list(d.value["name"]) for d in at.dataframe] == [["🐘 two"], ["🐘 one"]]
+    assert "status" not in at.dataframe[1].value and not any("one" in c.value for c in at.caption)      # not contacted
+    click(at, "Archive")
+    assert at.subheader[0].value == "No connections yet" and len(at.dataframe[0].value) == 2
+    press(at, 1)
+    assert "Restored two" in at.success[0].value
+    assert [list(d.value["name"]) for d in at.dataframe] == [["🐘 two"], ["🐘 one"]]
+    connections.add(make_settings("postgresql://me@localhost:1/one"), "one")                 # connecting again restores it
+    assert not any(c.archived for c in connections.load())
+
+
+def test_the_connection_from_the_settings_can_be_archived(monkeypatch, press):
+    start = make_settings("postgresql://me@localhost:1/start", PW)
+    monkeypatch.setattr("pg2lake.app_home._start", lambda: start)
+    at = app()
+    assert not any(b.label == "Remove" for b in at.button)
+    click(at, "Archive")
+    c, = connections.load()
+    assert c.archived and PW not in connections._path().read_text() and at.subheader[0].value == "No connections yet"
+    press(at)
+    assert at.dataframe[0].value["status"].tolist() == ["Not reachable"]             # its password is still known
+
+
+def test_a_list_saved_by_an_earlier_version_still_opens():
+    connections.add(make_settings("postgresql://me@localhost:1/old"), "old")
+    text = connections._path().read_text()
+    connections._path().write_text(text.replace(',\n    "archived": false', ""))
+    assert "archived" not in connections._path().read_text() and not connections.load()[0].archived
 
 
 @pytest.mark.skipif(not PG, reason="set PG2LAKE_TEST_CDC_PG or PG2LAKE_TEST_PG to a disposable Postgres")

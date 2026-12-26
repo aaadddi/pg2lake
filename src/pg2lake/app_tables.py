@@ -1,20 +1,23 @@
-"""The Tables page: one table's copies as a list, and one copy with its files, rows and download."""
+"""The Tables page: every table, one table with its columns, rows, query and copies, and one copy with its files, rows
+and download. The query part is in app_table_query.py."""
 
 from typing import Callable
 
 import pandas as pd
 import streamlit as st
 
-from . import copies
+from . import app_table_query, copies, source_query, sources
 from .catalog import is_s3
 from .app_utils import PAGE_VIEW_KEY, figures, show_error, table_with_button
 from .cli import human
-from .config import Settings
+from .config import Settings, redact
+from .connections import connection_id
 from .copies import Copy
-from .formatting import counted
+from .formatting import counted, plain
+from .sources import Column
 from .tableformats import register
 
-TABLE_KEY = "table_pick"
+PREVIEW_ROWS = 100
 DOWNLOAD_NOTES = {
     "iceberg": "The table's current rows as one Parquet file. An Iceberg folder only works where it was made, because its "
                "metadata holds full file paths.",
@@ -23,43 +26,130 @@ DOWNLOAD_NOTES = {
 }
 
 
-def render(settings: Settings, names: list[str], duck, reload_lake: Callable[[], None],
-           open_convert: Callable[[], None]) -> None:
-    """The page. `duck` is the open DuckDB engine; `reload_lake` makes the engines look at the copies again."""
+def render(settings: Settings, names: list[str], in_source: list[str], duck, statuses: dict[str, tuple[int, str]],
+           reload_lake: Callable[[], None], open_convert: Callable[[], None]) -> None:
+    """The page: every table, one table, or one copy, whichever PAGE_VIEW_KEY says.
+
+    names        every table, also those that only have copies; `in_source` are the ones in the database
+    duck         the open DuckDB engine
+    statuses     {table: (number of copies, a few words)}, for the list
+    reload_lake  makes the engines look at the copies again
+    """
     st.title("Tables")
     if not names:
         st.info("There are no tables to show.")
         return
-    if st.session_state.get(TABLE_KEY) not in names:
-        st.session_state[TABLE_KEY] = names[0]
-    table = st.selectbox("Table", names, key=TABLE_KEY, on_change=_open, args=(None,))
-    found = copies.list_copies(settings, table, duck)
-    if not found:
-        st.info("This table has no copies yet.")
-        if st.button("Make a copy", type="primary"):
-            open_convert()
+    table, copy_format = st.session_state.get(PAGE_VIEW_KEY) or (None, None)
+    if table not in names:
+        _table_list(settings, names, in_source, statuses)
         return
-    opened = next((c for c in found if c.format == st.session_state.get(PAGE_VIEW_KEY)), None)
+    found = copies.list_copies(settings, table, duck)
+    opened = next((c for c in found if c.format == copy_format), None)
     if opened:
-        st.button("All copies", icon=":material/arrow_back:", on_click=_open, args=(None,))
+        st.button(f"Back to {plain(table)}", icon=":material/arrow_back:", on_click=_open, args=(table,))
         _copy_details(settings, duck, opened, reload_lake)
-    else:
+        return
+    st.button("All tables", icon=":material/arrow_back:", on_click=_open, args=(None,))
+    st.subheader(plain(table))
+    columns = _source_part(settings, table, len(found)) if table in in_source else None
+    if columns:
+        app_table_query.render(settings, table, columns, [c.format for c in found if c.ready], duck)
+    st.subheader("Copies")
+    if found:
         _copy_list(found)
+        return
+    st.caption("This table has no copies yet.")
+    if st.button("Make a copy"):
+        open_convert()
 
 
-def _open(copy_format: str | None) -> None:
-    """Show one copy; None goes back to the list."""
-    st.session_state[PAGE_VIEW_KEY] = copy_format
+def _open(table: str | None, copy_format: str | None = None) -> None:
+    """Show one table, or one of its copies; None goes back to the list."""
+    st.session_state[PAGE_VIEW_KEY] = (table, copy_format) if table else None
 
+
+# ---------------------------------------------------------------- all tables
+
+def _table_list(settings: Settings, names: list[str], in_source: list[str], statuses: dict) -> None:
+    """Every table with its size and copies."""
+    try:
+        with st.spinner("Counting rows…"):
+            rows = _row_counts(connection_id(settings), tuple(in_source), settings)
+    except Exception as error:
+        show_error(error, settings)
+        rows = {}
+    clicked = table_with_button([{"table": n, "rows": _rows_text(rows.get(n)), "copies": statuses.get(n, (0, ""))[0],
+                                  "status": statuses.get(n, (0, ""))[1] or "—"} for n in names], "Details", key="table_list")
+    if any(not exact and n is not None for n, exact in rows.values()):
+        st.caption("≈ is the database's own estimate, used for large tables. Open a table to count it.")
+    if clicked is not None:
+        _open(names[clicked])
+        st.rerun()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _row_counts(connection: str, tables: tuple[str, ...], _settings: Settings) -> dict[str, tuple[int | None, bool]]:
+    """source_query.count_rows, asked at most once a minute."""
+    return source_query.count_rows(_settings, list(tables))
+
+
+def _rows_text(count: tuple[int | None, bool] | None) -> str:
+    """A number of rows, marked if it is an estimate."""
+    if count is None or count[0] is None:
+        return "—"
+    return f"{count[0]:,}" if count[1] else f"≈ {count[0]:,}"
+
+
+# ---------------------------------------------------------------- one table in the source
+
+@st.cache_data(ttl=60, show_spinner=False, max_entries=50)
+def _look(connection: str, table: str, _settings: Settings) -> tuple:
+    """A table's columns, number of rows, and first rows, kept for a minute."""
+    return (sources.table_schema(_settings, table),
+            source_query.count_rows(_settings, [table], quick_bytes=float("inf"))[table],
+            source_query.first_rows(_settings, table, PREVIEW_ROWS))
+
+
+def _source_part(settings: Settings, table: str, copy_count: int) -> list[Column] | None:
+    """The table as it is in the database now: numbers, columns and rows, the last two hidden on request. Returns the
+    columns, or None if the database can't be read."""
+    try:
+        with st.spinner("Reading the table…"):
+            columns, rows, preview = _look(connection_id(settings), table, settings)
+    except Exception as error:
+        show_error(error, settings)
+        return None
+    figures({"Rows": _rows_text(rows), "Columns": f"{len(columns):,}", "Copies": f"{copy_count:,}"},
+            None if rows[1] else {"Rows": "An estimate, because counting took too long"})
+    with st.container(horizontal=True, vertical_alignment="center"):
+        show_columns = st.toggle("Show columns", value=True, key="table_show_columns")
+        show_rows = st.toggle("Show rows", value=True, key="table_show_rows")
+        if st.button("Refresh", icon=":material/refresh:", type="tertiary", help="Read the table again. Otherwise at most once a minute."):
+            _look.clear()
+            _row_counts.clear()
+            st.rerun()
+    if show_columns:
+        st.markdown("**Columns**")
+        st.dataframe(pd.DataFrame([{"column": c.name, "type": c.type, "primary key": "yes" if c.key else "",
+                                    "can be empty": "yes" if c.nullable else "no"} for c in columns]),
+                     hide_index=True, width="stretch")
+    if show_rows:
+        st.markdown(f"**First {PREVIEW_ROWS} rows**" if rows[0] is None or rows[0] > PREVIEW_ROWS else "**All rows**")
+        if preview.error:
+            st.error(redact(preview.error, settings.dsn, settings.kind))
+        else:
+            st.dataframe(app_table_query.as_frame(preview.columns, preview.rows), hide_index=True, width="stretch")
+    return columns
+
+
+# ---------------------------------------------------------------- copies
 
 def _copy_list(found: list[Copy]) -> None:
-    """Totals, and one row per copy."""
-    outdated = sum(not c.ready for c in found)
-    figures({"Copies": f"{len(found):,}", "Ready to use": f"{len(found) - outdated:,}", "Need an update": f"{outdated:,}"})
+    """One row per copy."""
     clicked = table_with_button([{"copy": c.label, "status": _status(c), "data files": len(c.files), "size": human(c.bytes)}
                                  for c in found], "Details", key="copy_list")
     if clicked is not None:
-        _open(found[clicked].format)
+        _open(found[clicked].table, found[clicked].format)
         st.rerun()
 
 

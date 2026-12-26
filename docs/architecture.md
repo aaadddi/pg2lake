@@ -50,11 +50,14 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
 | `app.py` | The Streamlit interface. |
-| `app_home.py` | Its home page: the connections, and making, opening and removing one. |
+| `app_home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
 | `connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
 | `copies.py` | One table's copies for the Tables page: where they are, first rows, download. |
 | `app_cdc.py`, `app_cdc_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
-| `app_tables.py` | Its Tables page: a table's copies, and one copy's details. |
+| `app_tables.py`, `app_table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
+| `source_query.py` | Behind that page: row counts, first rows, and one query on the source and on copies, compared. |
+| `mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
+| `app_history.py` | Its History page: the change log as a timeline, with filters. |
 | `app_snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
 | `app_changes.py`, `app_change_list.py`, `app_change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
 | `app_folder_picker.py` | A folder field with a "Browse" button. |
@@ -72,7 +75,7 @@ Every page is built the same way. Use the shared helpers instead of drawing thes
 - **Numbers first**, at most four: `app_utils.figures`.
 - **Lists are tables.** With something behind a row: `table_with_button`, labelled "Details" (or "Open", "See changes").
   With many columns: `table_with_more` shows the main ones and a "Show all columns" switch.
-- **Details after a click**: the same page with a back button named after the list ("All copies", "All snapshots"), kept in
+- **Details after a click**: the same page with a back button named after the list ("All tables", "All snapshots"), kept in
   `PAGE_VIEW_KEY`. Settings and background information go into closed expanders.
 - Sections use `st.subheader`; times `formatting.local_time` or `time_ago`; errors `show_error`; chart colours `app_charts`.
 

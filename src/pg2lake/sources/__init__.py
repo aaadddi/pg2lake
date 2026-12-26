@@ -17,6 +17,8 @@ Each `<kind>.py` module provides:
     list_tables(settings) -> list[str]
     columns(settings, table) -> list[tuple[str, str]]
     table_stats(settings, table) -> dict               rows_estimate, total_bytes, table_bytes, index_bytes
+    table_schema(settings, table) -> list[Column]       what a table looks like, in the database's own words
+    all_table_stats(settings) -> dict                   table -> (rows_estimate or None, table_bytes)
     distinct_hint(settings, table) -> dict[str, int]    column -> approx distinct count, {} if unsupported
     attach(con, settings, read_only=True) -> None       ATTACH this source onto a DuckDB connection as `src`
 
@@ -24,6 +26,7 @@ Adding a new kind means adding one module here and one line in SOURCES; nothing 
 """
 
 from . import mysql, postgres
+from .column import Column
 
 SOURCES = {
     "postgres": postgres,
@@ -55,6 +58,14 @@ def columns(settings, table: str) -> list[tuple[str, str]]:
 
 def table_stats(settings, table: str) -> dict:
     return get(settings.kind).table_stats(settings, table)
+
+
+def table_schema(settings, table: str) -> list[Column]:
+    return get(settings.kind).table_schema(settings, table)
+
+
+def all_table_stats(settings) -> dict[str, tuple[int | None, int]]:
+    return get(settings.kind).all_table_stats(settings)
 
 
 def distinct_hint(settings, table: str) -> dict[str, int]:
