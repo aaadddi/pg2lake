@@ -35,5 +35,18 @@ uv run python scripts/test_database.py up       # a Postgres with test data, in 
 uv run pytest                                   # tests that need a database are skipped without one
 ```
 
+To run every test, start the servers they need. This is what GitHub does for each pull request
+(`.github/workflows/tests.yml`):
+
+```bash
+mkdir -p out warehouse pg2lake-data
+docker compose -f tests/services/docker-compose.yml up -d --wait
+docker compose up -d spark                      # the first start downloads its libraries
+set -a; . tests/services/test.env; set +a
+uv sync --extra mongodb
+PG2LAKE_TEST_NO_SKIPS=1 uv run --no-sync pytest
+docker compose -f tests/services/docker-compose.yml down
+```
+
 [PROJECT.md](PROJECT.md#14-tests) lists what the skipped tests need. To test replication under load, use the
 [sandbox](cdc-sandbox.md).

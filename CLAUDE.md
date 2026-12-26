@@ -147,6 +147,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `load_tpch.py`. README = pitch, feature lists, a guide that was run as written; everything longer is in `docs/`. When a feature
   is finished, move it between the README's lists. Open an Iceberg table a user named with `lakehouse.open_table` (clear error).
 
+- CI (2026-12-27): `.github/workflows/tests.yml` runs all tests; its servers are in `tests/services/`. `PG2LAKE_TEST_NO_SKIPS=1` makes a
+  skipped test a failure, so a new test that needs a server needs that server there. Tests share servers: only touch your own rows,
+  slots and connections.
+
 - Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `doctor/`,
   `cdc/`, `cli/`, `ui/` (`views/` = pages, `parts/` = shared pieces). Each `__init__.py` only describes its files: no imports there,
   because modules of different folders import each other. Put new code in the folder of its job, not at the top.

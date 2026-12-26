@@ -37,3 +37,16 @@ def press(monkeypatch):
         assert not at.exception and not waiting, at.exception
 
     return press_row
+
+
+def pytest_sessionfinish(session):
+    """With PG2LAKE_TEST_NO_SKIPS, a skipped test is a failure: every server is supposed to be there."""
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if os.environ.get("PG2LAKE_TEST_NO_SKIPS") and reporter and reporter.stats.get("skipped"):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Say why such a run fails."""
+    if os.environ.get("PG2LAKE_TEST_NO_SKIPS") and (skipped := terminalreporter.stats.get("skipped")):
+        terminalreporter.write_line(f"{len(skipped)} skipped, but PG2LAKE_TEST_NO_SKIPS is set: this run fails.", red=True)
