@@ -18,7 +18,7 @@ summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 
 | Area | Limit |
 |---|---|
-| Destinations | Local filesystem only. No S3, GCS or external Iceberg catalog |
+| Destinations | Local filesystem, or [S3](copy-tables.html#s3) for converted files except Vortex and for [CDC](keep-up-to-date.html#s3) tables. No Delta in S3, no GCS, no external Iceberg catalog |
 | Export | Always a full scan. Tables aren't exported in one shared snapshot |
 | CDC | Postgres to Iceberg only. Copy-on-write, no partitioned tables, no automatic schema changes |
 | MySQL, MariaDB | Export, register, verify and storage only. No CDC, live queries or benchmarks |

@@ -14,7 +14,7 @@ pg2lake register orders --as all
 | `--target-file-size` | Rolls to a new file at this size. Default `256MB`. Files roll between batches, so very small targets overshoot |
 | `--partition-by`, `--transform` | Hive folders by `year`, `month`, `day` or `identity`. Parquet only |
 | `--sort-by` | `ORDER BY` before writing, which tightens min/max statistics for file and row-group skipping |
-| `--folder` | Destination root. The default is `out/` in the project folder |
+| `--folder` | Destination root. The default is `out/` in the project folder. Also takes [`s3://bucket/folder`](#s3) |
 
 Prefer coarse partitions. TPC-H `lineitem` at SF1 split by month produces 84 files averaging 1.7 MB. By year, it produces 7 files of 20 MB.
 
@@ -47,6 +47,20 @@ Converting to Parquet again replaces the files, often under the same names. Old 
 
 Re-registering Iceberg also discards a [`doctor --apply`](doctor.html) rewrite.
 
+## S3
+
+```bash
+pg2lake convert orders --formats all --folder s3://my-bucket/lake
+pg2lake verify orders
+```
+
+`verify` reads every row back from S3. Credentials come from the `AWS_*` variables, then `[s3]` in the [settings file](commands.html#settings-file), then the AWS CLI (`aws login`, SSO; set `AWS_PROFILE` for a named profile), then the AWS credential chain (`~/.aws`, or the machine's role). Temporary credentials from the CLI are renewed before they expire. Set `endpoint` for an S3-compatible service.
+
+- The bucket must exist, and the credentials need list, read, write and delete.
+- Works for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex is refused, because DuckDB's Vortex reader can't take the credentials.
+- ClickHouse and Spark can't read copies in S3 yet, and Delta tables can't be registered there. For Iceberg in S3, use [CDC](keep-up-to-date.html#s3).
+- Each copy is written to local disk first, then uploaded.
+
 ## Type mapping
 
 Applied identically in every format, and reported by `convert`:
@@ -66,6 +80,8 @@ Some formats return a different type for the same value: ORC timestamps come bac
 ## Atomicity
 
 Each conversion writes to a hidden sibling folder and swaps it in at the end. A failed run leaves the previous copy in place. A killed process can leave a `.<table>.writing-<pid>` folder behind, which you can delete.
+
+S3 has no rename. The new files are uploaded to a temporary prefix, copied into place under new names and recorded before the old ones are deleted. pg2lake reads only the files it recorded, but other readers that list the prefix can see both sets for a few seconds. A killed process can leave a `.pg2lake-upload-<id>/` prefix behind.
 
 Tables are exported one at a time, not in a shared snapshot, so two tables can reflect different moments. [CDC](keep-up-to-date.html) takes its first snapshot of all tables at one LSN.
 

@@ -14,7 +14,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import catalog, lakehouse
+from . import catalog, iceberg_files, lakehouse, s3, s3_copies
 from .config import Settings
 from .formats import FORMATS, parquet_files
 from .runner import target_label
@@ -27,11 +27,12 @@ class Copy:
     """One copy of a table in one format."""
     table: str
     format: str                              # target key: "parquet", "iceberg", ...
-    path: Path                               # its folder
-    files: list[tuple[Path, int]] = field(default_factory=list)      # data files, bytes
+    path: Path | str                         # its folder; text if it is in S3
+    files: list[tuple[Path | str, int]] = field(default_factory=list)      # data files, bytes
     ready: bool = True
     detail: str = ""                         # why it isn't ready
     fixable: bool = False                    # registering it again would fix it
+    parts: tuple[str, ...] = ()              # in S3: every file below `path`, metadata included
 
     @property
     def label(self) -> str:
@@ -59,12 +60,16 @@ def _data_files(fmt: str, root: Path) -> list[tuple[Path, int]]:
 def list_copies(settings: Settings, table: str, duck) -> list[Copy]:
     """Table formats first, then file formats in the usual order."""
     out = []
-    conversions = {c.format: Path(c.location) for c in catalog.current(settings.warehouse, table)}
+    current = catalog.current(settings.warehouse, table)
+    conversions = {c.format: Path(c.location) for c in current if not catalog.is_s3(c.location)}
+    in_s3 = {c.format: c for c in current if catalog.is_s3(c.location)}
     if table in lakehouse.list_tables(settings):
         tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, table))
-        path = Path(tbl.metadata_location.removeprefix("file://")).parent.parent
+        in_bucket = catalog.is_s3(tbl.location())
+        path = tbl.location() if in_bucket else Path(iceberg_files.plain(tbl.metadata_location)).parent.parent
         try:
-            files = _sized({t.file.file_path.removeprefix("file://") for t in tbl.scan().plan_files()})
+            data = {iceberg_files.plain(t.file.file_path): t.file.file_size_in_bytes for t in tbl.scan().plan_files()}
+            files = sorted(data.items()) if in_bucket else _sized(data)
         except Exception:                                # its metadata is damaged; `detail` says so
             files = []
         # Registering makes a table from the Parquet copy, so it must never replace one CDC made.
@@ -73,7 +78,11 @@ def list_copies(settings: Settings, table: str, duck) -> list[Copy]:
     if "parquet" in conversions and (conversions["parquet"] / "_delta_log").exists():
         out.append(Copy(table, "delta", conversions["parquet"], _data_files("parquet", conversions["parquet"]),
                         fixable=True))
-    out += [Copy(table, f, conversions[f], _data_files(f, conversions[f])) for f in FORMATS if f in conversions]
+    for f in FORMATS:
+        if f in conversions:
+            out.append(Copy(table, f, conversions[f], _data_files(f, conversions[f])))
+        elif f in in_s3:
+            out.append(Copy(table, f, in_s3[f].location, s3_copies.data_files(in_s3[f]), parts=tuple(in_s3[f].options["files"])))
     for c in out:
         c.ready = table in duck.targets.get(c.format, [])
         c.detail = "" if c.ready else duck.problems.get(f"{c.format}.{table}", "")
@@ -88,6 +97,7 @@ def _view(c: Copy) -> str:
 def preview(duck, c: Copy, limit: int = 100):
     """The first rows, as an Arrow table."""
     with duck.lock:
+        duck.refresh()
         return duck.con.sql(f"SELECT * FROM {_view(c)} LIMIT {int(limit)}").to_arrow_table()
 
 
@@ -108,17 +118,28 @@ def download(duck, c: Copy) -> bytes:
         with tempfile.TemporaryDirectory(prefix="pg2lake-download-") as tmp:
             dest = Path(tmp) / "table.parquet"
             with duck.lock:
+                duck.refresh()
                 duck.con.execute(f"COPY (SELECT * FROM {_view(c)}) TO '{dest}' (FORMAT parquet, COMPRESSION zstd)")
             return dest.read_bytes()
+    if c.parts:
+        found = {n: f"{c.path}/{n}" for n in c.parts}
+        if len(found) == 1:
+            return s3.read(*found.values())
+        return _zip(c, found, s3.read)
     if c.format in ("delta", "lance"):
         files = [p for p in c.path.rglob("*") if p.is_file()]
     else:
         files = [p for p, _ in c.files]
         if len(files) == 1:
             return files[0].read_bytes()
+    return _zip(c, {str(p.relative_to(c.path)): p for p in files}, Path.read_bytes)
+
+
+def _zip(c: Copy, files: dict, read) -> bytes:
+    """A .zip of {name in the copy's folder: where it is}, each read with `read`."""
     folder = re.sub(r"[^\w.-]", "_", c.table) + (".lance" if c.format == "lance" else "")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:          # the formats are compressed already
-        for p in sorted(files):
-            z.write(p, f"{folder}/{p.relative_to(c.path)}")
+        for name in sorted(files):
+            z.writestr(f"{folder}/{name}", read(files[name]))
     return buf.getvalue()

@@ -40,18 +40,22 @@ def _layout_args(p: argparse.ArgumentParser) -> None:
 
 def _folder_arg(p: argparse.ArgumentParser) -> None:
     """Add --folder, where to keep the copies, to a subcommand."""
-    p.add_argument("--folder", default="", help="full path of the folder to keep the copies in "
-                                                "(default: where they are now, or the project's out/)")
+    p.add_argument("--folder", default="", help="full path of the folder to keep the copies in, or "
+                                                "s3://bucket/folder (default: where they are now, or the project's out/)")
 
 
 def cmd_export(args) -> None:
     """`pg2lake convert`: each table x each format, then print rows, sizes and the ratio to Postgres."""
     from . import sources
+    from .copy_destination import formats_for
     from .export import export_table
     from .formats import get_format, parse_formats
 
     s = get_settings()
     fmts = parse_formats(getattr(args, "formats", None) or "parquet")
+    fmts, left_out = formats_for(args.folder, fmts) if args.formats == "all" else (fmts, [])
+    if left_out:
+        print(f"Leaving out {', '.join(left_out)}: can't be kept in S3")
     for table in args.tables:
         for fmt in fmts:
             # Partitioning is Parquet-only for now; other formats get the same rows, sorted, unpartitioned.
@@ -99,6 +103,12 @@ def cmd_register(args) -> None:
 
 def cmd_sync(args) -> None:
     """`pg2lake sync`: convert to Parquet, register, then verify on DuckDB (unless --no-verify)."""
+    from .catalog import is_s3
+    from .copy_destination import choose_folder
+
+    if s3_tables := [t for t in args.tables if is_s3(choose_folder(get_settings(), t, "parquet", args.folder))]:
+        raise ValueError(f"sync makes Iceberg and Delta tables, which can't be in S3 yet ({', '.join(s3_tables)}). "
+                         "Use convert and verify, or --folder with a folder on this computer.")
     args.formats = "parquet"
     cmd_export(args)
     cmd_register(args)
@@ -680,16 +690,17 @@ def main(argv: list[str] | None = None) -> None:
                         "drop: remove the slot, keep the copies")
     p.add_argument("tables", nargs="*", help="for check (default: all), init and changes")
     p.add_argument("--format", default="iceberg", help="init: only iceberg for now")
-    p.add_argument("--destination", default="local", help="init: only local for now")
-    p.add_argument("--folder", default="", help="init: where to write the tables (default: the project's warehouse/)")
-    p.add_argument("--every", help="init, set: how often `cdc run` takes a snapshot (default 60s)")
+    p.add_argument("--destination", default="", help="init: local or s3 (default: what --folder says)")
+    p.add_argument("--folder", default="", help="init: where to write the tables: a full path, or s3://bucket/folder "
+                                               "(default: the project's warehouse/)")
+    p.add_argument("--every", help="init, set: how often `cdc run` takes a snapshot (default 60s, or 5m to S3)")
     p.add_argument("--retention", help="init, set: how long past data can be opened (default 1h)")
     p.add_argument("--history", help="init, set: how long snapshots and changes stay listed (default 30d)")
     p.add_argument("--name", default="", help="snapshot: a name for it")
     p.add_argument("--snapshot", type=int, metavar="ID", help="changes: only those of this snapshot")
     p.add_argument("--key", help="changes: only the row with this primary key value")
     p.add_argument("--limit", type=int, default=50, help="history, changes: how many to list (default 50)")
-    p.add_argument("--target-file-size", default="64MB", help="init: smaller files make updates cheaper (default 64MB)")
+    p.add_argument("--target-file-size", help="init: smaller files make updates cheaper (default 64MB, or 32MB in S3)")
     p.add_argument("--replace", action="store_true", help="init: replace existing Iceberg tables of the same name")
     p.add_argument("--once", action="store_true", help="run: catch up once and exit")
     p.set_defaults(func=cmd_cdc)

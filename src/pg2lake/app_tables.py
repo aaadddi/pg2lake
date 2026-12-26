@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from . import copies
+from .catalog import is_s3
 from .app_utils import PAGE_VIEW_KEY, figures, show_error, table_with_button
 from .cli import human
 from .config import Settings
@@ -74,9 +75,9 @@ def _copy_details(settings: Settings, duck, copy: Copy, reload_lake: Callable[[]
     st.subheader(copy.label)
     if not copy.ready:
         _explain(settings, copy, reload_lake)
-    st.caption("Where it is on this computer")
+    st.caption("Where it is in S3" if is_s3(copy.path) else "Where it is on this computer")
     st.code(str(copy.path), language=None, wrap_lines=True)
-    if copy.files and not copy.files[0][0].is_relative_to(copy.path):
+    if copy.files and not is_s3(copy.path) and not copy.files[0][0].is_relative_to(copy.path):
         st.caption(f"This folder holds the {copy.label} metadata. The rows are in the Parquet copy's files: "
                    f"`{copy.files[0][0].parent}`")
     if not copy.ready:

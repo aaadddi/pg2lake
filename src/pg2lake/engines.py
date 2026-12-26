@@ -21,11 +21,12 @@ import threading
 import time
 from pathlib import Path
 
-from . import catalog
+from . import catalog, s3
 from .compare import MAX_ROWS, RunResult, check_sql, run_lakehouse
 from .config import LOCAL_SPARK, Settings, spark_url
 from .export import PART_COL
 from .formats import FORMATS, avro_renames, parquet_files
+from .s3_copies import ONLY_DUCKDB
 
 ENGINE_LABELS = {"duckdb": "DuckDB", "clickhouse": "ClickHouse", "spark": "Spark"}
 
@@ -47,12 +48,21 @@ class Engine:
         self.targets: dict[str, list[str]] = {}
         self.unsupported: dict[str, str] = {}     # target -> reason
         self.problems: dict[str, str] = {}        # "<target>.<table>" -> why it was left out
+        self.skipped: dict[str, str] = {}         # "<target>.<table>" -> why this engine can't read a good copy
         self.lock = threading.Lock()              # one query at a time per engine connection
 
     @property
     def label(self) -> str:
         """Display name of the engine ("DuckDB", "ClickHouse", "Spark")."""
         return ENGINE_LABELS[self.name]
+
+    def _iceberg_here(self) -> list[str]:
+        """The Iceberg tables on this computer. Those in S3 are noted as skipped: only DuckDB reads them."""
+        from . import lakehouse
+
+        in_s3 = {t for t, place in lakehouse.versions(self.settings) if catalog.is_s3(place)}
+        self.skipped |= {f"iceberg.{t}": ONLY_DUCKDB for t in in_s3}
+        return [t for t in lakehouse.list_tables(self.settings) if t not in in_s3]
 
     def run(self, sql: str, target: str, runs: int = 3, warmup: bool = False, engine_label: str = "") -> RunResult:
         """Run `sql` against `target`: an optional warm-up, then `runs` timed runs, in a RunResult.
@@ -73,9 +83,25 @@ class DuckDBEngine(Engine):
 
     def __init__(self, settings: Settings):
         super().__init__(settings)
-        from .lakehouse import connect_all
+        self.s3_login = None                      # the login the copies in S3 were opened with
+        self._connect()
 
-        self.con, self.targets = connect_all(settings, self.problems)
+    def _connect(self) -> None:
+        """Open every copy."""
+        from .lakehouse import connect_all, versions
+
+        places = [c.location for c in catalog.current(self.settings.warehouse)] + [
+            place for _, place in versions(self.settings)]
+        if any(catalog.is_s3(place) for place in places):
+            self.s3_login = s3.login_name()
+        self.problems.clear()
+        self.con, self.targets = connect_all(self.settings, self.problems)
+
+    def refresh(self) -> None:
+        """Open the copies again if the S3 login they were opened with was replaced: some last only 15 minutes."""
+        if self.s3_login is not None and self.s3_login != s3.login_name():
+            self.con.close()
+            self._connect()
 
     def close(self):
         """Close the DuckDB connection."""
@@ -84,6 +110,7 @@ class DuckDBEngine(Engine):
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
         """Run through compare.run_lakehouse with the search_path set to `target`."""
         with self.lock:
+            self.refresh()
             return run_lakehouse(self.con, sql, runs=runs, target=target, engine=engine_label, warmup=warmup)
 
 
@@ -160,6 +187,9 @@ class ClickHouseEngine(Engine):
         for c in catalog.current(settings.warehouse):
             if c.format not in CLICKHOUSE_FORMATS:
                 continue
+            if catalog.is_s3(c.location):
+                self.skipped[f"{c.format}.{c.source_table}"] = ONLY_DUCKDB
+                continue
             root = Path(c.location)
             if c.format == "parquet":
                 # Only the data files: skip _delta_log/ (its checkpoints are Parquet) by matching
@@ -177,7 +207,7 @@ class ClickHouseEngine(Engine):
 
         from . import lakehouse, tableformats
 
-        for name in lakehouse.list_tables(settings):
+        for name in self._iceberg_here():
             st = tableformats.status(settings, name, "iceberg")
             if not st.ok:
                 self.problems[f"iceberg.{name}"] = st.detail
@@ -311,12 +341,14 @@ class SparkEngine(Engine):
         for c in catalog.current(settings.warehouse):
             loader = {"parquet": read.parquet, "orc": read.orc,
                       "avro": load_avro}.get(c.format)
-            if loader:
+            if loader and catalog.is_s3(c.location):
+                self.skipped[f"{c.format}.{c.source_table}"] = ONLY_DUCKDB
+            elif loader:
                 self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p), c.location)
 
         from . import lakehouse, tableformats
 
-        for name in lakehouse.list_tables(settings):
+        for name in self._iceberg_here():
             st = tableformats.status(settings, name, "iceberg")
             if not st.ok:
                 self.problems[f"iceberg.{name}"] = st.detail

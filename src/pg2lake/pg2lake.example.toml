@@ -1,4 +1,4 @@
-# pg2lake settings. This file can hold a password: keep it out of Git.
+# pg2lake settings. This file can hold passwords: keep it out of Git.
 # Remove the "#" in front of a line to use it. `pg2lake config` shows what is in use.
 #
 # An option such as --url wins over a PG2LAKE_* environment variable, which wins over this file.
@@ -13,6 +13,14 @@ kind = "postgres"                                     # or "mysql"
 # home = "data"                                       # holds out/ and warehouse/ (default: one folder per database)
 # out = "/disk/copies"                                # only the converted copies
 # warehouse = "/disk/warehouse"                       # only the Iceberg tables and the catalogs
+
+[s3]                                                  # for copies in s3://bucket/folder
+# Leave the keys out to use the login AWS's own tools use (`aws login`, ~/.aws, or the role of the machine).
+# access_key_id = ""
+# secret_access_key = ''
+# session_token = ''                                  # only for temporary keys
+# region = "eu-central-1"                             # AWS: found by itself if left out
+# endpoint = "https://minio.example.com:9000"         # for services other than AWS
 
 [engines]
 # spark_url = "sc://localhost:15002"

@@ -108,7 +108,7 @@ def test_choosing_a_folder_in_the_setup(src, tmp_path):  # noqa: F811
     at = click(app(src.lake.settings), "Set up replication")
     at.multiselect[0].select("t").run()
     click(at, "Next"), click(at, "Next")
-    assert at.radio[0].options == ["Local"] and at.text_input[0].value == str(src.lake.settings.warehouse)
+    assert at.radio[0].options == ["This computer", "Amazon S3"] and at.text_input[0].value == str(src.lake.settings.warehouse)
     at.text_input[0].input("lake").run()
     assert "full path" in at.error[0].value and next(b for b in at.button if b.label == "Next").disabled
     at.text_input[0].input(str(tmp_path / "disks")).run()

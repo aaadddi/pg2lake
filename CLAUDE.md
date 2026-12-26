@@ -113,7 +113,17 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `PG2LAKE_*`, file. No login or address of a database in the code: new secrets (S3, Snowflake) go in the file too. Its password
   is only used with its own `url`. The tests point `PG2LAKE_CONFIG` at an empty file (`tests/conftest.py`).
 
+- S3 copies (2026-12-25): `s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then the `aws` tool, then AWS's own chain) and
+  `s3_copies.py`. `Conversion.location` is then the text `s3://...`: never `Path()` it (it becomes `s3:/`), test `catalog.is_s3` first.
+  Its files are in `options["files"]`. Only DuckDB reads them (`Engine.skipped` holds why the others don't); no Vortex or
+  Delta there yet. Tests: `tests/test_s3.py` with `PG2LAKE_TEST_S3`.
+- CDC to S3 (2026-12-25): `cdc init --folder s3://...`. `iceberg_files.py` is the only way to an Iceberg table's files (`TableIO`,
+  `plain`, `let_read`, `sizes`, `listing`): never strip `file://` by hand. Catalog, plan and change log stay in `warehouse/`, so a
+  commit is one local step. S3 trouble is `s3.explain(error)` → `S3Unavailable`, which `start()` retries. Defaults per place are in
+  `cdc.main.DESTINATIONS`. `drop` must work while S3 is away. Tests: `tests/test_cdc_s3.py`; all CDC tests with `PG2LAKE_TEST_CDC_S3=1`.
+
 ## Gotchas learned
+- DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
   arrays become JSON. A new type goes into `cdc/postgres.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
 - Streamlit reloads edited modules in the running UI, so process-wide objects can't live in a module global: the chDB
@@ -183,7 +193,7 @@ Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables into six file
 Lance, Arrow IPC), register them (one pg2lake catalog + Iceberg/Delta/Lance table formats), run the same query on every
 format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
 record files/metadata/time metrics. Phases 1–8 and CDC v1 are done. Next: publish to PyPI
-(licence needed), then CDC to S3 and from MySQL. Later: MinIO/S3 storage, naive-vs-smart export benchmark.
+(licence needed), then CDC from MySQL and Google Cloud Storage. Later: naive-vs-smart export benchmark.
 
 ## Working style
 - One clear job per file, shared helpers in their own files, a comment on every function, plain readable code.

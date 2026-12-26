@@ -4,6 +4,7 @@ The setup steps are in app_cdc_setup.py. The schedule runs as a process of its o
 inside the interface: replication must not stop because a browser tab was closed.
 """
 
+import os
 import shlex
 from urllib.parse import quote, urlencode
 
@@ -14,6 +15,7 @@ from psycopg.conninfo import conninfo_to_dict
 from . import app_cdc_setup
 from .app_change_details import LABELS
 from .app_utils import duration_select, figures, show_error
+from .catalog import is_s3
 from .cdc import CDC, background, history, state
 from .cdc.batch import LoggedChange
 from .cdc.pgoutput import lsn_to_str
@@ -80,8 +82,13 @@ def _live(settings: Settings) -> None:
     })
     if now and now["slot_state"] in ("missing", "lost"):
         st.error("The replication slot is gone, so changes were lost. Stop replicating, then set it up again.")
+    if is_s3(pipeline.folder) and pipeline.last_run:
+        moved = pipeline.last_run["tables"].values()
+        st.caption(f"The last run sent {human(sum(t['bytes_written'] for t in moved))} to S3 and read about "
+                   f"{human(sum(t.get('bytes_read', 0) for t in moved))} from it.")
     if pipeline.last_error:
-        st.error(f"The last run failed ({time_ago(pipeline.last_error['at'])}): {pipeline.last_error['message']}")
+        held = f" Until a run works, Postgres keeps its log: {human(now['held_bytes'])} so far." if now else ""
+        st.error(f"The last run failed ({time_ago(pipeline.last_error['at'])}): {pipeline.last_error['message']}.{held}")
 
 
 def _start_or_stop(settings: Settings) -> None:
@@ -194,6 +201,9 @@ def _stop_replicating(settings: Settings) -> None:
     with st.expander("Run the schedule yourself"):
         st.caption("To run it as a service or on another terminal, stop the schedule here and use this command.")
         st.code(run_command(settings), language="bash", wrap_lines=True)
+        if is_s3(state.load(settings.warehouse).folder):
+            st.caption("It needs an S3 login that stays valid. One from `aws login` ends after some hours: use an access key "
+                       "or a role for something that runs all the time.")
     with st.expander("Stop replicating"):
         st.caption("Removes the publication and replication slot from Postgres. The Iceberg tables, snapshots and change "
                    "log stay, no longer updated.")
@@ -218,5 +228,6 @@ def run_command(settings: Settings) -> str:
     extra = {k: d[k] for k in ("sslmode", "sslrootcert") if d.get(k)}
     url = (f"postgresql://{user}{f'[{host}]' if ':' in host else quote(host, safe='')}:{d.get('port') or 5432}/"
            f"{quote(str(d.get('dbname') or ''), safe='')}{'?' + urlencode(extra) if extra else ''}")
-    return (f"pg2lake cdc run --url {shlex.quote(url)} --schema {shlex.quote(settings.schema)} "
+    profile = f"AWS_PROFILE={shlex.quote(name)} " if (name := os.environ.get("AWS_PROFILE")) else ""
+    return (f"{profile}pg2lake cdc run --url {shlex.quote(url)} --schema {shlex.quote(settings.schema)} "
             f"--home {shlex.quote(str(settings.home))}{' -W' if d.get('password') else ''}")

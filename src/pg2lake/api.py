@@ -90,13 +90,17 @@ class Lake:
                 target_file_size: str = "256MB", partition_by: str | None = None, transform: str = "month",
                 sort_by: str | list[str] | None = None, folder: str = "") -> list[dict]:
         """Copy tables (default: all) into file formats ("all", "parquet,orc" or a list). `folder` is where to
-        keep the copies, by default where they are now, or the project's out folder."""
+        keep the copies: a full path or "s3://bucket/folder", by default where they are now, or the project's out folder.
+        "all" leaves out formats that can't be kept in S3."""
         from dataclasses import asdict
 
+        from .copy_destination import formats_for
         from .export import export_table
         from .formats import get_format, parse_formats
 
         fmts = parse_formats(formats if isinstance(formats, str) else ",".join(formats))
+        if formats == "all":
+            fmts, _ = formats_for(folder, fmts)
         sort = [sort_by] if isinstance(sort_by, str) else sort_by
         out = []
         for t in self._targets(tables):

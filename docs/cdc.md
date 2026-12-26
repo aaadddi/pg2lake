@@ -1,8 +1,8 @@
 # CDC: keeping copies up to date from Postgres
 
 CDC (change data capture) copies a table once, then applies every later insert, update, delete and truncate by reading
-Postgres's write-ahead log (WAL). Code: `src/pg2lake/cdc/`. Version 1 covers **Postgres → Iceberg on local disk**, from
-the interface, the command line and Python.
+Postgres's write-ahead log (WAL). Code: `src/pg2lake/cdc/`. It covers **Postgres → Iceberg, on local disk
+or in S3**, from the interface, the command line and Python.
 
 ## The flow
 
@@ -13,8 +13,8 @@ The original design, with what each step is in the code:
 | New connection, connection form | **New connection** on the home page, or `--url`, `-W`, `--schema`, `--home` |
 | *(added)* Check the database | `pg2lake cdc check`: reads only, changes nothing |
 | Conversion format | Iceberg (Parquet data files). Other formats: full copies with `convert` |
-| Destination (local, AWS, ClickHouse) | Local, in a folder you choose (`--folder`). `destination` accepts only `local` for now |
-| Snapshot scheduling and data replication plan | `cdc init TABLES --every 60s`, saved in `warehouse/pg2lake.db` |
+| Destination (local, AWS, ClickHouse) | A folder you choose with `--folder`: a path, or `s3://bucket/folder` |
+| Snapshot scheduling and data replication plan | `cdc init TABLES --every 60s` (default 60 s, or 5 minutes to S3), saved in `warehouse/pg2lake.db` |
 | *(added)* Create the replication slot | Part of `cdc init`, before the first snapshot |
 | First snapshot | Part of `cdc init`, read at the slot's exact position |
 | Fetch WAL logs → data replication | `cdc run`, repeating every `--every`; `--once` for a single catch-up; `cdc snapshot` for a manual one |
@@ -68,6 +68,33 @@ log always stay in `warehouse/`.
 - If the folder goes missing, such as on a disk that isn't connected, runs fail and nothing is written elsewhere. Postgres
   keeps its log meanwhile, and replication continues once the folder is back. The interface's pages say which folder is missing.
 - Spark in Docker only sees this repository's folders, so it can't read tables in another one. DuckDB and ClickHouse can.
+
+### In S3
+
+```bash
+pg2lake cdc init orders customers --folder s3://my-bucket/lake
+pg2lake cdc run
+```
+
+The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. Where the login
+comes from is described in the README, "Copies in S3".
+
+- **What stays on this computer:** the Iceberg catalog, the plan, the snapshot records and the change log. The catalog says
+  which version of a table is the current one. So a commit is one local step, after all its files are in S3: a lost
+  connection leaves the table as it was, plus some unused files, which a later run deletes.
+- **Losing `warehouse/` loses the way in.** The files in S3 are still there, but nothing says which are current. Back it up.
+- **Defaults differ: files of 32 MB and a snapshot every 5 minutes** (local: 64 MB, 60 seconds). Changing one row downloads
+  and uploads its whole file, and each run with changes makes some dozens of S3 requests per table.
+- **When S3 can't be used** (no connection, an ended login, a missing permission), the run fails with the reason and `cdc run`
+  tries again at the next interval. Nothing is lost, because Postgres keeps its log until a run works. That log takes space on
+  the database's disk: `cdc status` and the Replication page show how much.
+- **Use a login that stays valid**, an access key or a role, for replication that runs all the time. One from `aws login`
+  ends after some hours.
+- `cdc drop` works while S3 is away, so the slot can always be removed. Unused files may then stay in the bucket.
+- Only DuckDB reads these tables. `pg2lake query` marks ClickHouse and Spark as "no copy". Other Iceberg readers need the
+  path of a table's current `metadata.json`, which changes with every run.
+- `doctor --apply` works on them too. It downloads and uploads the whole table.
+- In a table name, the characters refused in a path are refused for S3.
 
 ## Snapshots and the change log
 
@@ -193,6 +220,10 @@ The same command on `lineitem` without a key (6 million rows, 16 columns), compa
 
 The first snapshot took 1.4 s. The copy was then identical to the source in DuckDB and ClickHouse.
 
+To S3 (from the same laptop, bucket in `ap-south-1`, 1 million rows in 6 columns, one run each): the first
+snapshot took 29 s together with two small tables, and one changed row 25 s, with 33 MB downloaded and 35 MB uploaded. With three
+tables changing all the time, 160 statements a second, a run took 14 to 18 s. Every row then matched.
+
 - **Rewrites whole files.** PyIceberg can't write delete files, so changing one row rewrites its file. Files are 64 MB by
   default (`--target-file-size`) to limit this. Updates spread over the whole table rewrite most of it.
 - **Replaced files stay for a while**, so open queries keep working: snapshots older than `--retention` (default 1 hour)
@@ -216,6 +247,9 @@ The first snapshot took 1.4 s. The copy was then identical to the source in Duck
 - `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
   setting back, and an application writing during setup and removal without a failed statement.
 - `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.
+- `tests/test_cdc_s3.py`: tables in S3: the connection cut at each of the 29 times one run uses it, retried by `cdc run`, a wrong
+  login, failed and killed first snapshots, `doctor --apply`, moving back, removing while S3 is away, the interface. Needs
+  `PG2LAKE_TEST_S3`. With `PG2LAKE_TEST_CDC_S3=1`, the Postgres, no-key and history tests keep their tables there too.
 - `tests/test_cdc_history.py`: snapshots and the change log against the statements the test ran: values, times,
   transaction ids, crashes at three points, merging and expiry, kept versions, the background process, the commands.
 - `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
@@ -224,5 +258,5 @@ Not tested: Spark reading a replicated table, Postgres versions other than 17, a
 
 ## Next
 
-Partitioned tables, AWS (S3) as a destination, MySQL (its binlog is a separate
+Partitioned tables, reading S3 tables with ClickHouse and Spark, Google Cloud Storage, MySQL (its binlog is a separate
 connector), adding a table without starting over, and simple schema changes (added columns).

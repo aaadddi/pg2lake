@@ -1,4 +1,4 @@
-"""The settings file, pg2lake.toml: the source database, its password, the folders and the Spark address.
+"""The settings file, pg2lake.toml: the source database, the folders, the S3 login and the Spark address.
 
   path    where it is: PG2LAKE_CONFIG, else pg2lake.toml in the folder pg2lake was started in
   load    its settings, checked: a mistyped name is an error, not ignored
@@ -15,6 +15,7 @@ from pathlib import Path
 NAME = "pg2lake.toml"
 SETTINGS = {"source": ("kind", "url", "password", "schema"),
             "folders": ("home", "out", "warehouse"),
+            "s3": ("access_key_id", "secret_access_key", "session_token", "region", "endpoint"),
             "engines": ("spark_url",)}
 
 
@@ -24,7 +25,7 @@ def path(start: str | Path) -> Path:
 
 
 def load(start: str | Path) -> dict[str, dict[str, str]]:
-    """{"source": {...}, "folders": {...}, "engines": {...}} with the settings that are filled in. Folders are absolute.
+    """{"source": {...}, "folders": {...}, ...} with the settings that are filled in. Folders are absolute.
     All empty without a file, unless PG2LAKE_CONFIG names one."""
     file = path(start)
     if not file.exists() and not os.environ.get("PG2LAKE_CONFIG"):

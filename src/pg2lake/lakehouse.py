@@ -20,7 +20,8 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.transforms import DayTransform, IdentityTransform, MonthTransform, YearTransform
 
-from . import formats
+from . import formats, iceberg_files
+from .catalog import is_s3
 from .config import Settings
 from .duck import connect as connect_duckdb
 from .duck import load_extension
@@ -47,6 +48,7 @@ def get_catalog(settings: Settings) -> Catalog:
         "pg2lake",
         uri=settings.catalog_uri,
         warehouse=f"file://{settings.warehouse}",
+        **{"py-io-impl": "pg2lake.iceberg_files.TableIO"},
     )
     catalog.create_namespace_if_not_exists(settings.namespace)
     return catalog
@@ -89,6 +91,10 @@ def drop_table(settings: Settings, table: str) -> None:
     if old is None:
         catalog.drop_table(ident)
         return
+    if is_s3(old.location()):                 # the entry goes last, so that a failure can be tried again
+        iceberg_files.remove_table(old.location())
+        catalog.drop_table(ident)
+        return
     old_meta = Path(old.metadata_location.removeprefix("file://")).parent
     catalog.drop_table(ident)
     # `pg2lake doctor --apply` may have rewritten the table into its own data/ folder; those
@@ -104,19 +110,8 @@ def drop_table(settings: Settings, table: str) -> None:
         shutil.rmtree(old_meta)
 
 
-def register_table(
-    settings: Settings,
-    table: str,
-    source_dir: Path | None = None,
-    partition_by: str | None = None,
-    transform: str = "month",
-    location: Path | None = None,
-) -> RegisterResult:
-    """Make an Iceberg table out of existing Parquet files, without rewriting them.
-
-    Re-registering replaces the table definition (the Parquet files are untouched). `location` is the
-    table's own folder, by default one in the warehouse folder.
-    """
+def _local_files(settings: Settings, table: str, source_dir: Path | None) -> tuple:
+    """(schema, addresses) of the Parquet files in a folder. An error if there are none, or if they differ in schema."""
     source_dir = (source_dir or formats.location(settings.out_dir, "parquet", table)).resolve()
     files = [Path(f) for f in formats.parquet_files(source_dir)]
     if not files:
@@ -127,12 +122,38 @@ def register_table(
     for f in files[1:]:
         if _schema_key(pq.read_schema(f)) != _schema_key(first):
             raise ValueError(f"Schema of {f} differs from {files[0]}; refusing to mix them in one table.")
+    return first, [f"file://{f}" for f in files]
+
+
+def register_table(
+    settings: Settings,
+    table: str,
+    source_dir: Path | None = None,
+    partition_by: str | None = None,
+    transform: str = "month",
+    location: Path | str | None = None,
+    in_s3: list[str] | None = None,
+) -> RegisterResult:
+    """Make an Iceberg table out of existing Parquet files, without rewriting them.
+
+    Re-registering replaces the table definition (the Parquet files are untouched). `location` is the
+    table's own folder, by default one in the warehouse folder. `in_s3` gives the addresses of files in S3 instead of a
+    `source_dir`; they must all have the same schema.
+    """
+    if in_s3 is None:
+        first, files = _local_files(settings, table, source_dir)
+    else:
+        from . import s3
+
+        files = in_s3
+        first = pq.read_schema(files[0].removeprefix(s3.PREFIX), filesystem=s3.filesystem(files[0]))
 
     catalog = get_catalog(settings)
     ident = (settings.namespace, table)
     start = time.perf_counter()
     drop_table(settings, table)
-    tbl = catalog.create_table(ident, schema=first.remove_metadata(), location=f"file://{location}" if location else None)
+    address = str(location) if location is None or is_s3(location) else f"file://{location}"
+    tbl = catalog.create_table(ident, schema=first.remove_metadata(), location=address if location else None)
 
     if partition_by:
         if transform not in ICEBERG_TRANSFORMS:
@@ -141,7 +162,7 @@ def register_table(
             spec.add_field(partition_by, ICEBERG_TRANSFORMS[transform](), f"{partition_by}_{transform}")
 
     # Metadata-only: Iceberg manifests now point at the existing files.
-    tbl.add_files(file_paths=[f"file://{f}" for f in files])
+    tbl.add_files(file_paths=files)
     seconds = time.perf_counter() - start
 
     tbl = catalog.load_table(ident)
@@ -174,9 +195,24 @@ def versions(settings: Settings) -> tuple[tuple[str, str], ...]:
 
 
 def missing_tables(settings: Settings) -> dict[str, str]:
-    """Iceberg tables whose metadata file can't be found -> the table's folder."""
-    paths = {table: Path(location.removeprefix("file://")) for table, location in versions(settings)}
+    """Iceberg tables on this computer whose metadata file can't be found -> the table's folder."""
+    paths = {table: Path(iceberg_files.plain(location)) for table, location in versions(settings) if not is_s3(location)}
     return {table: str(path.parent.parent) for table, path in paths.items() if not path.exists()}
+
+
+def unreadable_in_s3(settings: Settings) -> dict[str, str]:
+    """Iceberg tables in S3 that can't be opened now -> why. One small request per table."""
+    from . import s3
+
+    found = {}
+    for table, location in versions(settings):
+        if is_s3(location):
+            try:
+                if not s3.exists(location):
+                    found[table] = f"{location} is gone"
+            except s3.S3Error as e:
+                found[table] = str(e)
+    return found
 
 
 def list_tables(settings: Settings) -> list[str]:
@@ -201,11 +237,6 @@ def table_stats(settings: Settings, table: str) -> dict:
         ) or "unpartitioned",
         "metadata_location": tbl.metadata_location,
     }
-
-
-def _local_path(uri: str) -> str:
-    """file:///a/b -> /a/b (DuckDB's readers take plain paths)."""
-    return uri.removeprefix("file://")
 
 
 def connect_all(settings: Settings, problems: dict | None = None,
@@ -243,7 +274,8 @@ def connect_all(settings: Settings, problems: dict | None = None,
         except Exception as e:
             problems[f"iceberg.{name}"] = f"DuckDB's iceberg extension can't be loaded: {str(e).splitlines()[0]}"
             continue
-        metadata = _local_path(get_catalog(settings).load_table((settings.namespace, name)).metadata_location)
+        metadata = iceberg_files.let_read(
+            con, get_catalog(settings).load_table((settings.namespace, name)).metadata_location)
         con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
         con.execute(f"""CREATE OR REPLACE VIEW iceberg."{name}" AS SELECT * FROM iceberg_scan('{metadata}')""")
         targets.setdefault("iceberg", []).append(name)
@@ -264,7 +296,13 @@ def connect_all(settings: Settings, problems: dict | None = None,
     for c in catalog.current(settings.warehouse, only):
         con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
         try:
-            src = formats.duckdb_source(con, c.format, Path(c.location), alias=f"__{c.format}_{c.source_table}")
+            alias = f"__{c.format}_{c.source_table}"
+            if catalog.is_s3(c.location):
+                from . import s3_copies
+
+                src = s3_copies.duckdb_source(con, c, alias)
+            else:
+                src = formats.duckdb_source(con, c.format, Path(c.location), alias)
             con.execute(f'CREATE OR REPLACE VIEW "{c.format}"."{c.source_table}" AS SELECT * FROM {src}')
         except Exception as e:   # one unreadable copy must not hide the others
             problems[f"{c.format}.{c.source_table}"] = f"{type(e).__name__}: {str(e).splitlines()[0]}"

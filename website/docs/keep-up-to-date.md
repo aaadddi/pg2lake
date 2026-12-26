@@ -73,6 +73,21 @@ pg2lake cdc set --every 15m --retention 1d --history 90d
 
 Rows deleted in Postgres stay in the change log for the `--history` period. Set it to match your data-retention rules. The log isn't signed: anyone with write access to `warehouse/` can alter it.
 
+## S3
+
+```bash
+pg2lake cdc init orders customers --folder s3://my-bucket/lake
+pg2lake cdc run
+```
+
+Same guarantees, with the tables in your bucket. Credentials work [as for copies](copy-tables.html#s3).
+
+- **The catalog and change log stay local**, in `warehouse/`. A commit is a local catalog update after all files are uploaded, so a dropped connection leaves the table unchanged. Back up `warehouse/`: without it, nothing records which metadata file is current.
+- **Defaults are 32 MB files and a 5-minute interval.** One changed row downloads and uploads its whole file. From a laptop, one changed row in a 1-million-row table took 25 s (33 MB down, 35 MB up).
+- **If S3 is unreachable or the credentials expire**, `run` reports why and retries at the next interval. Postgres retains WAL until a round succeeds.
+- **Use a long-lived key or a role** for a service. An `aws login` session ends after some hours.
+- Only DuckDB reads these tables from pg2lake. ClickHouse and Spark can't yet.
+
 ## Cost
 
 6 million rows, 5 columns, keyed; Postgres 17 in Docker on an Apple silicon laptop, one run each:

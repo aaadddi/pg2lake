@@ -43,7 +43,10 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `doctor.py` | Iceberg table health score from metadata only (README, "The doctor"). |
 | `maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `folders.py` | Checks for folders a user chooses. |
-| `copy_destination.py` | Where converted copies go: the chosen folder, or `out/`. |
+| `copy_destination.py` | Where converted copies go: the chosen folder, on this computer or in S3, or `out/`. |
+| `s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
+| `iceberg_files.py` | An Iceberg table's files, on this computer or in S3: reading, listing and deleting them. |
+| `s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
 | `presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `cli.py` | The `pg2lake` command: one `cmd_*` function per subcommand. |
 | `app.py` | The Streamlit interface. |
@@ -56,7 +59,7 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `app_changes.py`, `app_change_list.py`, `app_change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
 | `app_folder_picker.py` | A folder field with a "Browse" button. |
 | `app_convert_form.py` | The form on its Convert page. |
-| `app_missing_tables.py` | What pages show when a table's files can't be found. |
+| `app_missing_tables.py` | What pages show when a table's files can't be found, or S3 can't be used. |
 | `app_roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |
 | `app_charts.py` | The chart colours, the same on every page. |
 | `app_utils.py`, `formatting.py` | Helpers shared by the pages; times, durations and counts as text, also for the command line. |

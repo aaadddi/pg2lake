@@ -26,5 +26,6 @@ def show(get_settings) -> None:
     has_password = sources.get(s.kind).without_password(s.dsn) != s.dsn
     for label, value in (("source", f"{sources.LABELS[s.kind]} {config.describe(s)}"), ("schema", s.schema),
                          ("password", "set" if has_password else "not set"), ("copies", s.out_dir),
-                         ("warehouse", s.warehouse), ("Spark", config.spark_url())):
+                         ("warehouse", s.warehouse), ("S3 login", "keys set" if config.s3_login().get("access_key_id") else "AWS's own (~/.aws)"),
+                         ("Spark", config.spark_url())):
         print(f"{label:<14} {value}")

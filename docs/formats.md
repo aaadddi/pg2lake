@@ -71,6 +71,26 @@ the path checks shared with replication in `folders.py`.
 - Special characters are refused, including `=`: the engines read a folder such as `a=1` as a partition column.
 - Spark in Docker can't read copies outside this repository's folders.
 
+### Copies in S3
+
+`s3://bucket/folder` instead of a path. `s3.py` talks to S3 through pyarrow, and `s3_copies.py` puts a copy there and reads it.
+
+- **S3 can't rename**, so a copy can't be swapped in at once. It is written on this computer, uploaded to
+  `<folder>/.pg2lake-upload-<id>/`, copied into position inside S3 under new names, and recorded in the catalog. Only then
+  are the earlier files deleted. If a step fails, the earlier copy is still complete.
+- **Lance** refers to its files by name, so they keep theirs. Its version file goes last: that makes the new copy current.
+- The catalog holds each file's name and size (`options["files"]`). Only those are read, and a copy whose files are gone or
+  changed is reported instead of queried.
+- **Login:** `s3.py` asks the AWS tool (`aws configure export-credentials`) when no keys are set, because pyarrow, DuckDB and Lance
+  can't read an `aws login` themselves. Those keys last about 15 minutes: they are renewed in time, and `DuckDBEngine.refresh`
+  opens the copies again. One file that takes longer than that to upload fails, and the earlier copy stays.
+- pyarrow can leave an empty `folder/` entry in a copy's folder. Readers ignore it.
+- Other programs that read the whole folder can see the old and the new files together for the seconds in between.
+- **Vortex** is refused: DuckDB's Vortex reader can't take the login. ClickHouse and Spark don't read copies in S3 yet, and
+  Iceberg and Delta tables can't be made from them. Iceberg tables in S3 come from replication ([cdc.md](cdc.md)).
+- A process that is killed while uploading leaves its `.pg2lake-upload-<id>/` folder, which can be deleted.
+- Making a copy needs room for it on this computer, in `warehouse/`, until it is uploaded.
+
 ## Table formats
 
 A table format adds metadata (snapshots, file lists, per-file statistics) on top of data files.

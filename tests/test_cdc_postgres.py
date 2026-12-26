@@ -15,8 +15,13 @@ import psycopg
 import pytest
 
 import pg2lake
-from pg2lake.cdc import CDCError, iceberg, postgres, state
+from s3_server import s3_folder
 
+from pg2lake.cdc import CDC, CDCError, iceberg, postgres, state
+
+# With PG2LAKE_TEST_CDC_S3=1, every test here and in the files that import `src` keeps its tables on the S3 server of
+# test_s3.py (PG2LAKE_TEST_S3) instead of in the project's folder.
+S3 = os.environ.get("PG2LAKE_TEST_CDC_S3")
 URL = os.environ.get("PG2LAKE_TEST_CDC_PG")
 pytestmark = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 
@@ -40,6 +45,8 @@ class Source:
         self.same(*tables, engines=engines)
 
     def same(self, *tables, engines="duckdb"):
+        if S3:
+            engines = "duckdb"                        # the others can't read S3
         self.lake.close()
         res = self.lake.verify(list(tables), engines=engines)
         assert res and [r for r in res if not r["ok"]] == []
@@ -61,7 +68,10 @@ class Source:
 
 
 @pytest.fixture
-def src(tmp_path, request):
+def src(tmp_path, request, monkeypatch):
+    if S3:
+        folder, init = s3_folder(monkeypatch), CDC.init
+        monkeypatch.setattr(CDC, "init", lambda self, *a, **k: init(self, *a, **{"every_s": 60, **k, "folder": k.get("folder") or folder}))
     s = Source(f"cdc_{os.getpid()}_{abs(hash(request.node.name)) % 10**6}", tmp_path)
     try:
         yield s

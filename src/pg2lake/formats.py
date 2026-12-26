@@ -255,13 +255,18 @@ def avro_safe_names(names: list[str]) -> list[str]:
 
 def avro_renames(dest: Path) -> list[tuple[str, str]]:
     """[(name in the files, real name)] for every column of an Avro copy, or [] if all are the same."""
-    import fastavro
-
     path = next(iter(sorted(dest.glob("*.avro"))), None)
     if path is None:
         return []
     with open(path, "rb") as f:
-        fields = fastavro.reader(f).writer_schema["fields"]
+        return avro_names(f)
+
+
+def avro_names(file) -> list[tuple[str, str]]:
+    """avro_renames for one open Avro file."""
+    import fastavro
+
+    fields = fastavro.reader(file).writer_schema["fields"]
     if not any(AVRO_NAME in x for x in fields):
         return []
     return [(x["name"], x.get(AVRO_NAME, x["name"])) for x in fields]
@@ -455,10 +460,7 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
         # Explicit list: a Delta registration adds _delta_log/ here, whose checkpoints are .parquet too.
         return f"read_parquet({parquet_files(dest)!r}, hive_partitioning = false)"
     if fmt == "avro":
-        renames = avro_renames(dest)
-        if not renames:
-            return f"read_avro({files})"
-        return f"(SELECT {', '.join(f'{quote(a)} AS {quote(b)}' for a, b in renames)} FROM read_avro({files}))"
+        return avro_source(files, avro_renames(dest))
     if fmt == "vortex":
         return f"read_vortex({files})"
     if fmt == "lance":
@@ -467,6 +469,13 @@ def duckdb_source(con: duckdb.DuckDBPyConnection, fmt: str, dest: Path, alias: s
 
     con.register(alias, pads.dataset(str(dest), format="ipc" if fmt == "arrow" else "orc"))
     return quote(alias)
+
+
+def avro_source(files: str, renames: list[tuple[str, str]]) -> str:
+    """Read Avro files (a path, pattern or list, as SQL) in DuckDB, with the columns' real names."""
+    if not renames:
+        return f"read_avro({files})"
+    return f"(SELECT {', '.join(f'{quote(a)} AS {quote(b)}' for a, b in renames)} FROM read_avro({files}))"
 
 
 def parquet_files(dest: Path) -> list[str]:

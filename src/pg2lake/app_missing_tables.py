@@ -1,15 +1,18 @@
-"""What the pages show when the files of some tables can't be found, such as on a disk that isn't connected."""
+"""What the pages show when some tables can't be opened: their disk isn't connected, or S3 can't be used."""
 
 import streamlit as st
 
 from . import lakehouse
 from .app_utils import show_error
+from .catalog import is_s3
 from .cdc import state
 from .config import Settings
 
 
 def explain_missing(settings: Settings) -> bool:
     """Name the tables whose files are gone and what to do. Returns whether there are any."""
+    if _explain_s3(settings):
+        return True
     missing = lakehouse.missing_tables(settings)
     if not missing:
         return False
@@ -28,6 +31,29 @@ def explain_missing(settings: Settings) -> bool:
                  "are not touched.")
         if st.button("Remove from the list", key="missing_remove"):
             _forget(settings, list(missing))
+    return True
+
+
+@st.cache_data(ttl=30, show_spinner="Looking for the tables in S3…")
+def _unreadable(tables: tuple, _settings: Settings) -> dict[str, str]:
+    """lakehouse.unreadable_in_s3, asked at most twice a minute for the same tables."""
+    return lakehouse.unreadable_in_s3(_settings)
+
+
+def _explain_s3(settings: Settings) -> bool:
+    """Say why tables in S3 can't be opened. Returns whether there are any."""
+    versions = lakehouse.versions(settings)
+    if not any(is_s3(place) for _, place in versions):
+        return False
+    unreadable = _unreadable(versions, settings)
+    if not unreadable:
+        return False
+    st.error(f"{', '.join(unreadable)} can't be opened. {next(iter(unreadable.values()))}")
+    st.markdown("Fix the login or the connection, then press **Check again**. Replication continues by itself from where it "
+                "stopped. Until then, Postgres keeps the log it needs, which takes space on its disk.")
+    if st.button("Check again", key="missing_check_s3"):
+        _unreadable.clear()
+        st.rerun()
     return True
 
 

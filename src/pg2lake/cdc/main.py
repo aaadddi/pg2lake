@@ -19,29 +19,50 @@ import logging
 import re
 import threading
 import time
-from pathlib import Path
+from contextlib import contextmanager
 
 import psycopg
 
+from .. import s3
+from ..catalog import is_s3
 from ..config import Settings, redact, source_id
 from ..doctor import parse_size
-from ..folders import create_folder
 from . import change_log, history, iceberg, postgres, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
-from .destination import check_unused, resolve_folder
+from .destination import check_unused, prepare, resolve_folder, saved_folder
 from .pgoutput import decode, lsn_to_str
 from .recorder import Recorder, record_first_snapshot, recover
 
 FORMATS = ("iceberg",)
-DESTINATIONS = ("local",)
+# Where tables can go -> (seconds between snapshots, target file size) unless the user chooses. Changing one row rewrites
+# its whole file, which in S3 also means downloading and uploading it: smaller files, less often.
+DESTINATIONS = {"local": (60, "64MB"), "s3": (300, "32MB")}
 HELD_WARNING = 1 << 30       # WAL held on the server that is worth a warning
 BUSY_RETRY_S = 2             # when another process is working on the same tables
 POLL_S = 1                   # how often a waiting start() looks for a new schedule or a stop request
-RESULT_COUNTS = ("changes", "rows_written", "keys", "files_rewritten", "files_added", "bytes_written")
+RESULT_COUNTS = ("changes", "rows_written", "keys", "files_rewritten", "files_added", "bytes_written",
+                 "bytes_read")
 
 
 class CDCError(ValueError):
     """Replication can't start or continue; the message says why and what to do."""
+
+
+class S3Unavailable(CDCError):
+    """S3 can't be used right now. Nothing is lost: the next run continues where the last one ended."""
+
+
+@contextmanager
+def _s3_explained():
+    """Turn the errors of the libraries that use S3 into one that says what is wrong."""
+    try:
+        yield
+    except CDCError:
+        raise
+    except Exception as e:
+        if why := s3.explain(e):
+            raise S3Unavailable(why) from e
+        raise
 
 
 class CDC:
@@ -62,14 +83,14 @@ class CDC:
         with postgres.connect(self.settings) as conn:
             return postgres.check(conn, self.settings.schema, tables)
 
-    def init(self, tables: list[str], format: str = "iceberg", destination: str = "local", folder: str = "",
-             every_s: float = 60,
-             retention_s: float = 3600, history_s: float = 30 * 86400, target_file_size: str = "64MB",
-             replace: bool = False) -> dict[str, int]:
+    def init(self, tables: list[str], format: str = "iceberg", destination: str = "", folder: str = "",
+             every_s: float | None = None, retention_s: float = 3600, history_s: float = 30 * 86400,
+             target_file_size: str | None = None, replace: bool = False) -> dict[str, int]:
         """Create the publication and slot in Postgres, then take the first snapshot at exactly the
         slot's position. Returns rows per table. Undone completely if it fails.
 
-        `folder` is where the tables are written, by default the project's warehouse folder."""
+        `folder` is where the tables are written, by default the project's warehouse folder. For S3, give
+        "s3://bucket/folder". The defaults of `every_s` and `target_file_size` depend on it (DESTINATIONS)."""
         from .. import catalog
         from ..lakehouse import list_tables
 
@@ -77,8 +98,15 @@ class CDC:
         if format not in FORMATS:
             raise CDCError(f"CDC can keep {', '.join(FORMATS)} up to date, not {format}. "
                            f"Use `pg2lake convert --formats {format}` for a full copy.")
-        if destination not in DESTINATIONS:
+        place = "s3" if is_s3(folder.strip()) else "local"
+        if (destination or place) not in DESTINATIONS:
             raise CDCError(f"Destination {destination!r} is not supported yet, only {', '.join(DESTINATIONS)}")
+        if destination and destination != place:
+            raise CDCError("For S3, give the folder as s3://bucket/folder" if destination == "s3" else
+                           f"{folder} is in S3, not local")
+        destination = place
+        every_s = DESTINATIONS[place][0] if every_s is None else every_s
+        target_file_size = target_file_size or DESTINATIONS[place][1]
         if not tables:
             raise CDCError("Name at least one table")
         _check_schedule(every_s, retention_s, history_s)
@@ -87,7 +115,7 @@ class CDC:
         target_bytes = parse_size(target_file_size)
         root = resolve_folder(s, folder)
 
-        with state.lock(s.warehouse), postgres.connect(s) as conn:
+        with _s3_explained(), state.lock(s.warehouse), postgres.connect(s) as conn:
             old = state.load(s.warehouse)
             if old and old.state == "replicating":
                 raise CDCError(f"CDC is already set up for {', '.join(old.tables)}. "
@@ -101,7 +129,7 @@ class CDC:
                 raise CDCError(f"Iceberg table already exists: {', '.join(exist)}. "
                                "Pass --replace to replace it (copies in out/ are not touched).")
             check_unused(s, root, tables)
-            create_folder(root)
+            prepare(root)
             catalog.claim(s.warehouse, source_id(s))
 
             found = [postgres.describe_table(conn, s.schema, t) for t in tables]
@@ -125,6 +153,8 @@ class CDC:
                     rows = iceberg.write_snapshots(s, tables, root, snapshot, target_bytes)
                 for t in found:                       # an ALTER TABLE during the snapshot
                     self._same_columns(conn, t.name, t.columns)
+                if is_s3(root):
+                    iceberg.upload_snapshots(s, tables, root)
                 for t in tables:
                     iceberg.create_table(s, t, root, position, target_bytes, keep_versions=_metadata_to_keep(p))
                 p.state, p.position = "replicating", position
@@ -146,7 +176,7 @@ class CDC:
         postgres.drop(conn, p.slot, p.publication)
         for table, identity in p.identities.items():       # after the publication, for the same reason as in init
             postgres.restore_replica_identity(conn, self.settings.schema, table, identity)
-        iceberg.clear_staging(self.settings, p.tables, Path(p.folder or self.settings.warehouse))
+        iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating")
         for t in p.tables:
             iceberg.release(self.settings, t)
         state.delete(self.settings.warehouse)
@@ -173,7 +203,7 @@ class CDC:
     def delete_snapshot(self, snapshot_id: int) -> None:
         """Delete a snapshot's record and stop keeping its data. The change log is not affected."""
         warehouse = self.settings.warehouse
-        with state.lock(warehouse, wait_s=10):
+        with _s3_explained(), state.lock(warehouse, wait_s=10):
             found = history.snapshot(warehouse, snapshot_id)
             if found is None:
                 raise CDCError(f"There is no snapshot {snapshot_id}")
@@ -187,7 +217,8 @@ class CDC:
         with state.lock(s.warehouse, wait_s):
             p = self._pipeline()
             try:
-                return self._run(p, kind, name)
+                with _s3_explained():
+                    return self._run(p, kind, name)
             except Exception as e:
                 p.last_error = {"at": time.time(), "message": redact(str(e) or type(e).__name__, s.dsn, s.kind)}
                 state.save(s.warehouse, p)
@@ -278,7 +309,7 @@ class CDC:
 
     def pending(self, limit: int = 200) -> list[tuple[str, LoggedChange]]:
         """(table, change) for changes waiting in Postgres's log, oldest first, without applying them."""
-        with state.lock(self.settings.warehouse, wait_s=10), postgres.connect(self.settings) as conn:
+        with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10), postgres.connect(self.settings) as conn:
             p = self._pipeline()
             until, _ = postgres.current_position(conn)
             applied = {t: iceberg.position(self.settings, t) for t in p.tables}
@@ -300,7 +331,7 @@ class CDC:
                   history_s: float | None = None) -> state.Pipeline:
         """Change the schedule or how long history is kept; None leaves a setting as it is. A running
         start(), in any process, picks the new schedule up within a second or two."""
-        with state.lock(self.settings.warehouse, wait_s=10):
+        with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10):
             p = self._pipeline()
             p.every_s = p.every_s if every_s is None else every_s
             p.retention_s = p.retention_s if retention_s is None else retention_s
@@ -313,7 +344,7 @@ class CDC:
 
     def start(self, on_run=None) -> None:
         """Run every `every_s` seconds until stop() is called (from another thread or a signal handler) or
-        another process calls background.stop(). A lost connection is retried at the next interval; any
+        another process calls background.stop(). A lost connection to Postgres or S3 is retried at the next interval; any
         other error ends it. `on_run` is called with each result, or with the connection error."""
         warehouse = self.settings.warehouse
         self._pipeline()                                  # not set up: say so before taking the lock
@@ -327,6 +358,9 @@ class CDC:
                     result = self.run_once()
                 except (psycopg.OperationalError, ConnectionError) as e:
                     self.logger.warning("can't reach Postgres, will retry: %s", type(e).__name__)
+                    result = e
+                except S3Unavailable as e:
+                    self.logger.warning("%s. Will retry; until then Postgres keeps its log", e)
                     result = e
                 except state.Busy as e:                   # a manual snapshot, or doctor --apply
                     self.logger.warning("%s", e)
@@ -376,7 +410,16 @@ class CDC:
                 "slot_state": slot["wal_status"] if slot else "missing",
                 "held_bytes": slot["held_bytes"] if slot else 0, "last_run": p.last_run,
                 "last_error": p.last_error, "running": state.runner_active(self.settings.warehouse),
-                "tables": {t: lsn_to_str(iceberg.position(self.settings, t)) for t in p.tables}}
+                "tables": {t: self._shown_position(t) for t in p.tables}}
+
+    def _shown_position(self, table: str) -> str:
+        """A table's position as text. S3 being away is no error here: how much log Postgres keeps matters most then."""
+        try:
+            return lsn_to_str(iceberg.position(self.settings, table))
+        except Exception as e:
+            if s3.explain(e) is None:
+                raise
+            return "unknown (S3 can't be read)"
 
     def drop(self) -> list[str]:
         """Remove the publication and slot from Postgres and forget the pipeline. The Iceberg tables

@@ -43,7 +43,7 @@ Accepted by every command:
 | `--partition-by` | Partition column. Parquet only |
 | `--transform` | `year`, `month` (default), `day` or `identity` |
 | `--target-file-size` | Roll to a new file at this size. Default `256MB` |
-| `--folder` | Destination root. Default `out/` |
+| `--folder` | Destination root: a full path, or [`s3://bucket/folder`](copy-tables.html#s3). Default `out/` |
 
 ## `query`, `bench`
 
@@ -102,6 +102,10 @@ schema = "public"
 [folders]
 home = "data"
 
+[s3]
+access_key_id = "..."
+secret_access_key = '...'
+
 [engines]
 spark_url = "sc://localhost:15002"
 ```
@@ -123,6 +127,9 @@ Options win over variables, which win over the settings file.
 | `PG2LAKE_WAREHOUSE` | `warehouse` | Folder for Iceberg metadata, the catalogs and the change log |
 | `PG2LAKE_SPARK_URL` | `spark_url` | Spark Connect address. Default `sc://localhost:15002` |
 | `PG2LAKE_NAMESPACE` | | Iceberg namespace. Default: the schema name |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | `access_key_id`, `secret_access_key`, `session_token` in `[s3]` | S3 credentials. Default: the AWS credential chain |
+| `AWS_REGION` | `region` in `[s3]` | S3 region. Default: the bucket's own |
+| `AWS_ENDPOINT_URL_S3` | `endpoint` in `[s3]` | URL of an S3-compatible service |
 | `PG2LAKE_CONFIG` | | Path of the settings file |
 
 For Postgres, `PGPASSWORD` and `~/.pgpass` work as they do for `psql`.

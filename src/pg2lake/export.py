@@ -10,11 +10,12 @@ Each conversion is recorded in the pg2lake catalog with what it cost (files, byt
 metadata, seconds).
 """
 
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import catalog, formats, sources
+from . import catalog, copy_destination, formats, s3, s3_copies, sources
 from .config import Settings, source_id
 from .copy_destination import check_unused, choose_folder
 from .doctor import parse_size
@@ -38,7 +39,7 @@ class ExportResult:
     """
     table: str
     format: str
-    dest: Path
+    dest: Path | str                # a folder on this computer, or s3://...
     rows: int
     files: int
     bytes: int
@@ -126,7 +127,8 @@ def export_table(
     Checks the column names first, so a typo fails before any data is read. The write is
     atomic (formats.write): if it fails, the previous copy stays in place. Returns what was
     written; the same numbers go into the pg2lake catalog. `folder` is where to keep the copy
-    (copy_destination.py); a copy already kept elsewhere is left there, but no longer used.
+    (copy_destination.py), on this computer or in S3; a copy already kept elsewhere is left there, but
+    no longer used.
     """
     formats.get_format(fmt)
     if "/" in table or "\\" in table or '"' in table or table.startswith("."):
@@ -141,35 +143,41 @@ def export_table(
 
     catalog.claim(settings.warehouse, source_id(settings))
     root = choose_folder(settings, table, fmt, folder)
+    in_s3 = s3.is_s3(root)
+    if in_s3:
+        s3_copies.check(root, fmt, table)
     check_unused(settings, root, table, fmt)
-    create_folder(root)
-    dest = formats.location(root, fmt, table)
+    if not in_s3:
+        create_folder(root)
+    dest = copy_destination.location(root, fmt, table)
     # Every source attaches as `src`, with its schema (Postgres) or database (MySQL) one level down.
     src = f"src.{_quote(settings.schema)}.{_quote(table)}"
 
-    con = connect_with_source(settings)
-    try:
-        convert, notes = portable_columns(con, src, src_types)
-        query = source_query(src, partition_by, transform, sort_by, convert)
-        start = time.perf_counter()
-        rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
-                             partition_col=PART_COL if partition_by else None)
-        seconds = time.perf_counter() - start
-    finally:
-        con.close()
+    # A copy for S3 is made on this computer first: it needs the disk space until it is uploaded.
+    with tempfile.TemporaryDirectory(prefix=".s3-", dir=settings.warehouse) as tmp:
+        written = formats.location(Path(tmp), fmt, table) if in_s3 else dest
+        rows, notes, seconds = _write(settings, src, src_types, written, fmt, target_file_size, partition_by, transform, sort_by)
+        m = formats.measure(fmt, written)
+        files, replaced = {}, []
+        if in_s3:
+            start = time.perf_counter()
+            files, replaced = s3_copies.publish(written, root, fmt, table)
+            seconds += time.perf_counter() - start
 
-    m = formats.measure(fmt, dest)
     stats = sources.table_stats(settings, table)
     catalog.record(settings.warehouse, catalog.Conversion(
         source_table=table, format=fmt, location=str(dest),
         options={"target_file_size": target_file_size, "sort_by": sort_by,
                  "partition_by": partition_by, "transform": transform if partition_by else None,
                  "conversions": notes,
-                 **({"folder": str(root)} if root != settings.out_dir else {})},
+                 **({"folder": str(root)} if root != settings.out_dir else {}),
+                 **({"files": files} if in_s3 else {})},
         rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
         metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"],
         write_seconds=seconds, pg_total_bytes=stats["total_bytes"],
     ))
+    if replaced:
+        s3.delete(dest, replaced)
     return ExportResult(
         table=table, format=fmt, dest=dest, rows=rows,
         files=m["data_files"], bytes=m["data_bytes"], seconds=seconds,
@@ -177,3 +185,18 @@ def export_table(
         metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"],
         file_sizes=m["file_sizes"], conversions=notes,
     )
+
+
+def _write(settings: Settings, src: str, src_types: dict[str, str], dest: Path, fmt: str, target_file_size: str,
+           partition_by: str | None, transform: str, sort_by: list[str] | None) -> tuple[int, dict[str, str], float]:
+    """Read the table and write it to a local folder. Returns (rows, how column types were changed, seconds)."""
+    con = connect_with_source(settings)
+    try:
+        convert, notes = portable_columns(con, src, src_types)
+        query = source_query(src, partition_by, transform, sort_by, convert)
+        start = time.perf_counter()
+        rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
+                             partition_col=PART_COL if partition_by else None)
+        return rows, notes, time.perf_counter() - start
+    finally:
+        con.close()
