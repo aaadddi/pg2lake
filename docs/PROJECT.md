@@ -314,7 +314,10 @@ These need a server, and are skipped without one:
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
 | `test_cdc_s3.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`. Add `PG2LAKE_TEST_CDC_S3=1` to run the other replication tests in S3 too |
 
-So the default test run never reads from a real source database. The interface tests run pages without a browser, and there is no CI.
+So the default test run never reads from a real source database. The interface tests run pages without a browser.
+
+GitHub runs all of them for every pull request (`.github/workflows/tests.yml`), on Linux with the servers in
+`tests/services/`, and those that need no server on macOS too. Windows isn't tested.
 
 ## 15. Known issues
 
@@ -378,7 +381,7 @@ left an Iceberg table without data behind, and every later `pg2lake query` faile
 
 ## 16. Not built yet
 
-- **Release:** publish to PyPI, set up CI with a real Postgres and MySQL.
+- **Release:** publish to PyPI.
 - **CDC** to Google Cloud Storage, from MySQL, and for formats other than Iceberg; see section 17.
 - **More of S3:** Delta tables there, Iceberg from a converted copy, reading with ClickHouse and Spark, and Vortex. Then Google Cloud Storage and
   Snowflake.

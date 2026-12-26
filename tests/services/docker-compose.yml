@@ -1,0 +1,55 @@
+# The disposable databases and S3 server that the complete tests use. All data is lost when they stop, and they can only
+# be reached from this computer. The logins are in this folder on purpose: there is nothing to protect.
+#
+#   docker compose -f tests/services/docker-compose.yml up -d --wait
+#   docker compose -f tests/services/docker-compose.yml down
+#
+# test.env has the settings that point the tests at them. Spark is in the docker-compose.yml of the repository.
+name: pg2lake-tests
+
+services:
+  postgres:
+    image: postgres:17
+    command: ["-c", "wal_level=logical", "-c", "max_replication_slots=50", "-c", "max_wal_senders=50"]
+    environment:
+      POSTGRES_PASSWORD: test
+    ports: ["127.0.0.1:15432:5432"]
+    tmpfs: ["/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 60
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: test
+    ports: ["127.0.0.1:13306:3306"]
+    tmpfs: ["/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD", "mysql", "-h127.0.0.1", "-uroot", "-ptest", "-e", "SELECT 1"]
+      interval: 2s
+      retries: 60
+
+  mongodb:
+    image: mongo:8
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: test
+    ports: ["127.0.0.1:17017:27017"]
+    tmpfs: ["/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "root", "-p", "test", "--eval", "db.runCommand('ping')"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+
+  s3:
+    image: chrislusf/seaweedfs
+    command: ["server", "-s3", "-s3.config=/etc/s3.json"]
+    ports: ["127.0.0.1:18333:8333"]
+    volumes: ["./s3.json:/etc/s3.json:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 2s
+      retries: 60

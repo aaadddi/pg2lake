@@ -1,0 +1,79 @@
+# Runs the tests on every pull request, and on main after a merge.
+# "quick" is what `uv run pytest` does on a computer without databases. "complete" starts real ones and fails if a test
+# is skipped, so a server that didn't start can't look like a success.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quick:
+    name: quick (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: macos-latest, python: "3.12"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: uv run --no-sync pytest -q -rs
+
+  complete:
+    name: complete (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: replication
+            tests: tests/test_cdc_*.py tests/test_app_*.py
+            spark: true
+          - name: replication to S3
+            tests: tests/test_cdc_postgres.py tests/test_cdc_verify.py tests/test_cdc_history.py tests/test_cdc_no_key.py
+            replicate_to_s3: "1"        # a few of these only make sense on a local disk, and are skipped
+          - name: everything else
+            tests: tests --ignore-glob=tests/test_cdc_*.py --ignore-glob=tests/test_app_*.py
+            spark: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --extra mongodb
+      - name: Start the databases
+        run: |
+          docker compose -f tests/services/docker-compose.yml up -d --wait
+          grep '^PG2LAKE' tests/services/test.env | tr -d '"' >> "$GITHUB_ENV"
+      - name: Start Spark
+        if: matrix.spark
+        run: |
+          mkdir -p out warehouse pg2lake-data       # else Docker creates them, owned by root
+          docker compose up -d spark
+          timeout 300 bash -c 'until docker logs pg2lake-spark 2>&1 | grep -q "Spark Connect server started"; do sleep 2; done'
+      - name: Run the tests
+        env:
+          PG2LAKE_TEST_CDC_S3: ${{ matrix.replicate_to_s3 }}
+          PG2LAKE_TEST_NO_SKIPS: ${{ matrix.replicate_to_s3 == '' && '1' || '' }}
+        run: uv run --no-sync pytest -q -rs --durations=10 ${{ matrix.tests }}
+      - name: What the servers said
+        if: failure()
+        run: |
+          docker compose -f tests/services/docker-compose.yml logs --tail 100
+          docker logs --tail 100 pg2lake-spark || true
