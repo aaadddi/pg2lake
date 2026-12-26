@@ -2,8 +2,8 @@
 
 Needs a disposable Postgres with logical replication; skipped without one:
 
-    docker run -d --rm --name pg2lake-cdc-test -e POSTGRES_PASSWORD=test -p 55433:5432 postgres:17 -c wal_level=logical
-    PG2LAKE_TEST_CDC_PG=postgresql://postgres:test@localhost:55433/postgres uv run pytest tests/test_cdc_postgres.py
+    docker run -d --rm --name pg2lake-cdc-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:55433:5432 postgres:17 -c wal_level=logical
+    PG2LAKE_TEST_CDC_PG=postgresql://postgres:test@127.0.0.1:55433/postgres uv run pytest tests/test_cdc_postgres.py
 """
 
 import os
@@ -48,7 +48,8 @@ class Source:
         if S3:
             engines = "duckdb"                        # the others can't read S3
         res = self.lake.verify(list(tables), engines=engines)
-        assert res and [r for r in res if not r["ok"]] == []
+        assert res
+        assert all(r["ok"] for r in res), "\n".join(str(r) for r in res if not r["ok"])
 
     def identity(self, table):
         """The table's REPLICA IDENTITY, as Postgres's one-letter code."""
