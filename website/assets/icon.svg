@@ -10,6 +10,6 @@
   <circle cx="60" cy="60" r="56" fill="url(#sunset-icon)"/>
   <path d="M14 78 Q 37 62 60 78 T 106 78" stroke="#1a0a2e" stroke-width="5" fill="none" opacity="0.5"/>
   <path d="M14 90 Q 37 74 60 90 T 106 90" stroke="#1a0a2e" stroke-width="5" fill="none" opacity="0.3"/>
-  <text x="60" y="56" font-family="Futura, 'Arial Black', sans-serif" font-weight="900" font-size="40"
-        text-anchor="middle" fill="#1a0a2e" transform="skewX(-9)" letter-spacing="-1">DL</text>
+  <text x="66" y="56" font-family="Futura, 'Arial Black', sans-serif" font-weight="900" font-size="40"
+        text-anchor="middle" fill="#1a0a2e" transform="skewX(-9)" letter-spacing="-1">pg</text>
 </svg>

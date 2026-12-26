@@ -61,7 +61,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - UI (2026-12-18): sidebar navigation (`st.navigation`/`st.Page`, position sidebar) replaced the top `st.tabs`; the
   connection form moved out of a sidebar expander into its own full-page **Connectors** tab (status + reload stay as
   a condensed line in the sidebar, visible on every page). Connectors also shows placeholder cards for sources not
-  built yet (Snowflake, BigQuery, Oracle, MongoDB). Branding: a GTA6-style gradient wordmark ("Dr. Lake") via
+  built yet (Snowflake, BigQuery, Oracle, MongoDB). Branding: a GTA6-style gradient wordmark ("pg2lake", the only name used) via
   `st.logo` (`ui/assets/logo.svg`, `ui/assets/logo_icon.svg`; its `size="large"` preset is only 32px, pass pixel ints).
 - MySQL connector (2026-12-18): `sources/` package (`postgres.py` moved from the old `pg.py`, `mysql.py` new) -
   one module per kind, dispatched by the new `Settings.kind`; `copies/export.py`/`query/presets.py`/the CLI/UI go through
