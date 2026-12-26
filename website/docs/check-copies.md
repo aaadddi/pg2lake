@@ -41,6 +41,16 @@ If that position can't be reached within `--timeout` (60 s by default), the resu
 
 During the check, reads and writes go on. `TRUNCATE` and `ALTER TABLE` on that table wait for it to end, and later statements on the table wait behind them. It also needs one free replication slot for a moment.
 
+## Earlier checks
+
+Every result is saved next to the copies. `pg2lake checks` lists them, and so does the Verify page:
+
+```bash
+pg2lake checks orders
+```
+
+Saved results leave out the example rows, because those are data from your table. The newest 500 checks of each table are kept.
+
 ## Cost
 
 On SF1 `lineitem` (6 million rows, 13 engine × copy pairs), `verify` takes 17.4 s, against 13.1 s with aggregates only. The source is scanned once per table for the row hash.

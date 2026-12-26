@@ -264,17 +264,26 @@ def test_clean_up_waits_for_readers(src):  # noqa: F811
     assert issubclass(moment.NotReady, CDCError)
 
 
-def test_the_page_checks_a_table_that_is_changing(src, writer):  # noqa: F811
+def test_the_page_checks_a_table_that_is_changing(src, writer, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
     src.lake.convert("t", formats="orc")
     src.sql("DELETE FROM t WHERE id = 1")
-    at = open_page(src.lake.settings, "convert")
+    at = open_page(src.lake.settings, "verify")
+    assert at.dataframe[0].value["result"].tolist() == ["not checked"]
+    press(at)
     writer("UPDATE t SET v = 'p{i}' WHERE id = 2 + {i} % 100")
-    click(at, next(b.label for b in at.button if b.label.startswith("Verify ")))
-    shown = next(d.value for d in at.dataframe if "match" in d.value.columns).set_index("copy")["match"]
-    assert shown[[c for c in shown.index if c.startswith("Iceberg")]].eq("✓").all()
-    assert shown["ORC"] == "✗"                                  # made once, and out of date since
+    click(at, "Check now")
+    now = at.dataframe[0].value.set_index("copy")
+    assert now["result"][[c for c in now.index if c.startswith("Iceberg")]].eq("✓ identical").all()
+    assert now["result"]["ORC"] == "✗ different"                # made once, and out of date since
+    assert any("First in the source" in c.value for c in at.code)
+    assert next(m.value for m in at.metric if m.label == "Log position") == src.lake.checks("t")[0]["position"]
+    press(at)                                                   # the check itself, from the list below
+    assert len(at.dataframe[0].value) == len(now)
+    click(at, "All checks")
+    click(at, "All tables")
+    assert at.dataframe[0].value["result"].tolist() == ["✗ different"]
 
 
 @pytest.fixture

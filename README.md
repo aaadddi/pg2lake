@@ -147,6 +147,7 @@ Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see a
 | `pg2lake bench [--queries all\|q6,q1,...] [--engines ...] [--targets ...] [--runs 5] [--label TEXT] [--out DIR]` | Every preset query on Postgres and every engine × target, plus storage per format. Saved in the catalog (`--history`, `--export ID`) and written as `report.md`, `queries.csv`, `storage.csv`, `benchmark.json` to `benchmarks/<timestamp>/`. Exits 1 on any mismatch. |
 | `pg2lake catalog [TABLE] [--history]` | Every converted dataset: rows, data files and bytes, metadata files and bytes, write time, size vs Postgres. |
 | `pg2lake sync TABLE... [--as ...] [layout options]` | Convert to Parquet + `register` + `verify`. |
+| `pg2lake checks [TABLE] [--limit 20]` | Earlier results of `verify`, newest first: when, how many copies were identical, and what was wrong. |
 | `pg2lake verify [TABLE...] [--formats ...] [--engines ...] [--timeout 60s]` | Checks every copy (each file format, Iceberg and Delta) against the source: every row in all columns, and per-column totals as each engine reads them. Shows how many rows differ and an example. Exits non-zero on any difference. A replicated table is brought up to date first; exit code 3 means that took longer than `--timeout`. |
 | `pg2lake storage [TABLE] [--format table\|markdown\|json\|csv]` | Disk use and number of files per format, next to Postgres, per table and in total. |
 | `pg2lake tables` | Size in Postgres vs the lakehouse, file count, partitioning. |
@@ -356,8 +357,9 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
   against Postgres. Also shown: the fastest pair per query and a format × engine table per query. Downloads:
   `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
 - **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
-  files, size, metadata files and size, write time and size compared with Postgres, with charts. A button checks
-  every copy against Postgres.
+  files, size, metadata files and size, write time and size compared with Postgres, with charts.
+- **Verify:** whether each table's copies were identical when last checked, a button to check again, what was wrong, and
+  every earlier check.
 - The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
   Register / Re-register buttons.

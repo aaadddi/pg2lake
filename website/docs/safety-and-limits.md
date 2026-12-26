@@ -11,7 +11,7 @@ summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 
 - Copies are plain files with no access control beyond filesystem permissions. Postgres grants and row-level security don't carry over.
 - The CDC change log keeps old values, including those of deleted rows, for 30 days by default.
-- `verify` prints an example of differing rows.
+- `verify` prints an example of differing rows. The saved result doesn't have it.
 - The [web UI](interface.html#security) has no authentication.
 
 ## Known limits

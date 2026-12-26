@@ -97,37 +97,38 @@ class RowCheck:
             adopt = f"SET TRANSACTION SNAPSHOT '{self.moment.snapshot}'".replace("'", "''")
             self.con.execute(f"SELECT * FROM postgres_query('src', '{adopt}')").fetchall()
 
-    def check(self, target: str) -> tuple[str, str]:
-        """(MATCHED, DIFFERENT or FAILED, why): does `target`'s copy hold exactly the source's rows? Never raises."""
+    def check(self, target: str) -> tuple[str, str, str]:
+        """(MATCHED, DIFFERENT or FAILED, why, example of rows that differ): does `target`'s copy hold exactly the source's
+        rows? Never raises."""
         if self.table not in self.targets.get(target, []):
-            return FAILED, self.problems.get(f"{target}.{self.table}", "no such copy")
+            return FAILED, self.problems.get(f"{target}.{self.table}", "no such copy"), ""
         try:
-            same, message = self._check(target)
-            return MATCHED if same else DIFFERENT, message
+            same, message, example = self._check(target)
+            return MATCHED if same else DIFFERENT, message, example
         except Exception as e:
             if self.moment:                       # an error can end the transaction, and the next copy needs one
                 self.con.execute("ROLLBACK")
                 self._adopt_snapshot()
-            return FAILED, redact(f"row check failed: {type(e).__name__}: {e}", self.settings.dsn, self.settings.kind)
+            return FAILED, redact(f"row check failed: {type(e).__name__}: {e}", self.settings.dsn, self.settings.kind), ""
 
-    def _check(self, target: str) -> tuple[bool, str]:
+    def _check(self, target: str) -> tuple[bool, str, str]:
         copy = f"{_quote(target)}.{_quote(self.table)}"
         have = self._describe(copy)
         if [c for c, _ in have] != [c for c, _ in self.columns]:
             return False, (f"Different columns: {', '.join(c for c, _ in self.columns)} in the source, "
-                           f"{', '.join(c for c, _ in have)} in the copy.")
+                           f"{', '.join(c for c, _ in have)} in the copy."), ""
         exprs = []
         for (name, want), (_, got) in zip(self.columns, have):
             if _family(want) != _family(got):
-                return False, f"Column {name!r} is {got} in the copy, expected {want}."
+                return False, f"Column {name!r} is {got} in the copy, expected {want}.", ""
             exprs.append(_quote(name) if want == got else f"CAST({_quote(name)} AS {want})")
         rows, dig = self._digest(copy, exprs)
         if (rows, dig) == (self.rows, self.digest):
-            return True, f"{rows:,} rows identical in all {len(exprs)} columns"
-        return False, self._explain(copy, exprs, rows)
+            return True, f"{rows:,} rows identical in all {len(exprs)} columns", ""
+        return False, *self._explain(copy, exprs, rows)
 
-    def _explain(self, copy: str, exprs: list[str], rows: int) -> str:
-        """Count the rows that differ and show one from each side (sorted, so they usually pair up)."""
+    def _explain(self, copy: str, exprs: list[str], rows: int) -> tuple[str, str]:
+        """How many rows differ, and one from each side (sorted, so they usually pair up)."""
         names = [_quote(c) for c, _ in self.columns]
         typed = ", ".join(f"{e} AS {n}" for e, n in zip(exprs, names))
         h = row_hash(names)
@@ -139,13 +140,14 @@ class RowCheck:
         missing, extra = self.con.execute(
             "SELECT COALESCE(SUM(n) FILTER (n > 0), 0), COALESCE(-SUM(n) FILTER (n < 0), 0) FROM __diff").fetchall()[0]
         if not missing and not extra:
-            return "The source changed while it was being checked; run verify again."
+            return "The source changed while it was being checked; run verify again.", ""
         msg = (f"{self.rows:,} rows in the source, {rows:,} in the copy: {missing:,} source rows are not in the copy, "
                f"{extra:,} copy rows are not in the source.")
+        example = []
         for label, view, sign in (("source", "__a", ">"), ("copy", "__b", "<")):
             row = self.con.execute(f"SELECT * FROM {view} WHERE {h} IN (SELECT h FROM __diff WHERE n {sign} 0) "
                                    "ORDER BY ALL LIMIT 1").fetchall()
             if row:
                 text = ", ".join(str(v) for v in row[0])
-                msg += f" First in the {label}: ({text[:200]}{'…' if len(text) > 200 else ''})."
-        return msg
+                example.append(f"First in the {label}: ({text[:200]}{'…' if len(text) > 200 else ''}).")
+        return msg, " ".join(example)

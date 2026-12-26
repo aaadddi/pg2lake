@@ -12,6 +12,7 @@ summary: Commands, options, exit codes and environment variables.
 | `pg2lake register TABLE...` | Iceberg or Delta metadata over the Parquet copy |
 | `pg2lake sync TABLE...` | `convert` to Parquet, `register`, `verify` |
 | `pg2lake verify [TABLE...]` | Row hashes and aggregates against the source |
+| `pg2lake checks [TABLE]` | Earlier results of `verify`, newest first |
 | `pg2lake catalog [TABLE]` | Recorded conversions. `--history` for all of them |
 | `pg2lake storage [TABLE]` | Bytes and file counts per format |
 | `pg2lake query "SQL"` | One query on Postgres and every engine × format |

@@ -57,6 +57,7 @@ Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ──�
 | `app_tables.py`, `app_table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
 | `source_query.py` | Behind that page: row counts, first rows, and one query on the source and on copies, compared. |
 | `mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
+| `checks.py`, `app_checks.py` | Saved results of `verify`; and the Verify page, which shows them and checks again. |
 | `app_history.py` | Its History page: the change log as a timeline, with filters. |
 | `app_snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
 | `app_changes.py`, `app_change_list.py`, `app_change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
@@ -92,7 +93,7 @@ out/
   lance/<table>.lance/                 data/, _versions/, _transactions/
 warehouse/
   catalog.db                           Iceberg SQL catalog (PyIceberg, SQLite)
-  pg2lake.db                           pg2lake catalog: conversions, registrations
+  pg2lake.db                           pg2lake catalog: conversions, registrations, saved checks
   <namespace>/<table>/metadata/        Iceberg metadata.json, manifest lists, manifests
 ```
 

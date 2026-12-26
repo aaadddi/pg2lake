@@ -19,6 +19,7 @@ with pg2lake.connect("postgresql://me@db.example.com:5432/shop", password="...")
 | `tables()`, `schemas()` | Names |
 | `convert(tables=None, formats="parquet", *, target_file_size, partition_by, transform, sort_by, folder)` | One dict per table × format. `None` means every table |
 | `register(tables=None, table_formats="all")` | One dict per registration |
+| `checks(table=None, limit=None)` | Earlier results of `verify`, newest first: `table`, `status`, `checked_at`, `seconds`, `position`, `version`, `copies` |
 | `verify(tables=None, engines="duckdb", timeout_s=60)` | Dicts with `table`, `target`, `ok`, `status` (`matched`, `different`, `failed` or `waiting`), `detail`, and for a replicated table `position` and `version` |
 | `query(sql, engines="duckdb", targets=None, runs=3)` | Timings and match per target, with Postgres |
 | `sql(sql, target="parquet", engine="duckdb")` | Rows as dicts, up to 10,000 |

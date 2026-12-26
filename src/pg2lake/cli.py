@@ -158,11 +158,30 @@ def cmd_verify(args) -> None:
     for table in tables:
         keys = [k for k in all_keys(engines, table) if wanted is None or split_key(k)[1] in wanted]
         for r in verify_all(s, engines, table, keys, parse_duration(args.timeout)):
-            print(f"{r.symbol} {table} [{target_label(r.key)}]: {r.message}")
+            print(f"{r.symbol} {table} [{target_label(r.key)}]: {r.detail}")
             waiting |= r.status == WAITING
             failed |= not r.ok and r.status != WAITING
     if failed or waiting:
         sys.exit(1 if failed else 3)
+
+
+def cmd_checks(args) -> None:
+    """`pg2lake checks`: the saved results of verify, newest first, with what was wrong."""
+    from . import checks
+    from .formatting import local_time
+    from .rowcheck import MATCHED
+    from .runner import target_label
+
+    found = checks.history(get_settings().warehouse, args.table, args.limit)
+    if not found:
+        print("No checks are saved yet. Run `pg2lake verify`.")
+    for c in found:
+        at = f" at log position {c.position}" if c.position else ""
+        print(f"{checks.SYMBOLS[c.status]} {local_time(c.checked_at)}  {c.table}: {c.status}, "
+              f"{c.matched} of {len(c.results)} copies identical{at}, {c.seconds:.1f} s")
+        for r in c.results:
+            if r["status"] != MATCHED:
+                print(f"    {target_label(r['key'])}: {r['message']}")
 
 
 def cmd_catalog(args) -> None:
@@ -632,6 +651,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--timeout", default="60s", help="how long to wait for a replicated table to be up to date, e.g. 5m "
                                                     "(default 60s)")
     p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("checks", help="earlier results of verify, newest first")
+    p.add_argument("table", nargs="?")
+    p.add_argument("--limit", type=int, default=20, help="how many to show (default 20)")
+    p.set_defaults(func=cmd_checks)
 
     p = sub.add_parser("catalog", help="converted datasets with files, bytes, metadata and write time")
     p.add_argument("table", nargs="?")

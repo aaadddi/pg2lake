@@ -54,7 +54,7 @@ def lake(tmp_path, monkeypatch):
 def _verify(s, table="t"):
     eng = {"duckdb": DuckDBEngine(s)}
     try:
-        return {r.key: (r.ok, r.message) for r in runner.verify_all(s, eng, table, runner.all_keys(eng, table))}
+        return {r.key: (r.ok, r.detail) for r in runner.verify_all(s, eng, table, runner.all_keys(eng, table))}
     finally:
         eng["duckdb"].close()
 

@@ -150,7 +150,7 @@ class Lake:
 
         `status` is matched, different, failed (it couldn't be checked) or waiting. A replicated table is first brought up
         to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
-        takes over `timeout_s` seconds, its status is waiting: try again."""
+        takes over `timeout_s` seconds, its status is waiting: try again. Every result is saved: see checks()."""
         from .runner import all_keys, target_label, verify_all
 
         eng = self._open(engines)
@@ -162,10 +162,22 @@ class Lake:
         for t in wanted:
             if t not in have and not any(r["table"] == t for r in out):
                 raise ValueError(f"No converted copies of {t}. Convert it first.")
-            out += [{"table": t, "target": target_label(r.key), "ok": r.ok, "status": r.status, "detail": r.message,
+            out += [{"table": t, "target": target_label(r.key), "ok": r.ok, "status": r.status, "detail": r.detail,
                      "position": r.position, "version": r.version}
                     for r in verify_all(self.settings, eng, t, all_keys(eng, t), timeout_s)]
         return out
+
+    def checks(self, table: str | None = None, limit: int | None = None) -> list[dict]:
+        """Saved results of verify, newest first: table, status, checked_at, seconds, position, version, and `copies` with
+        the target, status and message of each."""
+        from . import checks
+        from .runner import target_label
+
+        return [{"table": c.table, "status": c.status, "checked_at": c.checked_at, "seconds": c.seconds,
+                 "position": c.position, "version": c.version,
+                 "copies": [{"target": target_label(r["key"]), "status": r["status"], "message": r["message"]}
+                            for r in c.results]}
+                for c in checks.history(self.settings.warehouse, table, limit)]
 
     def query(self, sql: str, engines: str | list[str] = "duckdb", targets: list[str] | None = None,
               runs: int = 3) -> list[dict]:

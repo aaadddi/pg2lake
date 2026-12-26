@@ -279,13 +279,13 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
 
 ## 12. Interfaces
 
-- **CLI:** `convert` (alias `export`), `register`, `sync`, `verify`, `query`, `bench`, `storage`, `catalog`, `tables`,
+- **CLI:** `convert` (alias `export`), `register`, `sync`, `verify`, `checks`, `query`, `bench`, `storage`, `catalog`, `tables`,
   `doctor`, `ui`. Bad input exits 2; a mismatch exits 1.
-- **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`,
+- **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`, `checks`,
   `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
 - **UI:** the home page lists the connections (`app_home.py`, saved without passwords by `connections.py`). Opening one gives
   Overview, Tables (columns, rows, a query on source and copies, files and downloads per copy), Replication, History, Snapshots,
-  Changes, Convert, Storage, Doctor, Query and Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). Every page follows one pattern
+  Changes, Convert, Verify (each copy's last result, earlier checks), Storage, Doctor, Query and Benchmark, each ending with what is "Coming soon" there (`app_roadmap.py`). Every page follows one pattern
   ([architecture.md](architecture.md#interface-pattern)). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
 
 Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
