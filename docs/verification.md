@@ -39,6 +39,16 @@ computes the reference totals too, because MySQL can't run the same SQL.
 `pg2lake verify` exits 1 if any copy differs or fails, and also if a registered table was left
 out as broken or stale. `--formats` and `--engines` narrow what is checked.
 
+### Saved results
+
+Every check is saved in `warehouse/pg2lake.db` (`checks.py`), whether it was started from the command line, Python or the
+interface: when, how long, the result of each copy and engine and, for a replicated table, the log position and Iceberg
+version. `pg2lake checks [TABLE]`, `Lake.checks()` and the interface's Verify page show them. The newest 500 per table are kept.
+
+- **Example rows are not saved.** They are data from the table, and a saved check would outlive the row. Check again to see one.
+- **An old result doesn't speak for a new copy.** The Verify page shows a copy as not checked if it was made after its last check.
+- A saved result says what was true at that moment, not that the copy is still identical.
+
 ### Replicated tables: both sides at one moment
 
 A table that changes all the time never equals its copy if one side is read later than the other. For a replicated table,
@@ -152,6 +162,7 @@ For each engine × target (and for Postgres):
 | `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
 | `test_cdc_verify.py` | replicated tables: no false difference while an application writes and replication commits; a lost change is found; crashes, changed columns, open transactions, a lost snapshot |
+| `test_checks.py` | what is saved and what isn't (example rows, passwords), and which results still count |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
 | `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
 | `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |

@@ -11,7 +11,8 @@ It starts on the home page (app_home.py): the connections, and a button to make 
 puts its Settings in st.session_state.settings, and only then do the pages below exist:
   Overview        what this connection has, and where to go
   Tables          every table; one with its columns, rows, a query on the source and copies, and its copies
-  Convert         convert, see per-format details, register Iceberg/Delta, verify
+  Convert         convert, see per-format details, register Iceberg/Delta
+  Verify          whether each copy is identical to the source, and every earlier check (app_checks.py)
   Replication     tables kept up to date from Postgres's log: schedule and settings (app_cdc.py)
   History         what changed in the source, newest first, by time frame and kind (app_history.py)
   Snapshots       every capture: when, what changed, its data, and manual ones (app_snapshots.py)
@@ -31,8 +32,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pg2lake import app_cdc, app_changes, app_convert_form, app_history, app_home, app_missing_tables, app_roadmap, app_snapshots
-from pg2lake import app_tables, app_utils
+from pg2lake import app_cdc, app_changes, app_checks, app_convert_form, app_history, app_home, app_missing_tables
+from pg2lake import app_roadmap, app_snapshots, app_tables, app_utils
 from pg2lake import benchmark, catalog, config, copy_destination, doctor, lakehouse, maintenance, presets
 from pg2lake import sources, storage
 from pg2lake.cli import human
@@ -44,7 +45,7 @@ from pg2lake.app_charts import main_color, series_colors
 from pg2lake.app_utils import figures, table_with_more
 from pg2lake.formatting import local_time, plain
 from pg2lake.runner import (NOT_RUN, all_keys, missing_copies, read_via, run_all, split_key, target_label,
-                            unsupported_keys, verify_all)
+                            unsupported_keys)
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -55,7 +56,7 @@ st.logo(str(ASSETS / "logo.svg"), size=64, icon_image=str(ASSETS / "logo_icon.sv
 
 # Every page's address, so that a refresh on one of them, which forgets the open connection, shows the
 # home page instead of "page not found".
-PAGE_PATHS = ["tables", "replication", "history", "snapshots", "changes", "convert", "query", "benchmark", "storage", "doctor", "connections"]
+PAGE_PATHS = ["tables", "replication", "history", "snapshots", "changes", "convert", "verify", "query", "benchmark", "storage", "doctor", "connections"]
 settings = st.session_state.get("settings")
 if settings is None:
     st.navigation([st.Page(app_home.render, title="Connections", default=True),
@@ -556,7 +557,7 @@ def render_benchmark():
 
 # ---- Convert page ---------------------------------------------------------------------------
 def render_convert():
-    """Make copies, register them as Iceberg or Delta, and verify them."""
+    """Make copies, and register them as Iceberg or Delta."""
     st.title("Convert")
     with st.expander(f"Convert a {sources.LABELS[settings.kind]} table", expanded=not targets):
         if app_convert_form.render(settings, source_tables):
@@ -667,18 +668,8 @@ def render_convert():
         st.caption("Note: delta-rs records no min/max stats for text columns, so Delta can't skip files "
                    "on string filters; Iceberg can.")
 
-    st.subheader(f"Does every copy match {source_label}?")
-    st.caption("Compares every row, in all columns, and each engine's totals per column. "
-               "A replicated table is brought up to date first, and compared at one moment.")
-    verify_targets = all_keys(engines, table)
-    if st.button(f"Verify {len(verify_targets)} engine × copy pairs of {table}",
-                 disabled=not engines or not source_stats):
-        with st.spinner(f"Comparing {source_label} with every copy…"):
-            st.session_state.verify = (table, verify_all(settings, engines, table, verify_targets))
-    if st.session_state.get("verify", (None,))[0] == table:
-        vdf = pd.DataFrame([{"copy": target_label(r.key), "match": r.symbol, "details": r.message}
-                            for r in st.session_state.verify[1]])
-        st.dataframe(vdf, hide_index=True, width="stretch")
+    if st.button("Check the copies", icon=":material/fact_check:", help="Opens the Verify page"):
+        st.switch_page(verify_page)
 
     with st.expander("Type changes"):
         if changed.get(table):
@@ -819,6 +810,11 @@ def render_snapshots():
     app_snapshots.render(settings, lambda: st.switch_page(replication_page), open_changes)
 
 
+def render_verify():
+    """The Verify page."""
+    app_checks.render(settings, engines, source_tables, problems)
+
+
 def render_history():
     """The History page, with links to where replication is set up."""
     app_history.render(settings, lambda: st.switch_page(replication_page))
@@ -836,6 +832,7 @@ snapshots_page = make_page(render_snapshots, "Snapshots", "photo_camera", "snaps
 history_page = make_page(render_history, "History", "manage_history", "history", needs_postgres=True)
 changes_page = make_page(render_changes, "Changes", "difference", "changes", needs_postgres=True)
 convert_page = make_page(render_convert, "Convert", "swap_horiz", "convert")
+verify_page = make_page(render_verify, "Verify", "fact_check", "verify")
 storage_page = make_page(render_storage, "Storage", "database", "storage")
 doctor_page = make_page(render_doctor, "Doctor", "healing", "doctor")
 query_page = make_page(render_query, "Query", "search", "query", needs_postgres=True)
@@ -848,7 +845,8 @@ ACTIONS = [
     (snapshots_page, "See every snapshot, open its data, or take one now."),
     (history_page, "Follow what changed in the database, by time frame and kind of change."),
     (changes_page, "See each change with its time, old and new values, and log entry."),
-    (convert_page, "Copy tables into Parquet, Iceberg and other formats, and check the copies."),
+    (convert_page, "Copy tables into Parquet, Iceberg and other formats."),
+    (verify_page, "Prove that every copy is identical to the database, and see earlier checks."),
     (storage_page, "Compare disk use and number of files."),
     (doctor_page, "Check the health of Iceberg tables, and fix them."),
     (query_page, "Run the same SQL on the database and on every copy."),
@@ -859,7 +857,7 @@ nav = st.navigation({
     "": [make_page(app_home.close, "All connections", "arrow_back", "connections")],
     app_home.name_of(settings): [overview_page, tables_page],
     "Data changes": [replication_page, history_page, snapshots_page, changes_page],
-    "Copies": [convert_page, storage_page, doctor_page],
+    "Copies": [convert_page, verify_page, storage_page, doctor_page],
     "Compare": [query_page, benchmark_page],
 })
 app_utils.forget_view_of_other_page(nav.url_path)

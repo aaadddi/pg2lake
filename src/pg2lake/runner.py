@@ -7,11 +7,14 @@ with Postgres's. Pairs that can't run are listed with the reason: "not supported
 can't read the format, "no copy" when a table in the query was never copied to it.
 """
 
+import sqlite3
+import time
+import warnings
 from dataclasses import dataclass
 
 import duckdb
 
-from . import sources
+from . import checks, sources
 from .compare import RunResult, compare, run_postgres
 from .config import Settings, redact
 from .engines import ENGINE_LABELS, Engine
@@ -167,6 +170,8 @@ def run_all(settings: Settings, engines: dict[str, Engine], sql: str, keys: list
 class VerifyResult:
     """What checking one key's copy gave.
 
+    message   what was found, without data from the table
+    example   for a difference, a row from each side
     status    matched; different; failed: it couldn't be checked; or waiting: not within the time limit, so try again
     position  for a replicated table, the place in Postgres's log at which both sides were compared
     version   the Iceberg version that was read there
@@ -176,6 +181,7 @@ class VerifyResult:
     message: str
     position: str = ""
     version: int | None = None
+    example: str = ""
 
     @property
     def ok(self) -> bool:
@@ -185,7 +191,12 @@ class VerifyResult:
     @property
     def symbol(self) -> str:
         """The status as one character."""
-        return {MATCHED: "✓", WAITING: "…"}.get(self.status, "✗")
+        return checks.SYMBOLS[self.status]
+
+    @property
+    def detail(self) -> str:
+        """The message, with the example if there is one."""
+        return f"{self.message} {self.example}".rstrip()
 
 
 def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str],
@@ -198,7 +209,22 @@ def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys:
 
     A replicated table is first brought up to date, and compared at one moment (cdc/moment.py). `timeout_s` limits that
     part. Copies made by convert are compared with the source's data at that moment too.
+    The outcome is saved (checks.py).
     """
+    if not keys:
+        return []
+    start = time.time()
+    results = _verify_now(settings, engines, table, keys, timeout_s)
+    try:
+        checks.save(settings, table, results, start)
+    except (sqlite3.Error, OSError) as e:             # the outcome itself is still good
+        warnings.warn(f"The result of this check couldn't be saved: {e}", stacklevel=2)
+    return results
+
+
+def _verify_now(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str],
+                timeout_s: float) -> list[VerifyResult]:
+    """verify_all without saving: at one moment if the table is replicated."""
     from .cdc.main import NotReady
     from .cdc.moment import replicated, same_moment
 
@@ -245,14 +271,14 @@ def _verify(settings: Settings, engines: dict[str, Engine], table: str, keys: li
             engine, target = split_key(key)
             if target not in row_results:
                 row_results[target] = check.check(target)
-            status, message = row_results[target]
+            status, message, example = row_results[target]
             if status == MATCHED:
                 r = engines[engine].run(sql, target, runs=1, engine_label=target_label(key))
                 if ref.error or r.error:
                     status, message = FAILED, ref.error or r.error
                 else:
                     status, message = _compare_totals(ref, r, cols, message, name if live else "", name, engine)
-            out.append(VerifyResult(key, status, message + at, *where))
+            out.append(VerifyResult(key, status, message + at, *where, example))
     return out
 
 

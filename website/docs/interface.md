@@ -15,7 +15,8 @@ pg2lake ui
 | History | `cdc changes`, as a timeline by time frame, type of change, table and row |
 | Snapshots | `cdc snapshot`, `history`; browse the data at each version |
 | Changes | `cdc changes`, with charts, filters and the decoded WAL message |
-| Convert | `convert`, `register`, `verify` |
+| Convert | `convert`, `register` |
+| Verify | `verify`, `checks`; each copy's last result and every earlier check |
 | Storage | `storage` |
 | Doctor | `doctor`, `--dry-run`, `--apply` |
 | Query, Benchmark | `query`, `bench` |

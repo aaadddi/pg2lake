@@ -134,6 +134,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   anything new that deletes a table's files must ask `state.being_read`. An open `Lake` reopens its engines when a copy changes.
   A test with an open write transaction holds up slots of tests running at the same time on that server.
 
+- Saved checks (2026-12-26): `runner.verify_all` saves each result through `checks.py` (table `checks` in pg2lake.db). `message` is
+  saved, `example` (real rows) never. `app_checks.py` is the Verify page; the Convert page only links to it. `checks.newest` drops a
+  result older than its copy.
+
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
   for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
 
