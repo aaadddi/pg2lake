@@ -128,7 +128,7 @@ worst case. The README says so next to the numbers.
 
 ## Adding an engine
 
-1. Subclass `Engine` in `engines.py`. In `__init__`, read `catalog.current(...)` and
+1. Subclass `Engine` in `query/engines.py`. In `__init__`, read `catalog.current(...)` and
    `tableformats.status(...)` to find the copies, and fill `targets`, `unsupported` and `problems`.
 2. Implement `run()`. Time each run with `time.perf_counter()` around execute + fetch, keep the
    warm-up separate in `cold`, cap rows at `MAX_ROWS + 1`, and catch every exception into
