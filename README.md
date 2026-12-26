@@ -496,6 +496,10 @@ sql/            setup scripts (sample data, Postgres indexes)
 scripts/        load_tpch.py (test data for any supported database), cdc_sandbox.py (a busy test Postgres)
 ```
 
+## Licence
+
+[Apache License 2.0](LICENSE). You may use, change and redistribute pg2lake, also commercially, under its terms.
+
 ## Roadmap
 
 - [x] Export with target file size, partitioning, sorting

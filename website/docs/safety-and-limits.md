@@ -34,6 +34,6 @@ The [project notes](https://github.com/aaadddi/pg2lake/blob/main/docs/PROJECT.md
 
 ## Project status
 
-Version 0.1, alpha, not on PyPI. Commands and on-disk layout can change. **No licence has been chosen**, so the public source doesn't grant you rights to use or redistribute it. Ask the author first.
+Version 0.1, alpha, not on PyPI. Commands and on-disk layout can change. Licensed under [Apache 2.0](https://github.com/aaadddi/pg2lake/blob/main/LICENSE), which comes without warranty.
 
 Report problems in [GitHub issues](https://github.com/aaadddi/pg2lake/issues). Remove connection strings and row data from the output you paste.
