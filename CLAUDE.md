@@ -122,7 +122,17 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   commit is one local step. S3 trouble is `s3.explain(error)` → `S3Unavailable`, which `start()` retries. Defaults per place are in
   `cdc.main.DESTINATIONS`. `drop` must work while S3 is away. Tests: `tests/test_cdc_s3.py`; all CDC tests with `PG2LAKE_TEST_CDC_S3=1`.
 
+- Tables, History, archive (2026-12-26): New connection is an `st.dialog` driven by `home_view`; `Connection.archived`. The Tables
+  page queries any source kind through `source_query.py` (MySQL: `mysql_query.py`, sent to the server as written, attached
+  *with* a database so names resolve). Kept apart from `compare.LIVE_QUERY_KINDS`: Query and Benchmark stay Postgres only.
+  `_same_form` puts source values in the form copies hold: a new type needs a case in `tests/test_source_query.py`.
+  `app_history.py` reads the same change log as Changes. A test's `press` needs new modules listed in `tests/conftest.py`.
+
+- TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
+  for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
+
 ## Gotchas learned
+- DuckDB's `mysql_query` can't be interrupted while MySQL works: the time limit is a `MAX_EXECUTION_TIME` hint (MariaDB ignores it).
 - DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
   arrays become JSON. A new type goes into `cdc/postgres.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.

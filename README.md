@@ -118,6 +118,21 @@ uv run pg2lake tables
 uv run pg2lake ui
 ```
 
+To fill a database of your choice with all eight TPC-H tables, give `scripts/load_tpch.py` its type and host. It works
+with Postgres, MySQL, MariaDB and MongoDB (as a place for test data only: pg2lake can't copy from MongoDB yet).
+
+```bash
+export TPCH_PASSWORD=...        # or -W to be asked for it
+uv run python scripts/load_tpch.py postgres --host localhost --database postgres --schema tpch
+uv run python scripts/load_tpch.py mysql --host db.example.com --user admin --database tpch --scale 1
+uv run --extra mongodb python scripts/load_tpch.py mongodb --host localhost --user root --database tpch
+```
+
+The default scale, 0.1, is about 870,000 rows. The script stops if one of the tables already exists, unless you add
+`--replace`, which **deletes those tables** and loads them again. It ends by comparing the row counts with the generated
+data, and exits 1 if they differ. A failed load is rolled back in Postgres; in the others it stays incomplete. The tables
+have primary keys (MongoDB: unique indexes) but no foreign keys. `--help` lists the other options.
+
 ## Commands
 
 Every command also takes `--kind`, `--url`, `-W`, `--schema` and `--home` (see above). Inside this repository, prefix with `uv run`.
@@ -314,13 +329,18 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
 ## The comparison interface
 
 - **Connections** (the home page): your connections, whether each can be reached, and **New connection**, which asks for the
-  type (Postgres or MySQL) and then the URL, password and schema (or database). The list is saved in
-  `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page.
-- **Open** a connection to get the pages below, starting with an **Overview** of its tables and copies. For MySQL,
+  type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. The list is saved in
+  `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page. **Archive** hides a
+  connection until you restore it; its copies stay, and its replication goes on.
+- **Open** a connection to get the pages below, starting with an **Overview**. For MySQL,
   the pages that need Postgres say "Coming soon".
-- **Tables** (or **Details** on the Overview): a table's copies. **Details** opens one: its folder, files, first rows, and a
-  download in that format. A copy that is out of date is explained there, with a button to update it.
+- **Tables:** every table with its number of rows and copies ("≈" marks the database's own estimate, used for large tables).
+  **Details** opens one: its columns and first rows, which you can hide, and a **query** field. Run the query on the source
+  (Postgres or MySQL), on a copy, or on both: then it says whether the results are the same and how long each took. Below
+  are the table's copies, each with its folder, files, first rows, and a download in that format. A copy that is out of
+  date is explained there, with a button to update it.
 - **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([docs/cdc.md](docs/cdc.md)).
+- **History:** what changed in the replicated tables, newest first. Choose a time frame, the type of change, a table or one row.
 - **Snapshots:** every capture with its time; open one to see the data as it was, or take one now.
 - **Changes:** how much changed, over time and per table. Click through to each change: its time, old and new values, and
   Postgres's own log entry.
@@ -343,7 +363,7 @@ size (65k–262k rows) moved these numbers by only a few ms either way.
 - **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
   (with a confirmation box), before/after table, earlier fixes, and the file-size histogram.
 
-Only single `SELECT` / `WITH` statements are accepted, and the Postgres session is read-only.
+Only single `SELECT` / `WITH` statements are accepted, and they run read-only in Postgres and MySQL.
 
 ## Configuration
 
@@ -473,6 +493,7 @@ docker-compose.yml  Spark Connect server (optional engine)
 website/        homepage and user guide for GitHub Pages (docs/*.md, put into layout.html by build.py)
 tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
+scripts/        load_tpch.py (test data for any supported database), cdc_sandbox.py (a busy test Postgres)
 ```
 
 ## Roadmap

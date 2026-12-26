@@ -166,3 +166,15 @@ mtime) are identical after `--apply`, and that Delta on the same files still rea
 Every session (Postgres, DuckDB, ClickHouse, Spark) runs in UTC, because `date_trunc` or a cast to `date` on a
 `timestamptz` depends on the session's time zone. Results are compared as moments in time: `06:30+05:30` equals
 `01:00Z`, and a value that an engine returns without a zone (Avro does) is read as UTC.
+
+## One query on the source and a copy (Tables page)
+
+`source_query.run_places` runs one query on the source, in its own SQL, and on copies with DuckDB, three times each. It
+reports the median times and compares the results as above. Results over 10,000 rows aren't compared.
+
+- **Values are put in the form copies hold** before comparing: `real` in single precision, `char(n)` without padding, `inet`
+  with its mask, JSON and arrays as JSON text. `tests/test_source_query.py` checks this for every common type.
+- **MySQL's quoting is rewritten for DuckDB** (`` `name` ``, `"text"`, `#` comments). Functions are not.
+- **"Different" isn't always a wrong copy.** The source may have changed since, `LIMIT` without `ORDER BY` picks any rows, and
+  databases differ: `1/2` in Postgres, upper and lower case in MySQL. The page lists these. `verify` is the proof.
+- **MySQL stops a slow query** through a hint in the query. MariaDB ignores that hint, so there is no time limit there.
