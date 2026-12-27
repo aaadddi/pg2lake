@@ -12,8 +12,8 @@ there is a form for bugs and one for ideas.
 **Issues are public.** Remove passwords, server addresses and real data before you post. When a copy differs, `pg2lake verify`
 prints example rows from your table.
 
-**Found a security problem?** Don't describe it in an issue. Open one that only says you found something, and we'll agree on
-a private way to talk.
+**Found a security problem?** Don't open an issue. [Report it privately](https://github.com/aaadddi/pg2lake/security/advisories/new)
+instead: only you and the maintainers can see it.
 
 ## Change the code
 

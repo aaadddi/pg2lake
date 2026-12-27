@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thank you for reporting this. **Issues are public:** remove passwords, server addresses and real data first.
-        For a security problem, only say that you found one, and leave out the details.
+        Found a security problem? [Report it privately](https://github.com/aaadddi/pg2lake/security/advisories/new) instead.
   - type: textarea
     id: happened
     attributes:
