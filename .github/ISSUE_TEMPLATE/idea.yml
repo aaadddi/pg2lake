@@ -1,0 +1,30 @@
+name: Idea or feedback
+description: Something you'd like pg2lake to do, or what stopped you from using it.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [README](https://github.com/aaadddi/pg2lake#whats-next) lists what is already planned. If your idea is there, say why
+        you need it: that helps decide what comes first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem, more than the solution. What do you use for it today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: input
+    id: tools
+    attributes:
+      label: Which tools would read the copies?
+      placeholder: Spark, Athena, Snowflake, DuckDB...
+  - type: input
+    id: setup
+    attributes:
+      label: Your database and its rough size
+      placeholder: Postgres 16 on RDS, 200 GB, largest table 500 million rows

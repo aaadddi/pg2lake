@@ -3,7 +3,7 @@
 Copy your Postgres or MySQL tables into open formats such as Parquet and Iceberg, **prove every row is identical**, and keep
 the copies up to date. Run your analytics on the copy instead of on your production database.
 
-[Website and guide](https://aaadddi.github.io/pg2lake/) · [Report a problem](https://github.com/aaadddi/pg2lake/issues) · [Apache 2.0](LICENSE)
+[Website and guide](https://aaadddi.github.io/pg2lake/) · [Report a problem](https://github.com/aaadddi/pg2lake/issues/new/choose) · [Contribute](CONTRIBUTING.md) · [Apache 2.0](LICENSE)
 
 ![A table's copies in the pg2lake interface](website/assets/screens/storage.webp)
 
@@ -141,4 +141,7 @@ Postgres wins when you look up single rows, so keep your app on it. [All results
 [Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Interface](docs/interface.md) · [Formats](docs/formats.md) ·
 [Replication](docs/cdc.md) · [Verification](docs/verification.md) · [Doctor](docs/doctor.md) · [Engines](docs/engines.md)
 
-To work on the code, start with [docs/development.md](docs/development.md) and [docs/PROJECT.md](docs/PROJECT.md).
+## Contribute
+
+Found a bug, or something that stopped you? [Open an issue](https://github.com/aaadddi/pg2lake/issues/new/choose). To change the
+code, start with [CONTRIBUTING.md](CONTRIBUTING.md).

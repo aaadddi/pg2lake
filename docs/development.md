@@ -1,6 +1,7 @@
 # Development
 
-For people who want to change pg2lake. [PROJECT.md](PROJECT.md) explains how everything works.
+For people who want to change pg2lake. [CONTRIBUTING.md](../CONTRIBUTING.md) has the steps from idea to pull request, and
+[PROJECT.md](PROJECT.md) explains how everything works.
 
 ## Project layout
 
