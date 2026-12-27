@@ -68,11 +68,13 @@ class RowCheck:
     connections the query engines (or another UI session) are using.
     """
 
-    def __init__(self, settings: Settings, table: str, moment=None):
-        """`moment` (cdc.moment.Moment) fixes both sides of a replicated table; without it, the present data is read."""
+    def __init__(self, settings: Settings, table: str, moment=None, targets: set[str] | None = None):
+        """`moment` (cdc.moment.Moment) fixes both sides of a replicated table; without it, the present data is read.
+        `targets` are the copies that will be checked (default: all): no other is opened."""
         self.settings, self.table, self.moment = moment.settings if moment else settings, table, moment
         self.problems: dict[str, str] = {}
-        self.con, self.targets = connect_all(settings, self.problems, only=table, pinned=moment and moment.metadata)
+        self.con, self.targets = connect_all(settings, self.problems, only=table, pinned=moment and moment.metadata,
+                                              wanted=targets)
         try:
             sources.attach(self.con, self.settings)
             self._adopt_snapshot()

@@ -30,12 +30,17 @@ Start it with `pg2lake ui`.
   `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
 - **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts.
-- **Verify:** whether each table's copies were identical when last checked, a button to check again, what was wrong, and
-  every earlier check.
+- **Verify:** whether each table's copies were identical when last checked, what was wrong, and every earlier check. To check
+  again, choose the copies: those on this computer are chosen at first, and those in S3 only if there are no others.
 - The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
   Register / Re-register buttons.
 - **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
   (with a confirmation box), before/after table, earlier fixes, and the file-size histogram.
+
+**S3 is only used when you ask for it.** Opening a page never contacts S3. Copies there are listed as "in S3", and are read
+once you open one, choose it for a query, benchmark or check, or turn on the switch on the Storage and Doctor pages. If S3
+can't be used then, that copy says why, with the S3 login below it. Everything on this computer keeps working. Replication to
+S3 goes on by its own schedule.
 
 Only single `SELECT` / `WITH` statements are accepted, and they run read-only in Postgres and MySQL.

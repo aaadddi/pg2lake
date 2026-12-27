@@ -9,7 +9,9 @@ from ...cdc import CDC, history, state, versions
 from ...cdc.history import Snapshot
 from ...cdc.pgoutput import lsn_to_str
 from ...connection.config import Settings
+from ...copies import lakehouse
 from ...formatting import counted, exact_time, local_time, plain, time_ago
+from ..parts.s3_login import show_s3_error
 from ..parts.utils import PAGE_VIEW_KEY, figures, page_buttons, show_error, table_with_button
 
 KINDS = {history.FIRST: "First", history.SCHEDULED: "Scheduled", history.MANUAL: "Manual"}
@@ -90,6 +92,8 @@ def _data_state(settings: Settings, snapshot: Snapshot) -> str:
     """Can the data still be opened?"""
     if snapshot.status == history.RUNNING:
         return "in progress"
+    if set(snapshot.tables) & set(lakehouse.in_s3(settings)):         # S3 isn't asked before the data is opened
+        return "data in S3"
     if any(t.version is not None and t.version not in versions.available(settings, name)
            for name, t in snapshot.tables.items()):
         return "data expired"
@@ -113,7 +117,10 @@ def _snapshot_details(settings: Settings, snapshot: Snapshot, open_changes: Call
         with delete.popover("Delete", width="stretch"):
             _delete_form(settings, snapshot)
     if st.toggle("Show the data at that moment", key=f"snapshot_data_{snapshot.id}"):
-        _snapshot_data(settings, snapshot)
+        try:
+            _snapshot_data(settings, snapshot)
+        except Exception as error:
+            show_s3_error(error, settings, "snapshot_s3_login")
     with st.expander("Technical details"):
         _technical_details(snapshot)
 

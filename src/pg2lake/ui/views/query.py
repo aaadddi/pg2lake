@@ -15,7 +15,9 @@ from ...query.runner import (
     target_label,
     unsupported_keys,
 )
+from ..parts import places
 from ..parts.charts import series_colors
+from ..parts.s3_login import s3_trouble
 from ..parts.state import State
 from ..parts.utils import figures, ms, table_with_more
 
@@ -44,11 +46,13 @@ def render(state: State) -> None:
         st.caption(examples[st.session_state.preset]["why"])
     st.text_area("SQL", key="sql", height=220)
 
+    duck = engines.get("duckdb")                  # reads every format, and is the only one that reads S3
     c_eng, c_tgt = st.columns([1, 3])
     chosen_engines = c_eng.multiselect("Engines", list(engines), default=list(engines),
                                        format_func=lambda e: ENGINE_LABELS[e])
     chosen_targets = c_tgt.multiselect("Formats (Postgres always runs, as the reference)",
-                                       list(targets), default=list(targets), format_func=target_label)
+                                       list(targets), default=places.chosen_first(duck, list(targets)) if duck else [],
+                                       format_func=lambda t: places.label(duck, t))
     c_runs, c_warm = st.columns([1, 3], vertical_alignment="bottom")
     runs = c_runs.number_input("Timed runs", 1, 20, 3, key="query_runs", help="Median, min and p95 come from these runs.")
     warmup = c_warm.checkbox("Separate first run", value=True, key="query_warmup",
@@ -162,6 +166,7 @@ def render(state: State) -> None:
         mismatches = [r for r in others if r.match is False or r.result.error]
         for r in mismatches:
             st.error(f"**{r.label}:** {r.result.error or r.match_msg}")
+        s3_trouble(" ".join(r.result.error or "" for r in mismatches), "query_s3_login")
 
         with st.expander("Result rows"):
             show = st.selectbox("Show result from", [r.label for r in res if r.ran])

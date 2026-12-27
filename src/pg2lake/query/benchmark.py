@@ -116,12 +116,12 @@ def environment(settings: Settings, engines: dict[str, Engine]) -> dict:
 
 
 def run(settings: Settings, engines: dict[str, Engine], queries: dict[str, str], keys: list[str] | None = None,
-        runs: int = 5, warmup: bool = True, label: str = "", on_progress=None) -> Benchmark:
+        runs: int = 5, warmup: bool = True, label: str = "", on_progress=None, ask_s3: bool = True) -> Benchmark:
     """Run every query on Postgres and on every key, and collect storage and environment.
 
     `keys` defaults to every engine x target (see runner.all_keys); pairs an engine can't read are recorded as
     "not supported", and pairs without a copy of a query's table as "no copy". `on_progress(done, total, text)`
-    is called before each query and target.
+    is called before each query and target. Without `ask_s3`, the storage part leaves out Iceberg tables in S3.
     """
     start = time.perf_counter()
     keys = keys if keys is not None else all_keys(engines)
@@ -142,7 +142,7 @@ def run(settings: Settings, engines: dict[str, Engine], queries: dict[str, str],
         on_progress(total, total, "done")
     return Benchmark(
         label=label or time.strftime("%Y-%m-%d %H:%M"), runs=runs, warmup=warmup,
-        environment=environment(settings, engines), storage=storage(settings), queries=rows,
+        environment=environment(settings, engines), storage=storage(settings, ask_s3=ask_s3), queries=rows,
         sql=dict(queries), seconds=round(time.perf_counter() - start, 1),
     )
 

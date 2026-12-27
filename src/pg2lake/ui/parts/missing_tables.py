@@ -1,19 +1,17 @@
-"""What the pages show when some tables can't be opened: their disk isn't connected, or S3 can't be used."""
+"""What the pages show when some tables can't be opened, because their disk isn't connected.
+
+Tables in S3 aren't looked for here: S3 is only asked when the user opens one."""
 
 import streamlit as st
 
 from ...cdc import state
 from ...connection.config import Settings
 from ...copies import lakehouse
-from ...copies.catalog import is_s3
-from .s3_login import s3_login, version
 from .utils import show_error
 
 
 def explain_missing(settings: Settings) -> bool:
     """Name the tables whose files are gone and what to do. Returns whether there are any."""
-    if _explain_s3(settings):
-        return True
     missing = lakehouse.missing_tables(settings)
     if not missing:
         return False
@@ -32,30 +30,6 @@ def explain_missing(settings: Settings) -> bool:
                  "are not touched.")
         if st.button("Remove from the list", key="missing_remove"):
             _forget(settings, list(missing))
-    return True
-
-
-@st.cache_data(ttl=30, show_spinner="Looking for the tables in S3…")
-def _unreadable(tables: tuple, login: tuple, _settings: Settings) -> dict[str, str]:
-    """lakehouse.unreadable_in_s3, asked at most twice a minute for the same tables and login."""
-    return lakehouse.unreadable_in_s3(_settings)
-
-
-def _explain_s3(settings: Settings) -> bool:
-    """Say why tables in S3 can't be opened. Returns whether there are any."""
-    versions = lakehouse.versions(settings)
-    if not any(is_s3(place) for _, place in versions):
-        return False
-    unreadable = _unreadable(versions, version(), settings)
-    if not unreadable:
-        return False
-    st.error(f"{', '.join(unreadable)} can't be opened. {next(iter(unreadable.values()))}")
-    st.markdown("Fix the login or the connection, then press **Check again**. Replication continues by itself from where it "
-                "stopped. Until then, Postgres keeps the log it needs, which takes space on its disk.")
-    s3_login("missing_s3_login")
-    if st.button("Check again", key="missing_check_s3"):
-        _unreadable.clear()
-        st.rerun()
     return True
 
 

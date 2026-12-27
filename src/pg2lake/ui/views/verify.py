@@ -10,10 +10,12 @@ from ... import sources
 from ...cdc.moment import replicated
 from ...connection.config import Settings
 from ...formatting import local_time, plain, time_ago
-from ...query.runner import VERIFY_TIMEOUT_S, all_keys, target_label, verify_all
+from ...query.runner import VERIFY_TIMEOUT_S, all_keys, split_key, target_label, verify_all
 from ...verify import checks
 from ...verify.checks import Check, CopyCheck
 from ...verify.rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
+from ..parts import places
+from ..parts.s3_login import s3_trouble
 from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, page_buttons, table_with_button
 
 PER_PAGE = 10
@@ -90,17 +92,23 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
     st.button("All tables", icon=":material/arrow_back:", on_click=_go_to)
     st.subheader(plain(table))
     live = replicated(settings, table)
-    st.caption("Replicated: it is brought up to date first, then compared at one moment, so your application can keep writing."
+    st.caption("Replicated: its Iceberg copy is brought up to date first, then compared at one moment, "
+               "so your application can keep writing."
                if live else "Compared with the source as it is now, and with what was written to the copy.")
+    duck, copies = engines["duckdb"], list(dict.fromkeys(split_key(key)[1] for key in keys))
+    chosen = st.multiselect("Copies to check", copies, default=places.chosen_first(duck, copies, table),
+                            key=f"check_copies_{table}", format_func=lambda copy: places.label(duck, copy, table),
+                            help="Only these are read. A copy in S3 is downloaded to compare it.")
+    checking = [key for key in keys if split_key(key)[1] in chosen]
     button, limit, _ = st.columns([2, 2, 3], vertical_alignment="bottom")
     timeout = VERIFY_TIMEOUT_S
-    if live:
+    if live and "iceberg" in chosen:
         with limit:
             timeout = duration_select("Wait for it to be up to date", ["1m", "5m", "30m"], VERIFY_TIMEOUT_S, "check_timeout")
     if button.button("Check now", type="primary", width="stretch",
-                     disabled=not in_source):
+                     disabled=not in_source or not checking):
         with st.spinner("Comparing every row…"):
-            results = verify_all(settings, engines, table, keys, timeout)
+            results = verify_all(settings, engines, table, checking, timeout)
         if latest := checks.history(settings.warehouse, table, 1):
             st.session_state[EXAMPLES_KEY] = (latest[0].id, {r.key: r.example for r in results if r.example})
         st.session_state[PAGE_KEY] = 0
@@ -118,10 +126,11 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
         figures(numbers, {"Last check": local_time(last.checked_at),
                           "Log position": "Both sides were read at this place in Postgres's log"})
     st.dataframe(pd.DataFrame([{
-        "copy": target_label(key), "result": TEXT[r.status] if r else NOT_CHECKED,
+        "copy": places.label(duck, key, table), "result": TEXT[r.status] if r else NOT_CHECKED,
         "checked": time_ago(r.check.checked_at) if r else "—", "details": r.message if r else ""}
         for key, r in found.items()]), hide_index=True, width="stretch")
     _explain([(key, r.status, _with_example(r.check, key, r.message)) for key, r in found.items() if r])
+    s3_trouble(" ".join(r.message for r in found.values() if r and r.status == FAILED), "verify_s3_login")
     unread = {}                           # {engine: the copies it can't open}
     for name, reasons in problems.items():
         target, _, of = name.partition(".")

@@ -101,7 +101,7 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
     has_parquet = any(c.source_table == table and c.format == "parquet" for c in conversions)
     tf_rows, statuses = [], {}
     for tf, label in TABLE_FORMATS.items():
-        stt = statuses[tf] = status(settings, table, tf)
+        stt = statuses[tf] = status(settings, table, tf, ask_s3=False)
         tf_rows.append({"table format": label, "state": stt.state,
                         "data files": stt.data_files or None,
                         "metadata files": stt.metadata_files or None,

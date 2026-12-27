@@ -75,10 +75,17 @@ stay at the top.
 | `ui/views/convert.py`, `ui/views/convert_form.py` | Its Convert page: the copies per format and registering them; and the form that makes new ones. |
 | `ui/parts/s3_login.py` | The "S3 login" section of every page that uses S3. |
 | `ui/parts/folder_picker.py` | A folder field with a "Browse" button. |
-| `ui/parts/missing_tables.py` | What pages show when a table's files can't be found, or S3 can't be used. |
+| `ui/parts/missing_tables.py` | What pages show when the disk with a table's files isn't connected. |
+| `ui/parts/places.py` | Which copies are in S3, and what is chosen when a page opens: the copies on this computer. |
 | `ui/parts/roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |
 | `ui/parts/charts.py` | The chart colours, the same on every page. |
 | `ui/parts/utils.py`, `formatting.py` | Helpers shared by the pages; times, durations and counts as text, also for the command line. |
+
+### S3 only when asked
+
+The DuckDB engine lists the copies in S3 from the records on this computer (`Engine.in_s3`) and opens one when a query names it
+(`open_copies`). `waiting` holds those not opened yet. A page may not contact S3 before the user opens or chooses something
+there: `test_no_page_uses_s3_before_it_is_asked_to` opens every page and fails if one does.
 
 ### Interface pattern
 

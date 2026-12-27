@@ -34,6 +34,7 @@ class Copy:
     detail: str = ""                         # why it isn't ready
     fixable: bool = False                    # registering it again would fix it
     parts: tuple[str, ...] = ()              # in S3: every file below `path`, metadata included
+    looked: bool = True                      # False: S3 wasn't asked, so `files` isn't known
 
     @property
     def label(self) -> str:
@@ -58,13 +59,17 @@ def _data_files(fmt: str, root: Path) -> list[tuple[Path, int]]:
     return _sized(p for p in root.rglob(f"*{FORMATS[fmt].extension}") if p.is_file())
 
 
-def list_copies(settings: Settings, table: str, duck) -> list[Copy]:
-    """Table formats first, then file formats in the usual order."""
+def list_copies(settings: Settings, table: str, duck, look_in_s3: bool = True) -> list[Copy]:
+    """Table formats first, then file formats in the usual order. Without `look_in_s3`, S3 isn't asked: the files of an
+    Iceberg table there aren't known then (`looked`). Those of the other copies are in pg2lake's own catalog."""
     out = []
     current = catalog.current(settings.warehouse, table)
     conversions = {c.format: Path(c.location) for c in current if not catalog.is_s3(c.location)}
     in_s3 = {c.format: c for c in current if catalog.is_s3(c.location)}
-    if table in lakehouse.list_tables(settings):
+    place = lakehouse.in_s3(settings).get(table)
+    if place and not look_in_s3:
+        out.append(Copy(table, "iceberg", place, looked=False))
+    elif table in lakehouse.list_tables(settings):
         tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, table))
         in_bucket = catalog.is_s3(tbl.location())
         path = tbl.location() if in_bucket else Path(iceberg_files.plain(tbl.metadata_location)).parent.parent
@@ -98,7 +103,7 @@ def _view(c: Copy) -> str:
 def preview(duck, c: Copy, limit: int = 100):
     """The first rows, as an Arrow table."""
     with duck.lock:
-        duck.refresh()
+        duck.open_copies([(c.format, c.table)])
         return duck.con.sql(f"SELECT * FROM {_view(c)} LIMIT {int(limit)}").to_arrow_table()
 
 
@@ -119,7 +124,7 @@ def download(duck, c: Copy) -> bytes:
         with tempfile.TemporaryDirectory(prefix="pg2lake-download-") as tmp:
             dest = Path(tmp) / "table.parquet"
             with duck.lock:
-                duck.refresh()
+                duck.open_copies([(c.format, c.table)])
                 duck.con.execute(f"COPY (SELECT * FROM {_view(c)}) TO '{dest}' (FORMAT parquet, COMPRESSION zstd)")
             return dest.read_bytes()
     if c.parts:

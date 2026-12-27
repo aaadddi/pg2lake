@@ -6,17 +6,28 @@ import streamlit as st
 
 from ... import sources
 from ...connection.config import Settings
-from ...copies import disk_use
+from ...copies import disk_use, lakehouse
 from ...formatting import human
 from ..parts.charts import main_color, series_colors
+from ..parts.s3_login import show_s3_error
 from ..parts.utils import figures, table_with_more
 
 
 def render(settings: Settings) -> None:
     """Size and number of files of every copy, next to the database's."""
     st.title("Storage")
-    per_table = disk_use.report(settings)
+    waiting = sorted(lakehouse.in_s3(settings))
+    ask_s3 = bool(waiting) and st.toggle("Include replicated tables in S3", key="storage_ask_s3",
+                                         help="The size of a replicated table is only known in S3, so pg2lake asks there.")
+    try:
+        per_table = disk_use.report(settings, ask_s3=ask_s3)
+    except Exception as error:
+        show_s3_error(error, settings, "storage_s3_login")
+        return
     if not per_table:
+        if waiting:
+            st.info("The only copies are in S3. Turn on the switch above to see their size.")
+            return
         st.info("Nothing converted yet. Pick tables and formats on the Convert page.")
         return
     names_ = list(dict.fromkeys(r["table"] for r in per_table))
@@ -24,7 +35,7 @@ def render(settings: Settings) -> None:
     pick_t = st.selectbox("Table", [ALL, *names_] if len(names_) > 1 else names_, key="storage_table")
     missing = {}
     if pick_t == ALL:
-        shown_rows, missing = disk_use.totals(settings)
+        shown_rows, missing = disk_use.totals(settings, ask_s3)
     else:
         shown_rows = [r for r in per_table if r["table"] == pick_t]
     sdf = pd.DataFrame(shown_rows)

@@ -17,6 +17,7 @@ import duckdb
 from .. import sources
 from ..connection.config import Settings, redact
 from ..copies.formats import FORMATS
+from ..storage import s3
 from ..verify import checks
 from ..verify.rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
 from .compare import RunResult, compare, run_postgres
@@ -242,7 +243,11 @@ def _verify_now(settings: Settings, engines: dict[str, Engine], table: str, keys
         return [VerifyResult(k, WAITING, f"Not compared: {e}. Try again, or allow more than {timeout_s:g} s.") for k in keys]
     except Exception as e:
         why = redact(str(e) or type(e).__name__, settings.dsn, settings.kind)
-        return [VerifyResult(k, FAILED, f"Couldn't be compared: {why}") for k in keys]
+        failed = {k: VerifyResult(k, FAILED, f"Couldn't be compared: {why}") for k in keys}
+        others = [k for k in keys if split_key(k)[1] != "iceberg"]
+        if others and s3.explain(e):              # S3 being away says nothing about the copies made by convert
+            failed.update((r.key, r) for r in _verify(settings, engines, table, others))
+        return list(failed.values())
 
 
 def _verify(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str], moment=None) -> list[VerifyResult]:
@@ -255,7 +260,7 @@ def _verify(settings: Settings, engines: dict[str, Engine], table: str, keys: li
     where = (moment.position, moment.version) if moment else ("", None)
     at = f" At log position {moment.position}." if moment else ""
     try:
-        check = RowCheck(settings, table, moment)
+        check = RowCheck(settings, table, moment, {split_key(k)[1] for k in keys})
     except Exception as e:
         why = redact(f"{type(e).__name__}: {e}", settings.dsn, settings.kind)
         return [VerifyResult(key, FAILED, f"can't read {table} from {name}: {why}", *where) for key in keys]

@@ -25,9 +25,10 @@ def choose_folder(settings: Settings, table: str, fmt: str, text: str = "") -> P
 
 
 def last_folder(settings: Settings) -> Path | str:
-    """The folder of the most recent conversion, to suggest for the next one."""
+    """The folder of the most recent conversion, to suggest for the next one. Never one in S3: that has to be asked for."""
     newest = max(catalog.latest(settings.warehouse), key=lambda c: c.id, default=None)
-    return (newest and newest.options.get("folder")) or settings.out_dir
+    folder = newest and newest.options.get("folder")
+    return folder if folder and not s3.is_s3(folder) else settings.out_dir
 
 
 def formats_for(folder: str, chosen: list[str]) -> tuple[list[str], list[str]]:

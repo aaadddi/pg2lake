@@ -210,19 +210,9 @@ def missing_tables(settings: Settings) -> dict[str, str]:
     return {table: str(path.parent.parent) for table, path in paths.items() if not path.exists()}
 
 
-def unreadable_in_s3(settings: Settings) -> dict[str, str]:
-    """Iceberg tables in S3 that can't be opened now -> why. One small request per table."""
-    from ..storage import s3
-
-    found = {}
-    for table, location in versions(settings):
-        if is_s3(location):
-            try:
-                if not s3.exists(location):
-                    found[table] = f"{location} is gone"
-            except s3.S3Error as e:
-                found[table] = str(e)
-    return found
+def in_s3(settings: Settings) -> dict[str, str]:
+    """{Iceberg table: its folder} of those kept in S3. From the catalog on this computer: S3 isn't asked."""
+    return {table: location.rpartition("/metadata/")[0] for table, location in versions(settings) if is_s3(location)}
 
 
 def open_table(settings: Settings, table: str):
@@ -268,8 +258,65 @@ def iceberg_view(con: duckdb.DuckDBPyConnection, table: str, metadata_location: 
     con.execute(f"""CREATE OR REPLACE VIEW iceberg."{table}" AS SELECT * FROM iceberg_scan('{metadata}')""")
 
 
-def connect_all(settings: Settings, problems: dict | None = None,
-                only: str | None = None, pinned: str | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
+def _every_copy(settings: Settings, only: str | None) -> list[tuple[str, str, str]]:
+    """(target, table, where it is) of every copy, or only this table's: Iceberg, Delta, then the plain formats."""
+    from . import catalog
+
+    out = [("iceberg", table, place) for table, place in versions(settings) if only in (None, table)]
+    out += [("delta", c.source_table, c.location) for c in catalog.current(settings.warehouse, only, "parquet")
+            if not is_s3(c.location) and (Path(c.location) / "_delta_log").exists()]
+    return out + [(c.format, c.source_table, c.location) for c in catalog.current(settings.warehouse, only)]
+
+
+def open_copy(con: duckdb.DuckDBPyConnection, settings: Settings, target: str, table: str, problems: dict,
+              pinned: str | None = None) -> bool:
+    """Make the view <target>.<table> on a connection. If the copy can't be used, False, with the reason in
+    problems["<target>.<table>"]. `pinned` is the metadata file of the Iceberg version to open instead of the current one."""
+    from . import catalog, tableformats
+    from .export import PART_COL
+
+    name = f"{target}.{table}"
+    if target in ("iceberg", "delta"):
+        st = tableformats.status(settings, table, target)
+        if not st.ok:
+            problems[name] = st.detail
+            return False
+    if target == "iceberg":
+        try:
+            load_extension(con, "iceberg")
+        except Exception as e:
+            problems[name] = f"DuckDB's iceberg extension can't be loaded: {str(e).splitlines()[0]}"
+            return False
+        iceberg_view(con, table, pinned or get_catalog(settings).load_table((settings.namespace, table)).metadata_location)
+        return True
+    c = catalog.current(settings.warehouse, table, "parquet" if target == "delta" else target)[0]
+    con.execute(f'CREATE SCHEMA IF NOT EXISTS "{target}"')
+    if target == "delta":
+        load_extension(con, "delta")
+        # Hive partition folders become a Delta partition column; hide it so SELECT * matches Postgres.
+        exclude = f" EXCLUDE ({PART_COL})" if c.options.get("partition_by") else ""
+        con.execute(f'CREATE OR REPLACE VIEW delta."{table}" AS SELECT *{exclude} FROM delta_scan(\'{c.location}\')')
+        return True
+    try:
+        alias = f"__{target}_{table}"
+        if is_s3(c.location):
+            from ..storage import s3_copies
+
+            src = s3_copies.duckdb_source(con, c, alias)
+        else:
+            src = formats.duckdb_source(con, target, Path(c.location), alias)
+        con.execute(f'CREATE OR REPLACE VIEW "{target}"."{table}" AS SELECT * FROM {src}')
+    except Exception as e:   # one unreadable copy must not hide the others
+        from ..storage import s3
+
+        problems[name] = s3.explain(e) or f"{type(e).__name__}: {str(e).splitlines()[0]}"
+        return False
+    return True
+
+
+def connect_all(settings: Settings, problems: dict | None = None, only: str | None = None, pinned: str | None = None,
+                wanted: set[str] | None = None, waiting: set | None = None
+                ) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
 
     Each target gets a schema with views named like the Postgres tables:
@@ -278,7 +325,9 @@ def connect_all(settings: Settings, problems: dict | None = None,
       <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
     Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
     to get {"iceberg.<table>": reason} for them. `only` limits it to one table, and `pinned`
-    is then the metadata file of the Iceberg version to open instead of the current one.
+    is then the metadata file of the Iceberg version to open instead of the current one. `wanted` limits it to these targets.
+    With `waiting` (a set), copies in S3 are listed but not opened, and S3 isn't asked: they are added to the set as
+    (target, table), and open_copy() makes their views when they are needed.
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
     Never put a table's views in `main`: DuckDB always looks there too, so a query on a target without the
     table would read that copy instead of failing.
@@ -286,53 +335,15 @@ def connect_all(settings: Settings, problems: dict | None = None,
     datasets registered on this connection only.
     Returns (connection, {target: [tables]}).
     """
-    from . import catalog, tableformats
-    from .export import PART_COL
-
     problems = {} if problems is None else problems
     con = connect_duckdb()
     targets: dict[str, list[str]] = {}
-    for name in list_tables(settings):
-        if only not in (None, name):
+    for target, table, place in _every_copy(settings, only):
+        if wanted is not None and target not in wanted:
             continue
-        st = tableformats.status(settings, name, "iceberg")
-        if not st.ok:
-            problems[f"iceberg.{name}"] = st.detail
+        if waiting is not None and is_s3(place):
+            waiting.add((target, table))
+        elif not open_copy(con, settings, target, table, problems, pinned):
             continue
-        try:
-            load_extension(con, "iceberg")
-        except Exception as e:
-            problems[f"iceberg.{name}"] = f"DuckDB's iceberg extension can't be loaded: {str(e).splitlines()[0]}"
-            continue
-        iceberg_view(con, name, pinned or get_catalog(settings).load_table((settings.namespace, name)).metadata_location)
-        targets.setdefault("iceberg", []).append(name)
-    for c in catalog.current(settings.warehouse, only, "parquet"):
-        if not (Path(c.location) / "_delta_log").exists():
-            continue
-        st = tableformats.status(settings, c.source_table, "delta")
-        if not st.ok:
-            problems[f"delta.{c.source_table}"] = st.detail
-            continue
-        load_extension(con, "delta")
-        con.execute("CREATE SCHEMA IF NOT EXISTS delta")
-        # Hive partition folders become a Delta partition column; hide it so SELECT * matches Postgres.
-        exclude = f" EXCLUDE ({PART_COL})" if c.options.get("partition_by") else ""
-        con.execute(f'CREATE OR REPLACE VIEW delta."{c.source_table}" AS '
-                    f"SELECT *{exclude} FROM delta_scan('{c.location}')")
-        targets.setdefault("delta", []).append(c.source_table)
-    for c in catalog.current(settings.warehouse, only):
-        con.execute(f'CREATE SCHEMA IF NOT EXISTS "{c.format}"')
-        try:
-            alias = f"__{c.format}_{c.source_table}"
-            if catalog.is_s3(c.location):
-                from ..storage import s3_copies
-
-                src = s3_copies.duckdb_source(con, c, alias)
-            else:
-                src = formats.duckdb_source(con, c.format, Path(c.location), alias)
-            con.execute(f'CREATE OR REPLACE VIEW "{c.format}"."{c.source_table}" AS SELECT * FROM {src}')
-        except Exception as e:   # one unreadable copy must not hide the others
-            problems[f"{c.format}.{c.source_table}"] = f"{type(e).__name__}: {str(e).splitlines()[0]}"
-            continue
-        targets.setdefault(c.format, []).append(c.source_table)
+        targets.setdefault(target, []).append(table)
     return con, targets

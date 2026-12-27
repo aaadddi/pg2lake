@@ -6,6 +6,8 @@ pg2lake verify orders                                # every copy, every availab
 pg2lake verify orders --formats iceberg --engines duckdb
 ```
 
+Only the copies you choose are read. The Verify page has the same choice, and leaves copies in S3 out until you add them.
+
 Exits 1 on any difference, so it can gate a pipeline. If the only problem is that the source changed after the copy was made, it exits 4.
 
 ## Two independent checks

@@ -22,6 +22,8 @@ def cmd_verify(args) -> None:
     failed = waiting = outdated = False
     for eng in engines.values():
         for name, why in eng.problems.items():
+            if wanted is not None and name.split(".", 1)[0] not in wanted:
+                continue
             print(f"✗ {name} [{eng.label}]: {why}")
             failed = True
     tables = args.tables or sorted({t for e in engines.values() for ts in e.targets.values() for t in ts})
@@ -61,7 +63,7 @@ def add_commands(sub) -> None:
     """Add `verify` and `checks` to the parser."""
     p = sub.add_parser("verify", help="check every converted copy matches the source, row by row")
     p.add_argument("tables", nargs="*", help="default: all converted tables")
-    p.add_argument("--formats", help="only these targets, e.g. orc,iceberg,delta (default: all)")
+    p.add_argument("--formats", help="only these copies, e.g. orc,iceberg,delta (default: all, also those in S3)")
     p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
     p.add_argument("--timeout", default="60s", help="how long to wait for a replicated table to be up to date, e.g. 5m "
                                                     "(default 60s)")

@@ -112,7 +112,8 @@ def test_every_format_reads_back_exactly(settings, con, folder):
     assert duck.problems == {} and sorted(duck.targets) == sorted(ON_S3)
     expected = con.execute(CHECK).fetchall()
     for fmt in ON_S3:
-        assert duck.run(CHECK, fmt, runs=1).rows == expected, fmt
+        r = duck.run(CHECK, fmt, runs=1)
+        assert r.rows == expected, (fmt, r.error)
         assert duck.run("SELECT * FROM t LIMIT 1", fmt, runs=1).columns == ["id", "name", "day", "price"]     # no folder column
     assert leftovers(folder) == []                       # nothing temporary is left
     assert tableformats.status(settings, "t", "lance").ok
@@ -163,7 +164,22 @@ def test_changed_files_are_noticed(settings, con, folder):
     s3.delete(c.location, c.options["files"])
     convert(settings, con, folder, "orc")
     duck = DuckDBEngine(settings)
-    assert "gone or were changed" in duck.problems["parquet.t"] and list(duck.targets) == ["orc"]
+    assert "gone or were changed" in duck.run(CHECK, "parquet", runs=1).error
+    assert duck.run(CHECK, "orc", runs=1).rows == con.execute(CHECK).fetchall()          # the others still work
+
+
+@needs_s3
+def test_only_the_copies_a_query_names_are_opened(settings, con, folder):
+    for fmt in ("parquet", "orc"):
+        convert(settings, con, folder, fmt)
+        convert(settings, con, folder, fmt, table="My T")
+    duck = DuckDBEngine(settings)
+    everything = {(f, t) for f in ("parquet", "orc") for t in ("t", "My T")}
+    assert duck.waiting == everything == duck.in_s3
+    both = 'SELECT count(*) FROM T JOIN orc."My T" USING (id)'                           # any case, and another copy by its full name
+    assert duck.run(both, "parquet", runs=1).rows == [(ROWS,)]
+    assert duck.waiting == {("orc", "t"), ("parquet", "My T")}
+    assert "Parser" in duck.run("SELECT * FROM t WHERE (", "parquet", runs=1).error
 
 
 @needs_s3
@@ -278,7 +294,8 @@ def test_a_new_login_reopens_the_copies(settings, con, folder, monkeypatch):
     convert(settings, con, folder, "parquet")
     duck, name = DuckDBEngine(settings), s3.login_name()
     first = duck.con
-    duck.run("SELECT 1", "parquet", runs=1)
+    for _ in range(2):
+        duck.run("SELECT count(*) FROM t", "parquet", runs=1)
     assert duck.con is first
     monkeypatch.setattr(s3, "login_name", lambda: name + " renewed")
     assert duck.run("SELECT count(*) FROM t", "parquet", runs=1).rows == [(ROWS,)] and duck.con is not first

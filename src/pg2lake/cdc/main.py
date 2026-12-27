@@ -421,8 +421,9 @@ class CDC:
             raise CDCError("CDC is not set up here. Run `pg2lake cdc init TABLE ...` first.")
         return p
 
-    def status(self) -> dict:
-        """Tables, positions, the last run, and how much WAL Postgres is holding for this pipeline."""
+    def status(self, look_in_tables: bool = True) -> dict:
+        """Tables, positions, the last run, and how much WAL Postgres is holding for this pipeline. Each table's own position
+        is in its files, which can be in S3: without `look_in_tables` it is left empty."""
         p = self._pipeline()
         with postgres.connect(self.settings) as conn:
             slot = postgres.slot_status(conn, p.slot)
@@ -434,7 +435,7 @@ class CDC:
                 "slot_state": slot["wal_status"] if slot else "missing",
                 "held_bytes": slot["held_bytes"] if slot else 0, "last_run": p.last_run,
                 "last_error": p.last_error, "running": state.runner_active(self.settings.warehouse),
-                "tables": {t: self._shown_position(t) for t in p.tables}}
+                "tables": {t: self._shown_position(t) if look_in_tables else "" for t in p.tables}}
 
     def _shown_position(self, table: str) -> str:
         """A table's position as text. S3 being away is no error here: how much log Postgres keeps matters most then."""

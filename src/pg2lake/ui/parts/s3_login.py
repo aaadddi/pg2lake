@@ -4,12 +4,15 @@ The choice is saved in pg2lake.toml, where the command line and the background s
 only ever written there, never kept in the page. `pg2lake s3 login` does the same on the command line.
 """
 
+import re
 import time
 
 import streamlit as st
 
+from ...connection.config import Settings
 from ...storage import aws_logins, s3, s3_login as chosen_login
 from ...storage.aws_logins import AwsLogin
+from .utils import show_error
 
 VERSION_KEY = "s3_login_version"
 SIGN_IN_LIMIT_S = 300
@@ -41,6 +44,22 @@ def s3_login(key: str) -> None:
         st.markdown("**S3 login**")
         st.caption(problem or "Choose how pg2lake signs in to S3.")
         _choose(key)
+
+
+def s3_trouble(message: str, key: str) -> None:
+    """Below an error: the S3 login, if the error came from S3. Nothing for others."""
+    if re.search(r"S3|s3://|AWS|HTTP", message):
+        s3_login(key)
+
+
+def show_s3_error(error: Exception, settings: Settings, key: str) -> None:
+    """Why something in S3 couldn't be used, with the login to repair it. Other errors are shown as usual."""
+    if why := s3.explain(error):
+        st.error(why)
+        s3_login(key)
+    else:
+        show_error(error, settings)
+        s3_trouble(str(error), key)
 
 
 def _choose(key: str) -> None:

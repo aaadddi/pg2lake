@@ -11,7 +11,8 @@ import streamlit as st
 from ...formatting import local_time
 from ...query import benchmark
 from ...query.engines import ENGINE_LABELS
-from ...query.runner import NOT_RUN
+from ...query.runner import NOT_RUN, all_keys, split_key
+from ..parts import places
 from ..parts.state import State
 from ..parts.utils import figures, table_with_more
 
@@ -29,6 +30,9 @@ def render(state: State) -> None:
     with st.expander("Run a new benchmark", expanded=not benchmark.history(settings.warehouse)):
         with st.form("bench"):
             picked_q = st.multiselect("Queries", list(examples), default=list(examples), format_func=short_query)
+            targets, duck = list(state.targets), engines.get("duckdb")
+            picked_t = st.multiselect("Formats", targets, default=places.chosen_first(duck, targets) if duck else [],
+                                      format_func=lambda t: places.label(duck, t))
             b1, b2, b3 = st.columns(3)
             picked_e = b1.multiselect("Engines", list(engines), default=list(engines),
                                       format_func=lambda e: ENGINE_LABELS[e])
@@ -43,8 +47,10 @@ def render(state: State) -> None:
                 """Advance the bar as each query x target starts."""
                 bar.progress(min(i / n, 1.0), text=f"{what}…" if what != "done" else "Done")
 
-            b = benchmark.run(settings, sel, {n: examples[n]["sql"] for n in picked_q}, runs=int(bench_runs),
-                              label=bench_label, on_progress=bench_progress)
+            keys = [k for k in all_keys(sel) if split_key(k)[1] in picked_t]
+            b = benchmark.run(settings, sel, {n: examples[n]["sql"] for n in picked_q}, keys, runs=int(bench_runs),
+                              label=bench_label, on_progress=bench_progress,
+                              ask_s3=any(places.in_s3(duck, t) for t in picked_t))
             benchmark.save(settings.warehouse, b)
             st.session_state.bench_id = b.id
             bar.empty()

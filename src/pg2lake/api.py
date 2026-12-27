@@ -145,27 +145,31 @@ class Lake:
     # ---- checks and queries
 
     def verify(self, tables: str | list[str] | None = None, engines: str | list[str] = "duckdb",
-               timeout_s: float = 60) -> list[dict]:
+               timeout_s: float = 60, targets: list[str] | None = None) -> list[dict]:
         """Compare every copy with the source: one dict per table x engine x copy, with `ok` and `detail`.
+        `targets` limits it to some copies, such as ["parquet", "iceberg"]: only those are read, so S3 isn't used for others.
 
         `status` is matched, outdated (the copy is intact, but the source changed after it was made), different, failed (it
         couldn't be checked) or waiting. A replicated table is first brought up
         to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
         takes over `timeout_s` seconds, its status is waiting: try again. Every result is saved: see checks()."""
-        from .query.runner import all_keys, target_label, verify_all
+        from .query.runner import all_keys, split_key, target_label, verify_all
 
         eng = self._open(engines)
         have = {t for e in eng.values() for ts in e.targets.values() for t in ts}
         wanted = sorted(have) if tables is None else self._targets(tables)
         out = [{"table": name.split(".", 1)[1], "target": f"{name.split('.', 1)[0]} ({e.label})", "ok": False,
                 "status": "failed", "detail": why, "position": "", "version": None} for e in eng.values() for name, why in e.problems.items()
-               if name.split(".", 1)[1] in wanted or tables is None]
+               if (name.split(".", 1)[1] in wanted or tables is None)
+               and (targets is None or name.split(".", 1)[0] in targets)]
         for t in wanted:
             if t not in have and not any(r["table"] == t for r in out):
                 raise ValueError(f"No converted copies of {t}. Convert it first.")
             out += [{"table": t, "target": target_label(r.key), "ok": r.ok, "status": r.status, "detail": r.detail,
                      "position": r.position, "version": r.version}
-                    for r in verify_all(self.settings, eng, t, all_keys(eng, t), timeout_s)]
+                    for r in verify_all(
+                        self.settings, eng, t, [k for k in all_keys(eng, t) if targets is None or split_key(k)[1] in targets],
+                        timeout_s)]
         return out
 
     def checks(self, table: str | None = None, limit: int | None = None) -> list[dict]:
