@@ -7,6 +7,7 @@ import streamlit as st
 from ... import sources
 from ...connection.config import Settings
 from ...copies import disk_use, lakehouse
+from ...copies.catalog import is_s3
 from ...formatting import human
 from ..parts.charts import main_color, series_colors
 from ..parts.s3_login import show_s3_error
@@ -16,8 +17,8 @@ from ..parts.utils import figures, table_with_more
 def render(settings: Settings) -> None:
     """Size and number of files of every copy, next to the database's."""
     st.title("Storage")
-    waiting = sorted(lakehouse.in_s3(settings))
-    ask_s3 = bool(waiting) and st.toggle("Include replicated tables in S3", key="storage_ask_s3",
+    waiting = any(is_s3(place) for _, _, place in lakehouse.every_version(settings))
+    ask_s3 = waiting and st.toggle("Include replicated tables in S3", key="storage_ask_s3",
                                          help="The size of a replicated table is only known in S3, so pg2lake asks there.")
     try:
         per_table = disk_use.report(settings, ask_s3=ask_s3)

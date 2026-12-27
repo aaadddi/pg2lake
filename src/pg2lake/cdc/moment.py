@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..copies.lakehouse import get_catalog
 from . import postgres, state
@@ -34,12 +35,14 @@ class Moment:
     """Where both sides stand.
 
     settings   for reading the source at this moment: connect with these, then adopt `snapshot`
+    target     the copy that is held: "iceberg", or "iceberg@<name>" for another replication than the main one
     snapshot   the name of the Postgres snapshot
     position   its place in Postgres's log, as text
     metadata   the metadata file of the copy's version
     version    the id of that version; None if the table never had any data
     """
     settings: Settings
+    target: str
     table: str
     snapshot: str
     position: str
@@ -48,8 +51,8 @@ class Moment:
 
 
 def replicated(settings: Settings, table: str) -> bool:
-    """Whether this project keeps a copy of the table up to date."""
-    if settings.kind != "postgres" or not (settings.warehouse / "pg2lake.db").exists():
+    """Whether the replication these settings belong to keeps a copy of the table up to date."""
+    if settings.kind != "postgres":
         return False
     p = state.load(settings.warehouse)
     return p is not None and p.state == "replicating" and table in p.tables
@@ -57,7 +60,7 @@ def replicated(settings: Settings, table: str) -> bool:
 
 @contextmanager
 def same_moment(settings: Settings, table: str, timeout_s: float) -> Iterator[Moment]:
-    """Bring the copy to the source's present moment and hold both there. NotReady if that takes over `timeout_s`; a
+    """Bring the copy of one replication (`settings`) to the source's present moment and hold both there. NotReady if that takes over `timeout_s`; a
     round of changes that has begun is finished first. The check itself has no limit."""
     deadline = time.monotonic() + timeout_s
 
@@ -85,5 +88,6 @@ def same_moment(settings: Settings, table: str, timeout_s: float) -> Iterator[Mo
         held.enter_context(state.reading(settings.warehouse))
         lock.close()                                  # replication can go on
         options = f"{conninfo_to_dict(settings.dsn).get('options') or ''} -c lock_timeout={READER_LOCK_WAIT_S}s"
-        yield Moment(replace(settings, dsn=make_conninfo(settings.dsn, options=options.strip())), table, name,
+        source = replace(workspaces.project(settings), dsn=make_conninfo(settings.dsn, options=options.strip()))
+        yield Moment(source, workspaces.target_of(settings), table, name,
                      lsn_to_str(position), found.metadata_location, version.snapshot_id if version else None)

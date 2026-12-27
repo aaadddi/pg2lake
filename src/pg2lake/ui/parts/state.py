@@ -11,13 +11,9 @@ import streamlit as st
 from ... import sources
 from ...connection.config import Settings, source_id
 from ...copies import lakehouse
-from ...copies.formats import FORMATS
 from ...query import presets
 from ...query.engines import available, open_engines
-from ...query.runner import target_label
-
-# Display order of targets: table formats first, then file formats in FORMATS order.
-TARGET_ORDER = ["iceberg", "delta", *FORMATS]
+from ...query.runner import in_order, target_label
 
 
 @dataclass
@@ -75,8 +71,8 @@ def load(settings: Settings) -> State:
 
     try:
         engines = lake_engines(st.session_state.lake_generation, str(settings.warehouse),
-                               lakehouse.versions(settings), settings)
-        targets = {t: engines["duckdb"].targets[t] for t in TARGET_ORDER if t in engines["duckdb"].targets}
+                               lakehouse.every_version(settings), settings)
+        targets = {t: engines["duckdb"].targets[t] for t in in_order(engines["duckdb"].targets)}
         problems, lake_error = {}, None
         for e in engines.values():
             for name, why in e.problems.items():

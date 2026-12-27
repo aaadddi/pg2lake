@@ -5,8 +5,9 @@ import signal
 import sys
 
 from .. import sources
-from ..cdc import CDC, change_log, history
+from ..cdc import CDC, change_log, history, replications
 from ..cdc.pgoutput import lsn_to_str
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..doctor.health import parse_duration
 from ..formatting import counted, duration_label, human, local_time
@@ -18,7 +19,45 @@ def run(settings: Settings, args) -> None:
     """Run the action the user typed."""
     if args.tables and args.action not in WITH_TABLES:
         raise ValueError(f"`cdc {args.action}` takes no table names: it works on every replicated table")
-    ACTIONS[args.action](settings, args)
+    if args.action == "status" and not args.replication and len(replications.active(settings)) > 1:
+        args.action = "list"
+    ACTIONS[args.action](settings if args.action in ("check", "list") else _chosen(settings, args), args)
+
+
+def _chosen(settings: Settings, args) -> Settings:
+    """The workspace of the replication to work on: the one named, or the only one there is."""
+    if args.action == "init":
+        return workspaces.workspace(settings, args.replication or workspaces.MAIN)
+    found = (replications.with_history if args.action in ("history", "changes") else replications.active)(settings)
+    if args.replication:
+        if args.replication not in found:
+            raise ValueError(f"There is no replication called {args.replication}"
+                             + (f". There is: {', '.join(found)}" if found else ""))
+        return found[args.replication]
+    if len(found) > 1:
+        raise ValueError(f"There are several replications: {', '.join(found)}. Say which one with --replication NAME")
+    return next(iter(found.values()), workspaces.workspace(settings, workspaces.MAIN))
+
+
+def _list(settings: Settings, args) -> None:
+    """Every replication, one line each. Exit code 1 if one has lost its log."""
+    found, problem = replications.listing(settings)
+    if not found:
+        print("No replications yet. Set one up with `pg2lake cdc init TABLE ...`.")
+        return
+    rows = [("name", "status", "last run", "log held", "every", "tables", "in")] + [
+        (r.name, r.status, local_time(r.last_run) if r.last_run else "—", "—" if r.held_bytes is None else human(r.held_bytes),
+         duration_label(r.every_s), ", ".join(r.tables), r.folder) for r in found]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
+    for row in rows:
+        print("  ".join([*(cell.ljust(width) for cell, width in zip(row, widths)), row[-1]]))
+    for r in found:
+        if r.error:
+            print(f"✗ {r.name}: {r.error}")
+    if problem:
+        print(f"✗ Postgres can't be asked: {problem}")
+    if any(r.status == replications.LOST for r in found):
+        sys.exit(1)
 
 
 def _check(settings: Settings, args) -> None:
@@ -38,9 +77,10 @@ def _init(settings: Settings, args) -> None:
                     target_file_size=args.target_file_size, replace=args.replace, **schedule)
     for table, count in rows.items():
         print(f"✓ {table}: {count:,} rows in the first snapshot")
+    which = "" if cdc.name == workspaces.MAIN else f" --replication {cdc.name}"
     print(f"Created a publication and a replication slot in Postgres ({cdc.status()['slot']}).\n"
-          "Postgres now keeps its WAL until pg2lake reads it: run `pg2lake cdc run` regularly, "
-          "or `pg2lake cdc drop` when you no longer need it.")
+          f"Postgres now keeps its WAL until pg2lake reads it: run `pg2lake cdc run{which}` regularly, "
+          f"or `pg2lake cdc drop{which}` when you no longer need it.")
 
 
 def _run(settings: Settings, args) -> None:
@@ -134,4 +174,4 @@ def _schedule(args) -> dict[str, float | None]:
 
 
 ACTIONS = {"check": _check, "init": _init, "run": _run, "status": _status, "snapshot": _snapshot,
-           "history": _history, "changes": _changes, "set": _set, "drop": _drop}
+           "history": _history, "changes": _changes, "set": _set, "drop": _drop, "list": _list}

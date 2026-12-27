@@ -4,8 +4,10 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from ...connection import workspaces
 from ...connection.config import Settings
 from ...copies import lakehouse
+from ...copies.catalog import is_s3
 from ...doctor import health, maintenance
 from ...formatting import human, local_time
 from ..parts.charts import main_color
@@ -18,15 +20,16 @@ from ..parts.utils import figures, ms
 def render(settings: Settings) -> None:
     """Health score of an Iceberg table, and the fixes for it."""
     st.title("Doctor")
-    lake_tables = lakehouse.list_tables(settings)
+    lake_tables = {(target, table): is_s3(place) for target, table, place in lakehouse.every_version(settings)}
     if not lake_tables:
         st.info("No Iceberg tables yet. Run `pg2lake sync lineitem`.")
         return
     st.caption("The health of each Iceberg table, and fixes for it.")
-    in_s3 = lakehouse.in_s3(settings)
-    t = st.selectbox("Iceberg table", sorted(lake_tables, key=lambda name: (name in in_s3, name)),
-                     format_func=lambda name: name + (IN_S3 if name in in_s3 else ""))
-    if t in in_s3 and not st.toggle("Examine this table in S3", key=f"doctor_s3_{t}",
+    target, t = st.selectbox("Iceberg table", sorted(lake_tables, key=lambda copy: (lake_tables[copy], copy[1], copy[0])),
+                             format_func=lambda copy: copy[1] + ("" if copy[0] == "iceberg" else f" ({copy[0].partition('@')[2]})")
+                             + (IN_S3 if lake_tables[copy] else ""))
+    settings = workspaces.of_target(settings, target)
+    if lake_tables[target, t] and not st.toggle("Examine this table in S3", key=f"doctor_s3_{target}_{t}",
                                     help="Reads the table's metadata there, not its rows."):
         return
     with st.expander("Settings"):
@@ -68,14 +71,14 @@ def render(settings: Settings) -> None:
         ok = st.checkbox(f"I understand this rewrites the Iceberg table {t}")
         if st.button("Apply", type="primary", disabled=not ok):
             with st.spinner("Rewriting and verifying…"):
-                st.session_state.applied = maintenance.apply(
+                st.session_state.applied = target, maintenance.apply(
                     settings, t, actions, small_file_size=small, retention_s=retention_s,
                     sort_key=sort_key or None)
             reload_lake()   # engines must see the new table version
             st.rerun()
 
-    done = st.session_state.get("applied")
-    if done and done.table == t:
+    of, done = st.session_state.get("applied", (None, None))
+    if of == target and done.table == t:
         if done.rolled_back:
             st.error(f"Rolled back: the rewritten data didn't match ({done.verify_message}).")
         else:

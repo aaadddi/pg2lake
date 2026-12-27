@@ -1,4 +1,5 @@
-"""The Replication page: is it running, the schedule, how long history is kept, and Postgres's log.
+"""The Replication page: every replication of the connection and, for the one that is opened, whether it is running, its
+schedule, how long history is kept, and Postgres's log.
 
 The setup steps are in replication_setup.py. The schedule runs as a process of its own (cdc/background.py), never
 inside the interface: replication must not stop because a browser tab was closed.
@@ -12,17 +13,21 @@ import pandas as pd
 import streamlit as st
 from psycopg.conninfo import conninfo_to_dict
 
-from ...cdc import CDC, background, history, state
+from ...cdc import CDC, background, history, replications, state
 from ...cdc.batch import LoggedChange
 from ...cdc.pgoutput import lsn_to_str
+from ...connection import workspaces
 from ...connection.config import Settings, redact
 from ...copies.catalog import is_s3
 from ...formatting import counted, duration_label, human, local_time, shorten, time_ago
+from ...query.runner import target_label
 from ..parts.s3_login import s3_trouble
-from ..parts.utils import duration_select, figures, show_error
+from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, show_error, table_with_button
 from . import replication_setup
 from .change_details import LABELS
 
+STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.FAILED: "✗ last run failed",
+          replications.UNFINISHED: "First snapshot not finished", replications.LOST: "✗ set it up again: log lost"}
 EVERY_CHOICES = list(replication_setup.INTERVALS)
 RETENTION_CHOICES = ["1h", "6h", "1d", "7d", "30d"]
 HISTORY_CHOICES = ["1d", "7d", "30d", "90d", "365d"]
@@ -30,26 +35,76 @@ WAITING_SHOWN = 200
 
 
 def render(settings: Settings, tables: list[str]) -> None:
-    """The setup steps until there is a pipeline, its status after that."""
+    """The list of replications, one of them, or the setup of a new one."""
     st.title("Replication")
+    if st.session_state.get("cdc_step") is not None:
+        replication_setup.render(settings, tables, _open)
+        return
+    found = replications.active(settings)
+    opened = st.session_state.get(PAGE_VIEW_KEY)
+    if opened in found:
+        st.button("All replications", icon=":material/arrow_back:", on_click=_open, args=(None,))
+        _one(found[opened], tables)
+    elif found:
+        _list(settings, tables)
+    else:
+        st.caption("Copy tables once, then apply every later insert, update and delete from Postgres's log.")
+        replication_setup.start_button(tables, "Set up replication")
+
+
+def _open(name: str | None) -> None:
+    """Show one replication; None goes back to the list."""
+    st.session_state[PAGE_VIEW_KEY] = name
+
+
+def _list(settings: Settings, tables: list[str]) -> None:
+    """Every replication with its status. The texts are kept short, or the buttons at the end would be out of view."""
+    found, problem = replications.listing(settings)
+    held = [r.held_bytes for r in found if r.held_bytes is not None]
+    figures({"Replications": str(len(found)), "Running": str(sum(r.status == replications.RUNNING for r in found)),
+             "Need attention": str(sum(r.status not in (replications.RUNNING, replications.STOPPED) for r in found)),
+             "Log kept by Postgres": human(max(held)) if held else "—"},
+            {"Running": "Those whose schedule is running",
+             "Log kept by Postgres": "Postgres keeps its log until every replication has read it. This is what the one "
+                                     "furthest behind needs."})
+    if problem:
+        st.error(f"Postgres can't be asked about them: {problem}")
+    clicked = table_with_button([{
+        "name": r.name, "status": STATUS[r.status], "tables": shorten(", ".join(r.tables), 30),
+        "destination": shorten(r.folder, 36) if r.destination == "s3" else "This computer", "every": duration_label(r.every_s),
+        "last checked": time_ago(r.last_run) if r.last_run else "—",
+        "log waiting": "—" if r.held_bytes is None else human(r.held_bytes)} for r in found], "Open", key="replication_list")
+    if clicked is not None:
+        _open(found[clicked].name)
+        st.rerun()
+    replication_setup.start_button(tables, "New replication")
+
+
+def _one(settings: Settings, tables: list[str]) -> None:
+    """One replication. `settings` are those of its workspace."""
+    name = workspaces.name_of(settings)
+    st.subheader(name)
     pipeline = state.load(settings.warehouse)
-    if pipeline and pipeline.state == "replicating":
+    if pipeline.state == "replicating":
         _status(settings, pipeline)
         return
-    if pipeline:
-        st.warning("A first snapshot is still being taken, or was interrupted. If it was, set replication up again: "
-                   "what is left of it is removed first.")
-    replication_setup.render(settings, tables)
+    st.warning("The first snapshot is still being taken, or was interrupted. If it was, set this replication up again: "
+               "what is left of it is removed first.")
+    replication_setup.start_button(tables, "Set it up again", name)
 
 
 def _status(settings: Settings, pipeline: state.Pipeline) -> None:
-    """The page once replication is set up."""
+    """The page of a replication that is set up."""
+    copies = "" if workspaces.name_of(settings) == workspaces.MAIN else (
+        f" Other pages show them as **{target_label(workspaces.target_of(settings))}**.")
     st.caption(f"Iceberg copies of {counted(len(pipeline.tables), 'table')}, kept up to date from Postgres's log, "
-               f"in `{pipeline.folder or settings.warehouse}`.")
+               f"in `{pipeline.folder or settings.warehouse}`.{copies}")
     _live(settings)
     if is_s3(pipeline.folder) and pipeline.last_error:
         s3_trouble(pipeline.last_error["message"], "replication_s3_login")
     _start_or_stop(settings)
+    if problem := st.session_state.pop("cdc_problem", None):
+        st.error(problem)
     if message := st.session_state.pop("cdc_message", None):
         st.success(message)
     _settings_form(settings, pipeline)
@@ -208,7 +263,7 @@ def _stop_replicating(settings: Settings) -> None:
                        "or a role for something that runs all the time.")
     with st.expander("Stop replicating"):
         st.caption("Removes the publication and replication slot from Postgres. The Iceberg tables, snapshots and change "
-                   "log stay, no longer updated.")
+                   "log stay, no longer updated. Other replications go on.")
         sure = st.checkbox("I understand that starting again needs a new first snapshot")
         if st.button("Stop replicating", disabled=not sure):
             try:
@@ -218,6 +273,7 @@ def _stop_replicating(settings: Settings) -> None:
             except Exception as error:
                 show_error(error, settings)
                 return
+            _open(None)
             st.rerun()
 
 
@@ -231,5 +287,7 @@ def run_command(settings: Settings) -> str:
     url = (f"postgresql://{user}{f'[{host}]' if ':' in host else quote(host, safe='')}:{d.get('port') or 5432}/"
            f"{quote(str(d.get('dbname') or ''), safe='')}{'?' + urlencode(extra) if extra else ''}")
     profile = f"AWS_PROFILE={shlex.quote(name)} " if (name := os.environ.get("AWS_PROFILE")) else ""
-    return (f"{profile}pg2lake cdc run --url {shlex.quote(url)} --schema {shlex.quote(settings.schema)} "
+    name = workspaces.name_of(settings)
+    which = "" if name == workspaces.MAIN else f" --replication {name}"
+    return (f"{profile}pg2lake cdc run{which} --url {shlex.quote(url)} --schema {shlex.quote(settings.schema)} "
             f"--home {shlex.quote(str(settings.home))}{' -W' if d.get('password') else ''}")

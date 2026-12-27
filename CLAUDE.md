@@ -166,6 +166,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   (`test_no_page_uses_s3_before_it_is_asked_to`). `DuckDBEngine.in_s3`/`waiting`/`open_copies` open S3 copies lazily; use `duck.open_copies` before
   reading `duck.con` directly. Lists use `ui/parts/places.py`; errors use `s3_login.show_s3_error`. `RowCheck(targets=)` opens only what is checked.
 
+- Several replications (2026-12-27): `connection/workspaces.py`. "main" uses the project's `warehouse/`, every other one
+  `warehouse/cdc-replications/<name>/` (own catalog.db, pg2lake.db, locks, log). `CDC(settings)` takes the *workspace*; pages and engines
+  take the project. Targets `iceberg` and `iceberg@name`: test with `workspaces.is_iceberg`, read through `lakehouse.every_version`. Only
+  the last removal restores REPLICA IDENTITY. UI: `replication_picker.choose`. Tests: `tests/test_cdc_several.py`.
+
 ## Gotchas learned
 - DuckDB's `con.get_table_names` binds the query and refuses `JOIN ... USING`: use `json_serialize_sql` to find a query's tables.
 - A Streamlit form with `clear_on_submit` keeps its values if the page calls `st.rerun()`: empty a secret in the button's `on_click`.

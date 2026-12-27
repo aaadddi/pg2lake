@@ -14,6 +14,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..query.runner import target_label
 from ..storage import iceberg_files, s3, s3_copies
@@ -27,7 +28,7 @@ MAX_DOWNLOAD = 1024**3        # the browser gets it from this process's memory
 class Copy:
     """One copy of a table in one format."""
     table: str
-    format: str                              # target key: "parquet", "iceberg", ...
+    format: str                              # target key: "parquet", "iceberg", "iceberg@backup", ...
     path: Path | str                         # its folder; text if it is in S3
     files: list[tuple[Path | str, int]] = field(default_factory=list)      # data files, bytes
     ready: bool = True
@@ -66,21 +67,8 @@ def list_copies(settings: Settings, table: str, duck, look_in_s3: bool = True) -
     current = catalog.current(settings.warehouse, table)
     conversions = {c.format: Path(c.location) for c in current if not catalog.is_s3(c.location)}
     in_s3 = {c.format: c for c in current if catalog.is_s3(c.location)}
-    place = lakehouse.in_s3(settings).get(table)
-    if place and not look_in_s3:
-        out.append(Copy(table, "iceberg", place, looked=False))
-    elif table in lakehouse.list_tables(settings):
-        tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, table))
-        in_bucket = catalog.is_s3(tbl.location())
-        path = tbl.location() if in_bucket else Path(iceberg_files.plain(tbl.metadata_location)).parent.parent
-        try:
-            data = {iceberg_files.plain(t.file.file_path): t.file.file_size_in_bytes for t in tbl.scan().plan_files()}
-            files = sorted(data.items()) if in_bucket else _sized(data)
-        except Exception:                                # its metadata is damaged; `detail` says so
-            files = []
-        # Registering makes a table from the Parquet copy, so it must never replace one CDC made.
-        out.append(Copy(table, "iceberg", path, files,
-                        fixable="parquet" in conversions and lakehouse.CDC_SOURCE not in tbl.properties))
+    for workspace in workspaces.every(settings).values():
+        out += _iceberg_copy(workspace, table, look_in_s3, "parquet" in conversions)
     if "parquet" in conversions and (conversions["parquet"] / "_delta_log").exists():
         out.append(Copy(table, "delta", conversions["parquet"], _data_files("parquet", conversions["parquet"]),
                         fixable=True))
@@ -93,6 +81,25 @@ def list_copies(settings: Settings, table: str, duck, look_in_s3: bool = True) -
         c.ready = table in duck.targets.get(c.format, [])
         c.detail = "" if c.ready else duck.problems.get(f"{c.format}.{table}", "")
     return out
+
+
+def _iceberg_copy(settings: Settings, table: str, look_in_s3: bool, has_parquet: bool) -> list[Copy]:
+    """The Iceberg copy in one workspace, if there is one. `has_parquet`: there is a Parquet copy on this computer."""
+    target, place = workspaces.target_of(settings), lakehouse.in_s3(settings).get(table)
+    if place and not look_in_s3:
+        return [Copy(table, target, place, looked=False)]
+    if table in dict(lakehouse.versions(settings)):
+        tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, table))
+        in_bucket = catalog.is_s3(tbl.location())
+        path = tbl.location() if in_bucket else Path(iceberg_files.plain(tbl.metadata_location)).parent.parent
+        try:
+            data = {iceberg_files.plain(t.file.file_path): t.file.file_size_in_bytes for t in tbl.scan().plan_files()}
+            files = sorted(data.items()) if in_bucket else _sized(data)
+        except Exception:                                # its metadata is damaged; `detail` says so
+            files = []
+        # Registering makes a table from the Parquet copy, so it must never replace one CDC made.
+        return [Copy(table, target, path, files, fixable=has_parquet and lakehouse.CDC_SOURCE not in tbl.properties)]
+    return []
 
 
 def _view(c: Copy) -> str:
@@ -110,7 +117,7 @@ def preview(duck, c: Copy, limit: int = 100):
 def download_name(c: Copy) -> str:
     """File name of what download() returns."""
     name = re.sub(r"[^\w.-]", "_", c.table)
-    if c.format == "iceberg":
+    if workspaces.is_iceberg(c.format):
         return f"{name}.parquet"
     if c.format in ("delta", "lance"):                   # a folder is the table
         return f"{name}_{c.format}.zip"
@@ -120,7 +127,7 @@ def download_name(c: Copy) -> str:
 def download(duck, c: Copy) -> bytes:
     """The copy's own file, or its folder as a .zip. Iceberg metadata holds this computer's absolute paths, so
     the folder is useless elsewhere: its current rows are written to one Parquet file instead."""
-    if c.format == "iceberg":
+    if workspaces.is_iceberg(c.format):
         with tempfile.TemporaryDirectory(prefix="pg2lake-download-") as tmp:
             dest = Path(tmp) / "table.parquet"
             with duck.lock:

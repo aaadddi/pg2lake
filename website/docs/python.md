@@ -24,8 +24,9 @@ with pg2lake.connect("postgresql://me@db.example.com:5432/shop", password="...")
 | `query(sql, engines="duckdb", targets=None, runs=3)` | Timings and match per target, with Postgres |
 | `sql(sql, target="parquet", engine="duckdb")` | Rows as dicts, up to 10,000 |
 | `storage(table=None)` | Bytes and file counts per format |
-| `doctor(table)` | Score, checks and recommendations. Read-only |
-| `cdc()` | The CDC pipeline, below |
+| `doctor(table, replication="main")` | Score, checks and recommendations. Read-only |
+| `cdc(replication="main")` | One CDC pipeline, below |
+| `replications()` | Every replication as a dict: name, tables, destination, status, WAL held |
 | `close()` | Releases engines; copies stay on disk |
 
 `verify` checks with DuckDB only by default. The CLI uses every available engine.

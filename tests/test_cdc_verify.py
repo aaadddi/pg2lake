@@ -305,11 +305,11 @@ def spark_home():
 def test_spark_reads_the_same_version(src, writer, spark_home):  # noqa: F811
     src.sql(SIMPLE, FILL)
     with pg2lake.connect(URL, schema=src.schema, home=spark_home) as lake:
-        lake.cdc().init(["t"])
+        lake.cdc().init(["t"]), lake.cdc("backup").init(["t"])
         try:
             writer("UPDATE t SET v = 's{i}', n = n + 1 WHERE id = 2 + {i} % 100")
             for _ in range(2):
                 results = lake.verify("t", engines=["duckdb", "spark"])
-                assert len(results) == 2 and statuses(results) == {"matched"}, results
+                assert len(results) == 4 and statuses(results) == {"matched"}, results
         finally:
-            lake.cdc().drop()
+            lake.cdc().drop(), lake.cdc("backup").drop()

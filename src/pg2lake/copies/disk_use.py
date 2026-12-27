@@ -13,6 +13,7 @@ is picked from `settings.kind` (_source_row), so a MySQL source reads "MySQL", n
 """
 
 from .. import sources
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..query.runner import target_label
 from . import catalog
@@ -70,22 +71,25 @@ def rows(settings: Settings, pg_sizes: dict[str, int] | None = None, ask_s3: boo
                             else "its own files (rewritten by doctor --apply)"),
                 "shares_parquet_files": st.shares_parquet, "postgres_bytes": pg_bytes,
             })
-    return _replicated(settings, out, pg_sizes or {}, ask_s3)
+    for workspace in workspaces.every(settings).values():
+        out = _replicated(workspace, out, pg_sizes or {}, ask_s3)
+    return out
 
 
 def _replicated(settings: Settings, out: list[dict], pg_sizes: dict[str, int], ask_s3: bool) -> list[dict]:
-    """Add the Iceberg tables CDC made, still updated or not: they have no conversion to be listed under.
+    """Add the Iceberg tables one replication made, still updated or not: they have no conversion to be listed under.
     Their rows and size change, so both come from the table itself and Postgres's size is asked for now."""
     from .lakehouse import CDC_POSITION, CDC_SOURCE, get_catalog, table_stats, versions
     from .tableformats import status
 
+    target = workspaces.target_of(settings)
     for t, place in versions(settings):
         if catalog.is_s3(place) and not ask_s3:
             continue
         props = get_catalog(settings).load_table((settings.namespace, t)).properties
         if CDC_SOURCE not in props:
             continue
-        out = [r for r in out if (r["table"], r["format"]) != (t, "iceberg")]
+        out = [r for r in out if (r["table"], r["format"]) != (t, target)]
         st = status(settings, t, "iceberg")
         if not st.ok:
             continue
@@ -96,7 +100,7 @@ def _replicated(settings: Settings, out: list[dict], pg_sizes: dict[str, int], a
             except Exception:          # Postgres can't be reached: show the copy without the comparison
                 pass
         out.append({
-            "table": t, "format": "iceberg", "label": target_label("iceberg"), "kind": "table format",
+            "table": t, "format": target, "label": target_label(target), "kind": "table format",
             "rows": table_stats(settings, t)["rows"], "data_files": st.data_files, "data_bytes": st.data_bytes,
             "avg_file_bytes": round(st.data_bytes / max(st.data_files, 1)),
             "metadata_files": st.metadata_files, "metadata_bytes": st.metadata_bytes, "write_seconds": None,

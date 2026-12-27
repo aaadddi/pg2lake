@@ -67,7 +67,7 @@ class Lake:
         from .copies import catalog, lakehouse
         from .query.engines import open_engines, pick
 
-        copies = (lakehouse.versions(self.settings),
+        copies = (lakehouse.every_version(self.settings),
                   [(c.format, c.source_table, c.location, c.created_at) for c in catalog.current(self.settings.warehouse)])
         if copies != self._copies:
             self.close()
@@ -130,11 +130,23 @@ class Lake:
         self.close()
         return out
 
-    def cdc(self):
-        """Keep Iceberg copies up to date from Postgres's log: check, init, run_once, start, drop (see cdc.CDC)."""
+    def cdc(self, replication: str = "main"):
+        """Keep Iceberg copies up to date from Postgres's log: check, init, run_once, start, drop (see cdc.CDC). There can be
+        several, for example the same tables in two places: give each a name. Those of one called "backup" are the target
+        "iceberg@backup"."""
         from .cdc import CDC
+        from .connection.workspaces import workspace
 
-        return CDC(self.settings)
+        return CDC(workspace(self.settings, replication))
+
+    def replications(self) -> list[dict]:
+        """Every replication that is set up: name, tables, destination, folder, status, last run, log held in Postgres."""
+        from dataclasses import asdict
+
+        from .cdc.replications import listing
+
+        found, problem = listing(self.settings)
+        return [asdict(r) | ({"error": r.error or problem}) for r in found]
 
     def storage(self, table: str | None = None) -> list[dict]:
         """Bytes and number of files per format next to Postgres, per table (see storage.report)."""
@@ -204,10 +216,11 @@ class Lake:
             raise RuntimeError(r.error)
         return [dict(zip(r.columns, row)) for row in r.rows]
 
-    def doctor(self, table: str, **options) -> dict:
+    def doctor(self, table: str, replication: str = "main", **options) -> dict:
         """Health score, checks and recommendations for an Iceberg table (see doctor.diagnose)."""
+        from .connection.workspaces import workspace
         from .copies import lakehouse
         from .doctor import health
 
-        tbl = lakehouse.open_table(self.settings, table)
+        tbl = lakehouse.open_table(workspace(self.settings, replication), table)
         return health.diagnose(health.gather(tbl, name=table), **options).to_dict()

@@ -12,6 +12,7 @@ from ...connection.config import Settings
 from ...copies import lakehouse
 from ...formatting import counted, exact_time, local_time, plain, time_ago
 from ..parts.s3_login import show_s3_error
+from ..parts.replication_picker import choose
 from ..parts.utils import PAGE_VIEW_KEY, figures, page_buttons, show_error, table_with_button
 
 KINDS = {history.FIRST: "First", history.SCHEDULED: "Scheduled", history.MANUAL: "Manual"}
@@ -24,6 +25,7 @@ def render(settings: Settings, open_replication: Callable[[], None], open_change
     """The page. The callables open other pages: Replication, and Changes for one snapshot."""
     title, action = st.columns([5, 3], vertical_alignment="bottom")
     title.title("Snapshots")
+    settings = choose(settings)
     pipeline = state.load(settings.warehouse)
     replicating = pipeline is not None and pipeline.state == "replicating"
     if replicating:

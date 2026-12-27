@@ -4,6 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..copies import catalog, lakehouse
 
@@ -54,16 +55,17 @@ def resolve_folder(settings: Settings, text: str, default: Path) -> Path:
 def _managed_folders(settings: Settings) -> list[Path]:
     """Folders whose content pg2lake replaces or cleans up, so nothing else may be put inside them: the
     project's own, and those of single copies and Iceberg tables elsewhere."""
-    copies = [Path(c.location) for c in catalog.latest(settings.warehouse) if not catalog.is_s3(c.location)]
-    tables = [Path(location.removeprefix("file://")).parent.parent for _, location in lakehouse.versions(settings)
+    project = workspaces.project(settings)
+    copies = [Path(c.location) for c in catalog.latest(project.warehouse) if not catalog.is_s3(c.location)]
+    tables = [Path(location.removeprefix("file://")).parent.parent for _, _, location in lakehouse.every_version(settings)
               if not catalog.is_s3(location)]
-    return [settings.warehouse, settings.out_dir, *copies, *tables]
+    return [project.warehouse, project.out_dir, *copies, *tables]
 
 
 def _managed_in_s3(settings: Settings) -> list[str]:
     """The same in S3: the folders of single copies and Iceberg tables."""
-    return [c.location for c in catalog.latest(settings.warehouse) if catalog.is_s3(c.location)] + [
-        location.rpartition("/metadata/")[0] for _, location in lakehouse.versions(settings) if catalog.is_s3(location)]
+    return [c.location for c in catalog.latest(workspaces.project(settings).warehouse) if catalog.is_s3(c.location)] + [
+        location.rpartition("/metadata/")[0] for _, _, location in lakehouse.every_version(settings) if catalog.is_s3(location)]
 
 
 def holds_files(path: Path) -> bool:

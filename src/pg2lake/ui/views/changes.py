@@ -16,6 +16,7 @@ from ...cdc.change_log import Change
 from ...connection.config import Settings
 from ...formatting import PERIODS, period_start, time_ago
 from ..parts.charts import series_colors
+from ..parts.replication_picker import choose
 from ..parts.utils import PAGE_VIEW_KEY, figures, table_with_button
 from . import change_list
 from .change_details import LABELS
@@ -29,6 +30,7 @@ MOST_BARS = 40
 def render(settings: Settings) -> None:
     """The summary, or the list if it was opened."""
     st.title("Changes")
+    settings = choose(settings)
     tables = sorted({f.table for f in history.change_files(settings.warehouse)})
     if not tables:
         st.info("No changes have been captured yet. They appear here after a snapshot finds some.")

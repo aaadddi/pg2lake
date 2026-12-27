@@ -22,9 +22,23 @@ pg2lake cdc run
 
 One publication and one slot. Tables without a usable primary key also get `REPLICA IDENTITY FULL`, set before the table is published so application updates never fail. In a test with 40,278 updates on `lineitem`, that added 25% more WAL.
 
-`pg2lake cdc drop` removes the publication and slot, and restores the replica identity.
+`pg2lake cdc drop` removes the publication and slot, and restores the replica identity once no other replication needs it.
 
 > **An idle slot retains WAL until the disk fills.** If you stop running `cdc run`, run `cdc drop`. `cdc status` shows how much WAL the slot is holding. Setting `max_slot_wal_keep_size` in Postgres puts a limit on it; if the slot is invalidated, you need a new snapshot.
+
+## Several replications
+
+A connection can have any number, also of the same table in different places.
+
+```bash
+pg2lake cdc init orders --replication backup --folder s3://my-bucket/lake
+pg2lake cdc list
+pg2lake cdc run --replication backup
+```
+
+The first is called `main`. `--replication` is only needed when there are several. Each has its own slot, schedule, snapshots and change log, so one that can't reach S3 doesn't hold up the others. Postgres retains WAL until the slowest has read it.
+
+Copies are named after their replication: `iceberg` for `main`, `iceberg@backup` for `backup`. Use these names with `--formats` in `query` and `verify`.
 
 ## Consistency
 

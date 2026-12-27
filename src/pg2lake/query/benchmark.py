@@ -27,9 +27,8 @@ from pathlib import Path
 
 from ..connection.config import Settings
 from ..copies.disk_use import rows as storage
-from ..copies.formats import FORMATS
 from .engines import ENGINE_LABELS, Engine
-from .runner import NO_COPY, NOT_RUN, NOT_SUPPORTED, all_keys, run_all, split_key, summary_rows, unsupported_keys
+from .runner import NO_COPY, NOT_RUN, NOT_SUPPORTED, all_keys, format_label, in_order, run_all, split_key, summary_rows, unsupported_keys
 
 BENCH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS benchmarks (
@@ -228,7 +227,7 @@ def query_matrix(b: Benchmark, query: str) -> tuple[list[str], list[list[str]]]:
     """
     qrows = [q for q in b.queries if q["query"] == query]
     engines = [e for e in ENGINE_LABELS.values() if any(q["engine"] == e for q in qrows)]
-    fmts = [f for f in ["iceberg", "delta", *FORMATS] if any(q["format"] == f for q in qrows)]
+    fmts = in_order({q["format"] for q in qrows})
     timed = [q for q in qrows if q["match"] in ("yes", "reference") and q["median_ms"] is not None]
     fastest = min(timed, key=lambda q: q["median_ms"])["key"] if timed else None
 
@@ -247,16 +246,12 @@ def query_matrix(b: Benchmark, query: str) -> tuple[list[str], list[list[str]]]:
     header = ["format", *engines]
     rows = []
     for f in fmts:
-        label = TARGET_LABEL.get(f) or FORMATS[f].label
-        rows.append([label, *(cell(next((q for q in qrows if q["format"] == f and q["engine"] == e), None))
+        rows.append([format_label(f), *(cell(next((q for q in qrows if q["format"] == f and q["engine"] == e), None))
                               for e in engines)])
     pg = next((q for q in qrows if q["key"] == "postgres"), None)
     if pg:
         rows.append(["*Postgres*", cell(pg)] + [""] * (len(engines) - 1))
     return header, rows
-
-
-TARGET_LABEL = {"iceberg": "Iceberg (Parquet)", "delta": "Delta Lake (Parquet)"}
 
 
 def _md_table(header: list[str], rows: list[list[str]], align_right_from: int = 1) -> str:

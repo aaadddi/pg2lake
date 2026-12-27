@@ -28,7 +28,9 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 
 - **Replication → Set up replication** (after opening a connection): tables (with the checks, and why a table
   is refused), format, destination, schedule, first snapshot. Nothing is created in Postgres before the last button.
-- **Replication**, once set up: whether the schedule runs, and when it last looked. **Snapshot settings** sets how often to
+- **Replication** lists every replication with its tables, destination, status and waiting log. **New replication** makes
+  another one ([below](#several-replications)).
+- **Open** shows one: whether its schedule runs, and when it last looked. **Snapshot settings** sets how often to
   take a snapshot, and how long to keep past data and the change log. **Postgres's log (WAL)** shows the positions, and the
   changes waiting (read without applying them).
 - **History**: every change, newest first, grouped by day, by time frame (also from–to), type of change, table and row.
@@ -37,11 +39,35 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 - **Changes**: how many rows were inserted, updated and deleted, over time and per table. **See changes** lists them with
   their commit time, **Details** shows the old and new values, **History of this row** every change to one key, and
   **Proof from Postgres's log** the evidence.
+- With more than one replication, History, Snapshots and Changes start with a field to choose which.
 - **Other pages** use the latest table version on the next click. Storage lists replicated tables.
 
 The schedule is a process of its own (`cdc/background.py`), so closing the page or the interface doesn't stop it. A
 restart of the computer does: start it again, or run `cdc run` as a service. It holds a lock file while it runs
 (`state.runner`), which is how the page knows, even if the process was killed.
+
+### Several replications
+
+One connection can have any number, also of the same table: one on this computer and one in S3, or one every 5 seconds
+and one every hour.
+
+```bash
+pg2lake cdc init orders                                                    # the first is called main
+pg2lake cdc init orders customers --replication backup --folder s3://my-bucket/lake
+pg2lake cdc list
+pg2lake cdc run --replication backup
+```
+
+- **Each works on its own**: its own slot, schedule, settings, snapshots and change log. If S3 is away, only the replications
+  to S3 wait.
+- **Each needs its own slot**, so Postgres keeps its log until the slowest one has read it. `cdc list` shows how much each
+  holds. The changes are read once per replication.
+- **`--replication NAME`** is only needed when there is more than one. A new one without a name is `main`.
+- **Its copies are a target of their own**: `iceberg` for `main`, `iceberg@backup` for `backup`, in `query`, `verify`, `bench` and
+  the interface ("Iceberg (backup)"). `verify` reads each at its own position.
+- **Files**: `main` uses the project's `warehouse/`, as before there could be several. Every other one has a warehouse of its own
+  in `warehouse/cdc-replications/<name>/`, with its catalog, records, change log and, unless another folder was chosen, tables.
+- **A table without a primary key** gets its original `REPLICA IDENTITY` back when the last replication using it is removed.
 
 ### Changes to the original design
 
@@ -59,8 +85,8 @@ restart of the computer does: start it again, or run `cdc run` as a service. It 
 ## Where the tables go
 
 `<folder>/<schema>/<table>/`, with `data/` and `metadata/` inside. The folder is chosen in the Destination step or with
-`cdc init --folder`; the default is the project's `warehouse/`. The Iceberg catalog, the snapshot records and the change
-log always stay in `warehouse/`.
+`cdc init --folder`; the default is the replication's warehouse: `warehouse/`, or `warehouse/cdc-replications/<name>/` for
+any but the first. The Iceberg catalog, the snapshot records and the change log always stay there.
 
 - A folder that already has files where a table would go is refused: clean-up deletes files the table doesn't use, so two
   projects may not share a table folder. `* ? [ ] { } ' " \ # % =` in the path are refused, because the engines read them as
@@ -249,6 +275,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
   setting back, and an application writing during setup and removal without a failed statement.
 - `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.
+- `tests/test_cdc_several.py`: several replications: the same table twice, one repaired or removed without touching the other,
+  a setup that fails, separate schedules, tables without a key, the commands and the pages.
 - `tests/test_cdc_s3.py`: tables in S3: the connection cut at each of the 29 times one run uses it, retried by `cdc run`, a wrong
   login, failed and killed first snapshots, `doctor --apply`, moving back, removing while S3 is away, the interface. Needs
   `PG2LAKE_TEST_S3`. With `PG2LAKE_TEST_CDC_S3=1`, the Postgres, no-key and history tests keep their tables there too.

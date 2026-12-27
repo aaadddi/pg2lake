@@ -13,12 +13,14 @@ def cmd_cdc(args) -> None:
 def add_commands(sub) -> None:
     """Add `cdc` to the parser."""
     p = sub.add_parser("cdc", help="keep Iceberg copies up to date from Postgres's log (see docs/cdc.md)")
-    p.add_argument("action", choices=["check", "init", "run", "status", "snapshot", "history", "changes", "set", "drop"],
+    p.add_argument("action", choices=["check", "init", "run", "status", "snapshot", "history", "changes", "set", "drop", "list"],
                    help="check: is Postgres ready; init: create the slot and take the first snapshot; run: apply "
                         "changes on a schedule; status: position and WAL held; snapshot: take a manual one; "
                         "history: list snapshots; changes: list a table's changes; set: change the schedule; "
-                        "drop: remove the slot, keep the copies")
+                        "drop: remove the slot, keep the copies; list: every replication and how it is doing")
     p.add_argument("tables", nargs="*", help="for check (default: all), init and changes")
+    p.add_argument("--replication", metavar="NAME", help="which one, if there are several. With init: a name for a new one, such as "
+                                                         "backup (default: main)")
     p.add_argument("--format", default="iceberg", help="init: only iceberg for now")
     p.add_argument("--destination", default="", help="init: local or s3 (default: what --folder says)")
     p.add_argument("--folder", default="", help="init: where to write the tables: a full path, or s3://bucket/folder "

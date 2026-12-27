@@ -141,10 +141,11 @@ def test_long_lists_filters_and_periods(src, press):  # noqa: F811
 
 
 @live
-def test_settings_are_saved(src):  # noqa: F811
+def test_settings_are_saved(src, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"], every_s=45)                                 # not one of the choices, still shown
     at = open_page(src.lake.settings, "replication")
+    press(at)
     assert at.selectbox(key="cdc_set_every").value == 45
     at.selectbox(key="cdc_set_every").select(300.0)
     at.selectbox(key="cdc_set_retention").select(86400.0)

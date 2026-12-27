@@ -256,6 +256,27 @@ def test_no_page_uses_s3_before_it_is_asked_to(in_both_places, monkeypatch):
     assert used and not at.error and not at.exception
 
 
+def test_a_replication_on_this_computer_goes_on_while_s3_is_away(src, folder, monkeypatch):  # noqa: F811
+    """The same table in two places: only the copy in S3 waits, and S3 isn't asked for the other one."""
+    src.sql(SIMPLE, FILL)
+    local = src.lake.cdc("local")
+    src.cdc.init(["t"], folder=folder)
+    local.init(["t"])
+    replug = unplug(monkeypatch)
+    src.sql("UPDATE t SET v = 'x' WHERE id = 1")
+    with pytest.raises(S3Unavailable):
+        src.cdc.run_once()
+    assert local.run_once()["tables"]["t"]["changes"] == 1
+    checked = src.lake.verify("t", targets=["iceberg@local"])
+    assert [(r["target"], r["status"]) for r in checked] == [("Iceberg (local)", "matched")]
+    assert {r["target"]: r["status"] for r in src.lake.verify("t")} == {
+        "Iceberg (Parquet)": "failed", "Iceberg (local)": "matched"}
+    assert {r["name"]: r["status"] for r in src.lake.replications()} == {"main": "last run failed", "local": "not running"}
+    replug()
+    assert src.cdc.run_once()["tables"]["t"]["changes"] == 1
+    assert [r["status"] for r in src.lake.verify("t")] == ["matched"] * 2
+
+
 def results(settings):
     """{key: status} of the newest result of every copy of t that was checked."""
     found = checks.newest(settings, "t", ["orc", "parquet", "iceberg"])

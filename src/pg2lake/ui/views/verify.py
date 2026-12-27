@@ -8,6 +8,7 @@ import streamlit as st
 
 from ... import sources
 from ...cdc.moment import replicated
+from ...connection import workspaces
 from ...connection.config import Settings
 from ...formatting import local_time, plain, time_ago
 from ...query.runner import VERIFY_TIMEOUT_S, all_keys, split_key, target_label, verify_all
@@ -91,7 +92,8 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
     """The newest result of each copy, a button to check again, and the earlier checks."""
     st.button("All tables", icon=":material/arrow_back:", on_click=_go_to)
     st.subheader(plain(table))
-    live = replicated(settings, table)
+    live = {t for t in map(workspaces.target_of, workspaces.every(settings).values())
+            if replicated(workspaces.of_target(settings, t), table)}
     st.caption("Replicated: its Iceberg copy is brought up to date first, then compared at one moment, "
                "so your application can keep writing."
                if live else "Compared with the source as it is now, and with what was written to the copy.")
@@ -102,7 +104,7 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
     checking = [key for key in keys if split_key(key)[1] in chosen]
     button, limit, _ = st.columns([2, 2, 3], vertical_alignment="bottom")
     timeout = VERIFY_TIMEOUT_S
-    if live and "iceberg" in chosen:
+    if live & set(chosen):
         with limit:
             timeout = duration_select("Wait for it to be up to date", ["1m", "5m", "30m"], VERIFY_TIMEOUT_S, "check_timeout")
     if button.button("Check now", type="primary", width="stretch",

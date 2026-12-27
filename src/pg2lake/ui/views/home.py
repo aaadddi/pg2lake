@@ -13,7 +13,7 @@ from dataclasses import replace
 import streamlit as st
 
 from ... import sources
-from ...cdc import state
+from ...cdc import replications
 from ...connection import connections
 from ...connection.config import (
     NoDatabase,
@@ -70,18 +70,15 @@ def name_of(settings: Settings) -> str:
 # ---------------------------------------------------------------- what is known about a connection
 
 def replicated(settings: Settings) -> list[str]:
-    """Tables CDC keeps up to date; [] without creating anything on disk."""
-    if not (settings.warehouse / "pg2lake.db").exists():
-        return []
-    p = state.load(settings.warehouse)
-    return p.tables if p else []
+    """Tables that any replication keeps up to date; [] without creating anything on disk."""
+    return replications.tables(settings)
 
 
 def _copied(settings: Settings) -> int:
     """How many tables have a copy, without creating anything on disk."""
     if not (settings.warehouse / "pg2lake.db").exists():
         return 0
-    return len({c.source_table for c in catalog.current(settings.warehouse)} | {t for t, _ in lakehouse.versions(settings)})
+    return len({c.source_table for c in catalog.current(settings.warehouse)} | {t for _, t, _ in lakehouse.every_version(settings)})
 
 
 def _probe(settings: Settings) -> tuple[bool, str]:
