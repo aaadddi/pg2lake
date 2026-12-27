@@ -1,0 +1,6 @@
+# Questions that fit neither form can still be asked in a blank issue.
+blank_issues_enabled: true
+contact_links:
+  - name: Read the guide
+    url: https://aaadddi.github.io/pg2lake/
+    about: How to set up pg2lake, and what each part does.

@@ -1,0 +1,66 @@
+name: Something doesn't work
+description: An error, a wrong result, or something confusing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting this. **Issues are public:** remove passwords, server addresses and real data first.
+        For a security problem, only say that you found one, and leave out the details.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead. Screenshots help.
+      placeholder: |
+        1. I ran `pg2lake convert orders --formats orc`
+        2. I expected a copy of the table
+        3. It stopped with the error below
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error message or output
+      description: The whole text, if there is any. `pg2lake verify` can print rows from your table, so check for real data.
+      render: text
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - Installing or connecting
+        - Copying tables (convert, sync)
+        - Checking copies (verify)
+        - Replication (cdc)
+        - Queries and benchmarks
+        - The doctor
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Which database?
+      options:
+        - Postgres
+        - MySQL
+        - MariaDB
+        - The test database from the guide
+        - Not connected to one yet
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Your system, your database's version, and the pg2lake commit (`git log -1 --format=%h`) or the day you installed it.
+      placeholder: macOS 15, Postgres 16, pg2lake a7a0304
+    validations:
+      required: true
+  - type: textarea
+    id: table
+    attributes:
+      label: Table definition
+      description: If it's about one table, its `CREATE TABLE` with the names changed. Column types are often the cause.
+      render: sql
