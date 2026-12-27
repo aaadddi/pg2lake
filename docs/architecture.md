@@ -36,6 +36,8 @@ stay at the top.
 | `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
 | `sources/mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
 | `storage/folders.py` | Checks for folders a user chooses. |
+| `storage/s3_login.py` | Which S3 login is used, and choosing another: shared by the interface and `pg2lake s3 login`. |
+| `storage/aws_logins.py` | The AWS logins in `~/.aws`, and signing in through the browser. |
 | `storage/s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
 | `storage/iceberg_files.py` | An Iceberg table's files, on this computer or in S3: reading, listing and deleting them. |
 | `storage/s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
@@ -71,6 +73,7 @@ stay at the top.
 | `ui/views/snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
 | `ui/views/changes.py`, `ui/views/change_list.py`, `ui/views/change_details.py` | Its Changes page: the summary, the list with filters, and one change. |
 | `ui/views/convert.py`, `ui/views/convert_form.py` | Its Convert page: the copies per format and registering them; and the form that makes new ones. |
+| `ui/parts/s3_login.py` | The "S3 login" section of every page that uses S3. |
 | `ui/parts/folder_picker.py` | A folder field with a "Browse" button. |
 | `ui/parts/missing_tables.py` | What pages show when a table's files can't be found, or S3 can't be used. |
 | `ui/parts/roadmap.py` | What each page shows as "Coming soon". Keep in step with PROJECT.md, section 16. |

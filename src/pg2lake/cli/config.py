@@ -28,9 +28,17 @@ def show() -> None:
     has_password = sources.get(s.kind).without_password(s.dsn) != s.dsn
     for label, value in (("source", f"{sources.LABELS[s.kind]} {config.describe(s)}"), ("schema", s.schema),
                          ("password", "set" if has_password else "not set"), ("copies", s.out_dir),
-                         ("warehouse", s.warehouse), ("S3 login", "keys set" if config.s3_login().get("access_key_id") else "AWS's own (~/.aws)"),
+                         ("warehouse", s.warehouse), ("S3 login", _s3_login()),
                          ("Spark", config.spark_url())):
         print(f"{label:<14} {value}")
+
+
+def _s3_login() -> str:
+    """Which S3 login is used, without any key."""
+    found = config.s3_login()
+    if found.get("profile"):
+        return f"the AWS login {found['profile']!r}"
+    return "keys set" if found.get("access_key_id") else "AWS's own (~/.aws)"
 
 
 def cmd_config(args) -> None:

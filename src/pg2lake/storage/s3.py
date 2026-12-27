@@ -20,11 +20,13 @@ from pathlib import Path
 
 from ..connection.duck import load_extension
 from ..copies.catalog import is_s3
+from . import aws_logins
 from .folders import UNSAFE_CHARACTERS
 
 PREFIX = "s3://"
 PARALLEL = 8                 # files sent at the same time
 BUFFER = 8 * 1024 * 1024
+SIGN_IN = "Sign in where the interface shows the S3 login, or with `pg2lake s3 login`"
 REASONS = {
     "NO_SUCH_BUCKET": "the bucket doesn't exist",
     "ACCESS_DENIED": "access denied: the login needs to list, read, write and delete files there",
@@ -35,11 +37,20 @@ REASONS = {
 }
 
 
+def typed(text: str) -> str:
+    """What was typed where only a place in S3 makes sense: "bucket/folder" is enough. clean() checks it."""
+    text = text.strip()
+    if not text or is_s3(text):
+        return text
+    name, slash, folder = text.partition("/")
+    return f"{PREFIX}{name.strip()}{slash}{folder}"
+
+
 def clean(text: str) -> str:
     """The place a user typed as "s3://bucket/folder", or ValueError. Doesn't connect."""
     bucket, _, folder = text.strip()[len(PREFIX):].partition("/")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
-        raise ValueError("That isn't a bucket name. Use s3://bucket/folder; the login goes in pg2lake.toml, not in the address")
+        raise ValueError("That isn't a bucket name. Use s3://bucket/folder, without the login")
     parts = [p for p in folder.split("/") if p]
     if bad := sorted(set(folder) & set(UNSAFE_CHARACTERS)):
         raise ValueError(f"The path can't contain {' '.join(bad)}")
@@ -72,12 +83,13 @@ _asked: dict[tuple, tuple[float, dict]] = {}     # which AWS login -> (when to a
 _asking = threading.Lock()
 
 
-def _aws_tool_login() -> dict[str, str]:
-    """The keys AWS's command line tool is signed in with; {} without the tool or a login.
+def _aws_tool_login(profile: str = "") -> dict[str, str]:
+    """The keys AWS's command line tool is signed in with, to its own choice of login or to `profile`; {} without the
+    tool or a login.
 
     Other S3 clients can't read every kind of login the tool has, such as the one `aws login` makes. Its keys can last
     only 15 minutes, so they are asked for again shortly before they end."""
-    which = tuple(os.environ.get(k, "") for k in ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "PATH"))
+    which = profile, *(os.environ.get(k, "") for k in ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "PATH"))
     with _asking:
         until, found = _asked.get(which, (0, {}))
         if time.time() < until:
@@ -85,7 +97,8 @@ def _aws_tool_login() -> dict[str, str]:
         found, until, tool = {}, time.time() + 20, shutil.which("aws")
         if tool:
             try:
-                out = subprocess.run([tool, "configure", "export-credentials", "--format", "process"],
+                out = subprocess.run([tool, "configure", "export-credentials", "--format", "process",
+                                      *(("--profile", profile) if profile else ())],
                                      capture_output=True, text=True, timeout=30)
                 keys = json.loads(out.stdout) if out.returncode == 0 else {}
                 if keys:
@@ -101,16 +114,47 @@ def _aws_tool_login() -> dict[str, str]:
 
 
 def _keys() -> dict[str, str]:
-    """config.s3_login(), with the AWS tool's keys if it has none."""
+    """config.s3_login(), with the AWS tool's keys if it has none. S3Error if a chosen AWS login doesn't work: another
+    one that happens to be there must not be used instead."""
     from ..connection.config import s3_login
 
     found = dict(s3_login())
-    return found if found.get("access_key_id") else found | _aws_tool_login()
+    if found.get("access_key_id"):
+        return found
+    profile = found.pop("profile", "")
+    keys = _profile_keys(profile) if profile else _aws_tool_login()
+    if profile and not keys:
+        raise S3Error(f"The AWS login {profile!r} has ended or can't be used. {SIGN_IN}")
+    return found | keys
+
+
+def _profile_keys(name: str) -> dict[str, str]:
+    """The keys of one AWS login of this computer; {} if it has ended or doesn't exist."""
+    return _aws_tool_login(name) or aws_logins.file_keys(name)
+
+
+def works(name: str) -> bool:
+    """Whether this AWS login gives keys now."""
+    return bool(_profile_keys(name))
+
+
+def has_keys() -> bool:
+    """Whether there is a login to use. S3Error if one was chosen that doesn't work. A machine's role isn't noticed."""
+    return bool(_keys().get("access_key_id"))
 
 
 def login_name() -> str:
     """Differs once the login has changed: whatever was opened with the earlier one must be opened again."""
-    return _keys().get("access_key_id", "")
+    try:
+        return _keys().get("access_key_id", "")
+    except ValueError:                   # it doesn't work now; whoever uses it gets the reason
+        return ""
+
+
+def forget_login() -> None:
+    """Ask AWS's tool again at the next use: the user has just signed in or chosen another login."""
+    with _asking:
+        _asked.clear()
 
 
 def login(place: str) -> dict[str, str]:
@@ -189,8 +233,8 @@ def _reason(error: OSError) -> str:
         return REASONS["NO_SUCH_BUCKET"]
     if "ExpiredToken" in text:
         return REASONS["EXPIRED_TOKEN"]
-    if code and code[1] == "ACCESS_DENIED" and not _keys().get("access_key_id"):
-        return "no S3 login was found, or it has ended. Sign in with `aws login`, or add keys to pg2lake.toml"
+    if code and code[1] == "ACCESS_DENIED" and not login_name():
+        return "no S3 login was found, or it has ended. " + SIGN_IN
     return (REASONS.get(code[1]) if code else None) or text.splitlines()[0][:300]
 
 

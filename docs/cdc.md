@@ -89,8 +89,8 @@ comes from is described in [configuration.md](configuration.md#copies-in-s3).
 - **When S3 can't be used** (no connection, an ended login, a missing permission), the run fails with the reason and `cdc run`
   tries again at the next interval. Nothing is lost, because Postgres keeps its log until a run works. That log takes space on
   the database's disk: `cdc status` and the Replication page show how much.
-- **Use a login that stays valid**, an access key or a role, for replication that runs all the time. One from `aws login`
-  ends after some hours.
+- **Use a login that stays valid**, an access key or a role, for replication that runs all the time. One from the browser
+  ends after some hours. To choose one: [Signing in to S3](configuration.md#signing-in-to-s3).
 - `cdc drop` works while S3 is away, so the slot can always be removed. Unused files may then stay in the bucket.
 - Only DuckDB reads these tables. `pg2lake query` marks ClickHouse and Spark as "no copy". Other Iceberg readers need the
   path of a table's current `metadata.json`, which changes with every run.

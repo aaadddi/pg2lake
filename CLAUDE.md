@@ -158,7 +158,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `ui/app.py` is only the menu: a page is a `render()` in `ui/views/`, given the `State` of `ui/parts/state.py`. `cli/main.py` only
   runs commands: each file in `cli/` has its `cmd_*` functions and an `add_commands(sub)` with their options.
 
+- S3 login (2026-12-27): `storage/s3_login.py` is shared by the UI (`ui/parts/s3_login.py`) and `pg2lake s3 login|status`. The choice is
+  saved under `[s3]` in pg2lake.toml (`config_file.save_s3` edits only those lines): `profile`, or an access key. A chosen profile that
+  has ended raises, it never falls back to another login. Tests: `tests/test_s3_login.py` with a fake `aws`.
+
 ## Gotchas learned
+- A Streamlit form with `clear_on_submit` keeps its values if the page calls `st.rerun()`: empty a secret in the button's `on_click`.
 - Tests connect to `127.0.0.1`, not `localhost`: that tries `::1` first, and on a port macOS also gives to outgoing connections (49152
   and up, e.g. 55433) an attempt can connect to itself: "invalid response to SSL negotiation", a few times in a million.
 - Never name a folder `pages/` next to `ui/app.py`: Streamlit treats its files as pages of its own.

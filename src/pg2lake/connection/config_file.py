@@ -3,19 +3,22 @@
   path    where it is: PG2LAKE_CONFIG, else pg2lake.toml in the folder pg2lake was started in
   load    its settings, checked: a mistyped name is an error, not ignored
   create  a new one from the template (pg2lake.example.toml), readable by its owner only
+  save_s3 change settings under [s3], leaving every other line as it is
 
 config.py decides how it combines with options and environment variables. Errors name the file and the setting,
 never a value, because it may be a password.
 """
 
+import json
 import os
+import tempfile
 import tomllib
 from pathlib import Path
 
 NAME = "pg2lake.toml"
 SETTINGS = {"source": ("kind", "url", "password", "schema"),
             "folders": ("home", "out", "warehouse"),
-            "s3": ("access_key_id", "secret_access_key", "session_token", "region", "endpoint"),
+            "s3": ("profile", "access_key_id", "secret_access_key", "session_token", "region", "endpoint"),
             "engines": ("spark_url",)}
 
 
@@ -70,6 +73,48 @@ def create(start: str | Path) -> Path:
     with open(handle, "w", encoding="utf-8") as f:
         f.write(template)
     return file
+
+
+def save_s3(start: str | Path, values: dict[str, str]) -> Path:
+    """Change settings under [s3]; an empty value removes one. Makes the file if there is none. Comments and all other
+    settings stay, and afterwards only the owner can read the file."""
+    file = path(start)
+    if not file.exists():
+        create(start)
+    before = load(start)["s3"]
+    file = file.resolve()                                  # a link stays a link
+    text = _with_s3(file.read_text(encoding="utf-8"), values)
+    wanted = {k: v for k, v in (before | values).items() if v}
+    try:
+        written = {k: v for k, v in tomllib.loads(text).get("s3", {}).items() if v}
+    except tomllib.TOMLDecodeError:
+        written = None
+    if written != wanted:                                  # an unusual way of writing it, such as s3.region = "..."
+        raise ValueError(f"{file} can't be changed automatically. Write the login under [s3] yourself")
+    handle, new = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.")          # readable by the owner only
+    try:
+        with open(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(new, file)
+    except BaseException:
+        os.unlink(new)
+        raise
+    return file
+
+
+def _with_s3(text: str, values: dict[str, str]) -> str:
+    """The file's text with these settings under [s3]."""
+    out, inside, placed = [], False, False
+    new = [f"{k} = {json.dumps(v)}" for k, v in values.items() if v]
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            inside = line.split("#")[0].strip() == "[s3]"
+            out.append(line)
+            if inside:
+                out, placed = out + new, True
+        elif not (inside and line.split("=")[0].strip() in values):
+            out.append(line)
+    return "\n".join(out if placed else [*out, "", "[s3]", *new]) + "\n"
 
 
 def others_can_read(file: Path) -> bool:

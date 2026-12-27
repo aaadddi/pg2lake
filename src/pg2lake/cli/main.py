@@ -11,10 +11,10 @@ import sys
 
 from .. import sources
 from ..connection.config import describe
-from . import bench, cdc, config, convert, doctor, overview, query, ui, verify
+from . import bench, cdc, config, convert, doctor, overview, query, s3, ui, verify
 from .common import CONNECTION, get_settings
 
-COMMANDS = (convert, verify, overview, doctor, query, bench, cdc, config, ui)       # in the order --help lists them
+COMMANDS = (convert, verify, overview, doctor, query, bench, cdc, s3, config, ui)       # in the order --help lists them
 
 
 def _connection_args(sub) -> None:
