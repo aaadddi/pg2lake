@@ -15,6 +15,7 @@ comparison can show "not supported" instead of silently leaving it out.
 """
 
 import contextlib
+import json
 import os
 import tempfile
 import threading
@@ -50,6 +51,7 @@ class Engine:
         self.unsupported: dict[str, str] = {}     # target -> reason
         self.problems: dict[str, str] = {}        # "<target>.<table>" -> why it was left out
         self.skipped: dict[str, str] = {}         # "<target>.<table>" -> why this engine can't read a good copy
+        self.in_s3: frozenset = frozenset()       # (target, table) of the copies in S3, opened or not
         self.lock = threading.Lock()              # one query at a time per engine connection
 
     @property
@@ -61,7 +63,7 @@ class Engine:
         """The Iceberg tables on this computer. Those in S3 are noted as skipped: only DuckDB reads them."""
         from ..copies import lakehouse
 
-        in_s3 = {t for t, place in lakehouse.versions(self.settings) if catalog.is_s3(place)}
+        in_s3 = lakehouse.in_s3(self.settings)
         self.skipped |= {f"iceberg.{t}": ONLY_DUCKDB for t in in_s3}
         return [t for t in lakehouse.list_tables(self.settings) if t not in in_s3]
 
@@ -80,41 +82,84 @@ class Engine:
         """Release what the engine holds open. Nothing by default."""
 
 
+def _tables_in(tree):
+    """(schema or "", table) of every table named in a query, as json_serialize_sql gives it."""
+    if isinstance(tree, dict):
+        if tree.get("type") == "BASE_TABLE":
+            yield tree.get("schema_name", ""), tree["table_name"]
+        tree = list(tree.values())
+    if isinstance(tree, list):
+        for part in tree:
+            yield from _tables_in(part)
+
+
 class DuckDBEngine(Engine):
     """Embedded DuckDB, reading every target: one schema per target (lakehouse.connect_all),
     selected per query with SET search_path.
+
+    A copy in S3 is listed from the start, but S3 is only asked once a query or a page needs that copy.
     """
     name = "duckdb"
 
     def __init__(self, settings: Settings):
         super().__init__(settings)
-        self.s3_login = None                      # the login the copies in S3 were opened with
         self._connect()
 
     def _connect(self) -> None:
-        """Open every copy."""
-        from ..copies.lakehouse import connect_all, versions
+        """Open every copy on this computer."""
+        from ..copies.lakehouse import connect_all
 
-        places = [c.location for c in catalog.current(self.settings.warehouse)] + [
-            place for _, place in versions(self.settings)]
-        if any(catalog.is_s3(place) for place in places):
-            self.s3_login = s3.login_name()
+        self.s3_login = None                      # the login the copies in S3 were opened with
+        self.waiting: set = set()                 # those of in_s3 that aren't open yet
         self.problems.clear()
-        self.con, self.targets = connect_all(self.settings, self.problems)
+        self.con, self.targets = connect_all(self.settings, self.problems, waiting=self.waiting)
+        self.in_s3 = frozenset(self.waiting)
 
-    def refresh(self) -> None:
-        """Open the copies again if the S3 login they were opened with was replaced: some last only 15 minutes."""
-        if self.s3_login is not None and self.s3_login != s3.login_name():
+    def _use_s3(self) -> None:
+        """Before S3 is used: start over if the login was replaced since. Some last only 15 minutes."""
+        login = s3.login_name()
+        if self.s3_login not in (None, login):
             self.con.close()
             self._connect()
+        self.s3_login = login
+
+    def open_copies(self, copies) -> None:
+        """Make sure these (target, table) copies can be read. Only those in S3 need anything. ValueError if one can't be
+        opened; it is tried again the next time. Hold `lock`, and keep it while reading them."""
+        from ..copies.lakehouse import open_copy
+
+        copies = set(copies) & self.in_s3
+        if not copies:
+            return
+        self._use_s3()
+        for target, table in sorted(copies & self.waiting):
+            why = {}
+            try:
+                opened = open_copy(self.con, self.settings, target, table, why)
+            except Exception as e:
+                opened, why = False, {"": s3.explain(e) or f"{type(e).__name__}: {str(e).splitlines()[0]}"}
+            if not opened:
+                raise ValueError(f"The copy of {table} in S3 can't be opened. {next(iter(why.values()))}")
+            self.waiting.discard((target, table))
+
+    def _in_s3_for(self, sql: str, target: str) -> set:
+        """The copies in S3 a query on `target` reads. Empty if it can't be parsed: running it then gives the error."""
+        if not self.in_s3:
+            return set()
+        # Parsed only. con.get_table_names() also binds, and refuses JOIN ... USING on tables it can't see yet.
+        tree = json.loads(self.con.execute("SELECT json_serialize_sql(?)", [sql]).fetchall()[0][0])
+        read = {(schema.lower() or target, table.lower()) for schema, table in _tables_in(tree)}
+        return {(t, name) for t, name in self.in_s3 if (t, name.lower()) in read}
 
     def show_version(self, table, metadata_location, version):
         """Point the table's view at the version's metadata file."""
         from ..copies.lakehouse import iceberg_view
 
         with self.lock:
-            self.refresh()
+            if ("iceberg", table) in self.in_s3:
+                self._use_s3()
             iceberg_view(self.con, table, metadata_location)
+            self.waiting.discard(("iceberg", table))
 
     def close(self):
         """Close the DuckDB connection."""
@@ -123,7 +168,10 @@ class DuckDBEngine(Engine):
     def run(self, sql, target, runs=3, warmup=False, engine_label=""):
         """Run through compare.run_lakehouse with the search_path set to `target`."""
         with self.lock:
-            self.refresh()
+            try:
+                self.open_copies(self._in_s3_for(sql, target))
+            except ValueError as e:
+                return RunResult(engine=engine_label or f"DuckDB · {target}", error=str(e))
             return run_lakehouse(self.con, sql, runs=runs, target=target, engine=engine_label, warmup=warmup)
 
 

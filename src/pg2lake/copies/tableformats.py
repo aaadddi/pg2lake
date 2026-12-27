@@ -141,7 +141,7 @@ class Status:
     broken (files missing or resized); detail explains it in one sentence.
     """
     table_format: str
-    state: str                 # "ok", "not registered", "stale", "broken" (or "not converted" for lance)
+    state: str                 # "ok", "not registered", "stale", "broken" ("not converted" for lance; "in S3" if S3 wasn't asked)
     detail: str = ""
     location: str = ""
     data_files: int = 0
@@ -174,14 +174,17 @@ def _changed(files: list[tuple[str, int]], tbl=None) -> tuple[int, int]:
     return missing, changed
 
 
-def status(settings: Settings, table: str, table_format: str) -> Status:
-    """Is `table` usable as `table_format`? Every data file it references must still exist.
+def status(settings: Settings, table: str, table_format: str, ask_s3: bool = True) -> Status:
+    """Is `table` usable as `table_format`? Every data file it references must still exist. Without `ask_s3`, one kept in
+    S3 is only said to be there ("in S3").
 
     Never raises for a damaged table: unreadable metadata is "broken", so one bad table can't stop
     an engine from opening all the others.
     """
     if table_format not in TABLE_FORMATS:
         raise ValueError(f"Unknown table format {table_format!r}")
+    if not ask_s3 and (place := _place_in_s3(settings, table, table_format)):
+        return Status(table_format, "in S3", "not looked at: that would ask S3", location=place)
     try:
         return _status(settings, table, table_format)
     except ImportError as e:
@@ -193,6 +196,17 @@ def status(settings: Settings, table: str, table_format: str) -> Status:
         if why := s3.explain(e):
             return Status(table_format, "broken", why)
         return Status(table_format, "broken", f"metadata can't be read ({type(e).__name__}: {e}); register again")
+
+
+def _place_in_s3(settings: Settings, table: str, table_format: str) -> str:
+    """Where in S3 this table is kept; empty if it isn't. S3 isn't asked."""
+    from .lakehouse import in_s3
+
+    if table_format == "iceberg":
+        return in_s3(settings).get(table, "")
+    if table_format == "lance":
+        return next((c.location for c in catalog.current(settings.warehouse, table, "lance") if catalog.is_s3(c.location)), "")
+    return ""
 
 
 def _status(settings: Settings, table: str, table_format: str) -> Status:

@@ -18,6 +18,7 @@ from ...cdc.pgoutput import lsn_to_str
 from ...connection.config import Settings, redact
 from ...copies.catalog import is_s3
 from ...formatting import counted, duration_label, human, local_time, shorten, time_ago
+from ..parts.s3_login import s3_trouble
 from ..parts.utils import duration_select, figures, show_error
 from . import replication_setup
 from .change_details import LABELS
@@ -46,6 +47,8 @@ def _status(settings: Settings, pipeline: state.Pipeline) -> None:
     st.caption(f"Iceberg copies of {counted(len(pipeline.tables), 'table')}, kept up to date from Postgres's log, "
                f"in `{pipeline.folder or settings.warehouse}`.")
     _live(settings)
+    if is_s3(pipeline.folder) and pipeline.last_error:
+        s3_trouble(pipeline.last_error["message"], "replication_s3_login")
     _start_or_stop(settings)
     if message := st.session_state.pop("cdc_message", None):
         st.success(message)
@@ -62,7 +65,7 @@ def _live(settings: Settings) -> None:
         st.info("Replication was stopped.")
         return
     try:
-        now = CDC(settings).status()
+        now = CDC(settings).status(look_in_tables=False)
     except Exception as error:
         now = None
         st.error(f"Can't read the current state: {redact(str(error), settings.dsn, settings.kind)}")
@@ -154,7 +157,7 @@ def _log_positions(settings: Settings) -> None:
     if state.load(settings.warehouse) is None:
         return
     try:
-        now = CDC(settings).status()
+        now = CDC(settings).status(look_in_tables=False)
     except Exception as error:
         show_error(error, settings)
         return

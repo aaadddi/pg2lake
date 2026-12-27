@@ -162,7 +162,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   saved under `[s3]` in pg2lake.toml (`config_file.save_s3` edits only those lines): `profile`, or an access key. A chosen profile that
   has ended raises, it never falls back to another login. Tests: `tests/test_s3_login.py` with a fake `aws`.
 
+- S3 only when asked (2026-12-27): no page may contact S3 until the user opens or chooses something there
+  (`test_no_page_uses_s3_before_it_is_asked_to`). `DuckDBEngine.in_s3`/`waiting`/`open_copies` open S3 copies lazily; use `duck.open_copies` before
+  reading `duck.con` directly. Lists use `ui/parts/places.py`; errors use `s3_login.show_s3_error`. `RowCheck(targets=)` opens only what is checked.
+
 ## Gotchas learned
+- DuckDB's `con.get_table_names` binds the query and refuses `JOIN ... USING`: use `json_serialize_sql` to find a query's tables.
 - A Streamlit form with `clear_on_submit` keeps its values if the page calls `st.rerun()`: empty a secret in the button's `on_click`.
 - Tests connect to `127.0.0.1`, not `localhost`: that tries `::1` first, and on a port macOS also gives to outgoing connections (49152
   and up, e.g. 55433) an attempt can connect to itself: "invalid response to SSL negotiation", a few times in a million.

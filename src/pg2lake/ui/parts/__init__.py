@@ -5,6 +5,7 @@
   charts.py          chart colours
   folder_picker.py   a folder field with a Browse button
   s3_login.py        the S3 login: which one is used, and choosing another
-  missing_tables.py  what to show when a table's disk or bucket is away
+  missing_tables.py  what to show when a table's disk is away
+  places.py          which copies are in S3, and what is chosen beforehand
   roadmap.py         the "Coming soon" notes
 """

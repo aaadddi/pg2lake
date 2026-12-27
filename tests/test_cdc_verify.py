@@ -277,6 +277,7 @@ def test_the_page_checks_a_table_that_is_changing(src, writer, press):  # noqa: 
     assert at.dataframe[0].value["result"].tolist() == ["not checked"]
     press(at)
     writer("UPDATE t SET v = 'p{i}' WHERE id = 2 + {i} % 100")
+    at.multiselect[0].set_value(["iceberg", "orc"]).run()        # with its files in S3, it isn't chosen by itself
     click(at, "Check now")
     now = at.dataframe[0].value.set_index("copy")
     assert now["result"][[c for c in now.index if c.startswith("Iceberg")]].eq("✓ identical").all()

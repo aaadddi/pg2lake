@@ -16,6 +16,7 @@ from ...copies.tableformats import register
 from ...formatting import counted, human, plain
 from ...sources import Column
 from ...sources import query as source_query
+from ..parts.s3_login import show_s3_error
 from ..parts.utils import PAGE_VIEW_KEY, figures, show_error, table_with_button
 from . import table_query
 
@@ -45,10 +46,17 @@ def render(settings: Settings, names: list[str], in_source: list[str], duck, sta
     if table not in names:
         _table_list(settings, names, in_source, statuses)
         return
-    found = details.list_copies(settings, table, duck)
+    found = details.list_copies(settings, table, duck, look_in_s3=False)
     opened = next((c for c in found if c.format == copy_format), None)
     if opened:
         st.button(f"Back to {plain(table)}", icon=":material/arrow_back:", on_click=_open, args=(table,))
+        if not opened.looked:                 # the user opened a copy in S3: now S3 may be asked
+            try:
+                with st.spinner("Looking in S3…"):
+                    opened = next(c for c in details.list_copies(settings, table, duck) if c.format == copy_format)
+            except Exception as error:
+                show_s3_error(error, settings, "table_s3_login")
+                return
         _copy_details(settings, duck, opened, reload_lake)
         return
     st.button("All tables", icon=":material/arrow_back:", on_click=_open, args=(None,))
@@ -58,7 +66,7 @@ def render(settings: Settings, names: list[str], in_source: list[str], duck, sta
         table_query.render(settings, table, columns, [c.format for c in found if c.ready], duck)
     st.subheader("Copies")
     if found:
-        _copy_list(found)
+        _copy_list(found, duck)
         return
     st.caption("This table has no copies yet.")
     if st.button("Make a copy"):
@@ -146,17 +154,20 @@ def _source_part(settings: Settings, table: str, copy_count: int) -> list[Column
 
 # ---------------------------------------------------------------- copies
 
-def _copy_list(found: list[Copy]) -> None:
-    """One row per copy."""
-    clicked = table_with_button([{"copy": c.label, "status": _status(c), "data files": len(c.files), "size": human(c.bytes)}
-                                 for c in found], "Details", key="copy_list")
+def _copy_list(found: list[Copy], duck) -> None:
+    """One row per copy. Those in S3 are looked at once they are opened."""
+    clicked = table_with_button([{"copy": c.label, "kept": "in S3" if is_s3(c.path) else "on this computer",
+                                  "status": _status(c, duck), "data files": f"{len(c.files):,}" if c.looked else "—",
+                                  "size": human(c.bytes) if c.looked else "—"} for c in found], "Details", key="copy_list")
     if clicked is not None:
         _open(found[clicked].table, found[clicked].format)
         st.rerun()
 
 
-def _status(copy: Copy) -> str:
+def _status(copy: Copy, duck) -> str:
     """Can it be used? In a few words, for the list."""
+    if (copy.format, copy.table) in duck.waiting:
+        return "not opened yet"
     if copy.ready:
         return "ready"
     return "needs an update" if copy.detail else "not loaded yet"
@@ -179,7 +190,7 @@ def _copy_details(settings: Settings, duck, copy: Copy, reload_lake: Callable[[]
         try:
             st.dataframe(details.preview(duck, copy), hide_index=True, width="stretch")
         except Exception as error:
-            show_error(error, settings)
+            show_s3_error(error, settings, "preview_s3_login")
     with st.expander(f"{counted(len(copy.files), 'data file')}, {human(copy.bytes)}"):
         st.dataframe(pd.DataFrame([{"file": str(path), "size": human(size)} for path, size in copy.files]), hide_index=True,
                      width="stretch")

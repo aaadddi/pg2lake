@@ -9,6 +9,8 @@ from ...copies import lakehouse
 from ...doctor import health, maintenance
 from ...formatting import human, local_time
 from ..parts.charts import main_color
+from ..parts.places import IN_S3
+from ..parts.s3_login import show_s3_error
 from ..parts.state import reload_lake
 from ..parts.utils import figures, ms
 
@@ -21,7 +23,12 @@ def render(settings: Settings) -> None:
         st.info("No Iceberg tables yet. Run `pg2lake sync lineitem`.")
         return
     st.caption("The health of each Iceberg table, and fixes for it.")
-    t = st.selectbox("Iceberg table", lake_tables)
+    in_s3 = lakehouse.in_s3(settings)
+    t = st.selectbox("Iceberg table", sorted(lake_tables, key=lambda name: (name in in_s3, name)),
+                     format_func=lambda name: name + (IN_S3 if name in in_s3 else ""))
+    if t in in_s3 and not st.toggle("Examine this table in S3", key=f"doctor_s3_{t}",
+                                    help="Reads the table's metadata there, not its rows."):
+        return
     with st.expander("Settings"):
         d1, d2, d3 = st.columns(3)
     retention = d1.text_input("Snapshot retention", "5d", help="snapshots older than this can be expired "
@@ -29,8 +36,12 @@ def render(settings: Settings) -> None:
     small_txt = d2.text_input("Small file under", "16MB")
     sort_key = d3.text_input("Sort key (optional)", "", help="column to judge clustering on")
     retention_s, small = health.parse_duration(retention), health.parse_size(small_txt)
-    tbl = lakehouse.open_table(settings, t)
-    facts = health.gather(tbl, name=t)
+    try:
+        tbl = lakehouse.open_table(settings, t)
+        facts = health.gather(tbl, name=t)
+    except Exception as error:
+        show_s3_error(error, settings, "doctor_s3_login")
+        return
     rep = health.diagnose(facts, sort_key=sort_key or None, small_file_size=small, retention_s=retention_s)
 
     figures({"Health score": f"{rep.score}/100", "Data files": f"{len(facts.data_files):,}",

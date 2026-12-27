@@ -18,6 +18,7 @@ from pg2lake.doctor import health, maintenance
 from pg2lake.query import runner
 from pg2lake.query.engines import ClickHouseEngine, DuckDBEngine
 from pg2lake.storage import s3, s3_copies
+from pg2lake.verify import checks
 
 from s3_server import URL as S3_URL
 from s3_server import s3_folder
@@ -221,13 +222,60 @@ def test_setting_it_up_in_the_interface(src, folder, monkeypatch):  # noqa: F811
     assert not at.error and not at.exception and state.load(s.warehouse).folder == folder
     src.check("t")
 
-    plug_in = unplug(monkeypatch)
-    at = open_page(s, "tables")
-    for path in ("tables", "snapshots", "storage", "doctor"):
+
+PAGES = ("tables", "convert", "verify", "replication", "snapshots", "changes", "history", "query", "benchmark",
+         "storage", "doctor")
+
+
+@pytest.fixture
+def in_both_places(src, folder):  # noqa: F811
+    """Table t: replicated to S3, Parquet in S3, ORC on this computer. Returns its settings."""
+    import streamlit as st
+
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"], folder=folder)
+    src.lake.convert("t", "orc")
+    src.lake.convert("t", "parquet", folder=folder)
+    src.lake.close()
+    st.cache_resource.clear(), st.cache_data.clear()
+    return src.lake.settings
+
+
+def test_no_page_uses_s3_before_it_is_asked_to(in_both_places, monkeypatch):
+    used = []
+    for name in ("_keys", "filesystem", "attach"):
+        real = getattr(s3, name)
+        monkeypatch.setattr(s3, name, lambda *a, real=real, name=name, **k: used.append(name) or real(*a, **k))
+    at = open_page(in_both_places, "tables")
+    for path in PAGES:
         go_to(at, path)
-        assert "can't be opened" in at.error[0].value and not at.exception
-    go_to(at, "replication")                             # still opens: this is where it can be stopped
-    assert not at.exception and [e for e in at.expander if e.label == "Stop replicating"]
+        assert not at.exception and not at.error, path
+        assert used == [], path
+    go_to(at, "doctor")
+    at.toggle[0].set_value(True).run()
+    assert used and not at.error and not at.exception
+
+
+def results(settings):
+    """{key: status} of the newest result of every copy of t that was checked."""
+    found = checks.newest(settings, "t", ["orc", "parquet", "iceberg"])
+    return {key: r.status for key, r in found.items() if r}
+
+
+def test_choosing_what_to_verify(in_both_places, monkeypatch, press):  # noqa: F811
+    s = in_both_places
+    plug_in = unplug(monkeypatch)
+    at = open_page(s, "verify")
+    press(at)
+    copies = next(m for m in at.multiselect if m.label == "Copies to check")
+    assert copies.value == ["orc"] and any("in S3" in o for o in copies.options)          # S3 only if chosen
+    click(at, "Check now")
+    assert not at.error and not at.exception
+    assert results(s) == {"orc": "matched"}
+    copies = next(m for m in at.multiselect if m.label == "Copies to check")
+    copies.set_value(["orc", "parquet", "iceberg"]).run()
+    click(at, "Check now")
+    assert results(s) == {"orc": "matched", "parquet": "failed", "iceberg": "failed"}
     plug_in()
-    click(go_to(at, "tables") or at, "Check again")
-    assert not at.error
+    click(at, "Check now")
+    assert set(results(s).values()) == {"matched"} and len(results(s)) == 3

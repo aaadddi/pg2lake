@@ -37,7 +37,8 @@ uuid, json, array and enum columns count only non-null values there, and the out
 computes the reference totals too, because MySQL can't run the same SQL.
 
 `pg2lake verify` exits 1 if any copy differs or fails (4 if the source only changed after the copy was made, see below), and also if a registered table was left
-out as broken or stale. `--formats` and `--engines` narrow what is checked.
+out as broken or stale. `--formats` and `--engines` narrow what is checked (`targets` and `engines` in Python), and only the chosen copies are read:
+with `--formats orc`, a copy in S3 isn't touched. The Verify page has the same choice.
 
 ### Copies made once: which side changed?
 

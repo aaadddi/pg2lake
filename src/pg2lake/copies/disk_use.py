@@ -28,11 +28,11 @@ def _ratio(pg_bytes: int | None, size: int) -> float | None:
     return round(pg_bytes / size, 2) if pg_bytes and size else None
 
 
-def rows(settings: Settings, pg_sizes: dict[str, int] | None = None) -> list[dict]:
+def rows(settings: Settings, pg_sizes: dict[str, int] | None = None, ask_s3: bool = True) -> list[dict]:
     """One row per table x format from the catalog, plus Iceberg/Delta where registered and healthy.
 
     `pg_sizes` ({table: bytes}) gives the Postgres size to compare with; by default the size
-    recorded with each conversion is used.
+    recorded with each conversion is used. Without `ask_s3`, Iceberg tables in S3 are left out: only S3 knows their size.
     """
     from .tableformats import REGISTRABLE, status
 
@@ -56,7 +56,7 @@ def rows(settings: Settings, pg_sizes: dict[str, int] | None = None) -> list[dic
         if c.format != "parquet":
             continue
         for tf in REGISTRABLE:
-            st = status(settings, c.source_table, tf)
+            st = status(settings, c.source_table, tf, ask_s3)
             if not st.ok:
                 continue
             out.append({
@@ -70,16 +70,18 @@ def rows(settings: Settings, pg_sizes: dict[str, int] | None = None) -> list[dic
                             else "its own files (rewritten by doctor --apply)"),
                 "shares_parquet_files": st.shares_parquet, "postgres_bytes": pg_bytes,
             })
-    return _replicated(settings, out, pg_sizes or {})
+    return _replicated(settings, out, pg_sizes or {}, ask_s3)
 
 
-def _replicated(settings: Settings, out: list[dict], pg_sizes: dict[str, int]) -> list[dict]:
+def _replicated(settings: Settings, out: list[dict], pg_sizes: dict[str, int], ask_s3: bool) -> list[dict]:
     """Add the Iceberg tables CDC made, still updated or not: they have no conversion to be listed under.
     Their rows and size change, so both come from the table itself and Postgres's size is asked for now."""
     from .lakehouse import CDC_POSITION, CDC_SOURCE, get_catalog, table_stats, versions
     from .tableformats import status
 
-    for t, _ in versions(settings):
+    for t, place in versions(settings):
+        if catalog.is_s3(place) and not ask_s3:
+            continue
         props = get_catalog(settings).load_table((settings.namespace, t)).properties
         if CDC_SOURCE not in props:
             continue
@@ -121,10 +123,10 @@ def _source_row(table: str, n_rows: int, size: int, kind: str) -> dict:
             "write_seconds": None, "shares_parquet_files": False, "options": "", "postgres_bytes": size}
 
 
-def report(settings: Settings, table: str | None = None) -> list[dict]:
-    """Every format's copy of each table (or of `table`), smallest first, after the source's own row."""
+def report(settings: Settings, table: str | None = None, ask_s3: bool = True) -> list[dict]:
+    """Every format's copy of each table (or of `table`), smallest first, after the source's own row. `ask_s3`: see rows()."""
     by_table: dict[str, list[dict]] = {}
-    for r in rows(settings):
+    for r in rows(settings, ask_s3=ask_s3):
         if table in (None, r["table"]):
             by_table.setdefault(r["table"], []).append(_finish(r))
     if table and not by_table:
@@ -138,13 +140,13 @@ def report(settings: Settings, table: str | None = None) -> list[dict]:
     return [{k: r[k] for k in REPORT_FIELDS} for r in out]
 
 
-def totals(settings: Settings) -> tuple[list[dict], dict[str, list[str]]]:
+def totals(settings: Settings, ask_s3: bool = True) -> tuple[list[dict], dict[str, list[str]]]:
     """Formats added up over all converted tables: (rows, {format label: tables it lacks}).
 
     Only formats holding every table are added up. A format with fewer tables would look small
     just for having less in it, so it is reported as incomplete instead.
     """
-    all_rows = report(settings)
+    all_rows = report(settings, ask_s3=ask_s3)
     tables = {r["table"] for r in all_rows}
     by_fmt: dict[str, list[dict]] = {}
     for r in all_rows:

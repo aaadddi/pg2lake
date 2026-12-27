@@ -8,6 +8,8 @@ from ...formatting import counted
 from ...sources import LABELS, Column
 from ...sources import query as source_query
 from ...sources.query import SOURCE, PlaceResult, place_label
+from ..parts import places as where
+from ..parts.s3_login import s3_trouble
 from ..parts.utils import figures
 
 RESULT_KEY = "table_query_result"
@@ -23,8 +25,9 @@ def render(settings: Settings, table: str, columns: list[Column], ready: list[st
     if sql_key not in st.session_state:
         st.session_state[sql_key] = source_query.starter_query(settings, table, columns)
     sql = st.text_area("SQL", key=sql_key, height=130, help=f"One SELECT, written for {source}. It can use other tables too.")
-    places = st.multiselect("Run on", [SOURCE, *ready], default=[SOURCE, *ready[:1]], key=f"table_places_{table}",
-                            format_func=lambda place: place_label(settings, place))
+    places = st.multiselect("Run on", [SOURCE, *ready], default=[SOURCE, *where.chosen_first(duck, ready, table)[:1]],
+                            key=f"table_places_{table}", format_func=lambda place: (
+                                place_label(settings, place) if place == SOURCE else where.label(duck, place, table)))
     comparing = SOURCE in places and len(places) > 1
     if not ready:
         st.caption(f"This table has no copy that can be queried yet. With one, you can compare it with {source} here.")
@@ -49,6 +52,7 @@ def _report(settings: Settings, sql: str, results: list[PlaceResult]) -> None:
     for r in results:
         if r.result.error:
             st.error(f"**{r.label}:** {redact(r.result.error, settings.dsn, settings.kind)}")
+    s3_trouble(" ".join(r.result.error or "" for r in results if r.place != SOURCE), "table_query_s3_login")
     good = [r for r in results if not r.result.error]
     if not good:
         return
