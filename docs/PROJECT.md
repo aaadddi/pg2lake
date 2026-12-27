@@ -376,7 +376,7 @@ left an Iceberg table without data behind, and every later `pg2lake query` faile
 | K24 | CDC rewrites whole files, because PyIceberg can't write delete files: one changed row rewrote 68 MB |
 | K25 | CDC refuses partitioned tables, tables with generated columns, and `interval`, range, composite and most array types |
 | K27 | The CDC change log is evidence, not tamper-proof: files in `warehouse/cdc-log` aren't signed |
-| K37 | A replication can't move to another folder or bucket: it has to be removed and set up again |
+| K37 | When a replication moves to another folder, the rows of earlier snapshots stay behind, also those of manual ones |
 | K38 | Every replication reads Postgres's whole log by itself, so several of the same tables cost that many reads |
 | K28 | The change log more than doubled the memory for a 1,000,000-row transaction (1.3 → 2.9 GB) |
 | K29 | The schedule started from the UI doesn't survive a restart of the computer |

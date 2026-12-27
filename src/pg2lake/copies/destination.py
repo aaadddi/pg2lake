@@ -50,7 +50,7 @@ def check_unused(settings: Settings, folder: Path | str, table: str, fmt: str) -
     written_here = any(c.format == fmt and c.location == str(target)
                        for c in catalog.history(settings.warehouse, table))
     if not written_here and (s3.files(target) if s3.is_s3(target) else folders.holds_files(target)):
-        raise ValueError(f"{target} already has files that don't belong to this project. Choose another folder.")
+        raise ValueError(f"{target} already has files that this project doesn't use. Choose another folder.")
 
 
 def missing_copies(settings: Settings) -> dict[str, list[str]]:

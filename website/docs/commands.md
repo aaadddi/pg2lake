@@ -81,6 +81,7 @@ Accepted by every command:
 | `pg2lake cdc history` | List snapshots |
 | `pg2lake cdc changes TABLE` | List changes. Filter with `--key` or `--snapshot` |
 | `pg2lake cdc set` | Changes `--every`, `--retention` and `--history` |
+| `pg2lake cdc move --folder PLACE` | Keep the tables in another folder or bucket from now on. `--dry-run`, `--delete-old`, `--every` |
 | `pg2lake cdc drop` | Remove the publication and slot; keep the copies |
 
 With [several replications](keep-up-to-date.html#several-replications), add `--replication NAME` to say which.

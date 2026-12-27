@@ -2,6 +2,7 @@
 own (connection/workspaces.py), and `warehouse` is always that folder."""
 
 import json
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -12,6 +13,8 @@ SCHEMA = "CREATE TABLE IF NOT EXISTS cdc (id INTEGER PRIMARY KEY CHECK (id = 1),
 
 
 STOP_FILE = "cdc-stop"
+ORIGIN_FILE = "cdc-runner-origin"            # what ORIGIN_VARIABLE was in the process that repeats `cdc run`
+ORIGIN_VARIABLE = "PG2LAKE_RUN_ORIGIN"       # set by background.py for the processes it starts
 
 
 class Busy(ValueError):
@@ -92,7 +95,7 @@ def lock(warehouse: Path, wait_s: float = 0):
     """Only one process may change replicated tables. SQLite's own file lock, so it also works on
     Windows and is released if the process dies. Busy is raised if it isn't free within `wait_s`."""
     warehouse.mkdir(parents=True, exist_ok=True)
-    with _exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
+    with exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
                                             f"{warehouse}; try again when it has finished", wait_s):
         yield
 
@@ -101,7 +104,7 @@ def lock(warehouse: Path, wait_s: float = 0):
 def setup_lock(project: Path):
     """Held while a replication changes which tables Postgres publishes and what it logs about them: replications of the same
     project can share a table. `project` is the project's warehouse folder."""
-    with _exclusive(project / "cdc-setup.lock", "Another replication is being set up or removed; try again in a moment", 30):
+    with exclusive(project / "cdc-setup.lock", "Another replication is being set up or removed; try again in a moment", 30):
         yield
 
 
@@ -120,32 +123,21 @@ def reading(warehouse: Path):
 
 def being_read(warehouse: Path) -> bool:
     """Does any process hold reading()? With lock() held, none can start."""
-    if not (warehouse / "cdc-reading.lock").exists():
-        return False
-    try:
-        with _exclusive(warehouse / "cdc-reading.lock", ""):
-            return False
-    except Busy:
-        return True
+    return is_held(warehouse / "cdc-reading.lock")
 
 
 @contextmanager
 def runner(warehouse: Path):
     """Held by `cdc run` for as long as it repeats, so there is one at a time and others can see it."""
     # A moment's wait, because runner_active() takes the lock for an instant.
-    with _exclusive(warehouse / "cdc-runner.lock", "`pg2lake cdc run` is already running for this replication", 2):
+    with exclusive(warehouse / "cdc-runner.lock", "`pg2lake cdc run` is already running for this replication", 2):
+        (warehouse / ORIGIN_FILE).write_text(os.environ.get(ORIGIN_VARIABLE, ""))
         yield
 
 
 def runner_active(warehouse: Path) -> bool:
     """Is a repeating `cdc run` alive? Right even if one was killed: its lock died with it."""
-    if not (warehouse / "cdc-runner.lock").exists():
-        return False
-    try:
-        with _exclusive(warehouse / "cdc-runner.lock", ""):
-            return False
-    except Busy:
-        return True
+    return is_held(warehouse / "cdc-runner.lock")
 
 
 def request_stop(warehouse: Path) -> None:
@@ -164,7 +156,7 @@ def stop_requested(warehouse: Path) -> bool:
 
 
 @contextmanager
-def _exclusive(path: Path, busy: str, wait_s: float = 0):
+def exclusive(path: Path, busy: str, wait_s: float = 0):
     """Hold a SQLite file's exclusive lock, or raise Busy with this message."""
     con = sqlite3.connect(path, timeout=wait_s, isolation_level=None)
     try:
@@ -175,3 +167,14 @@ def _exclusive(path: Path, busy: str, wait_s: float = 0):
         yield
     finally:
         con.close()
+
+
+def is_held(path: Path) -> bool:
+    """Does any process hold this lock?"""
+    if not path.exists():
+        return False
+    try:
+        with exclusive(path, ""):
+            return False
+    except Busy:
+        return True

@@ -91,7 +91,7 @@ any but the first. The Iceberg catalog, the snapshot records and the change log 
 - A folder that already has files where a table would go is refused: clean-up deletes files the table doesn't use, so two
   projects may not share a table folder. `* ? [ ] { } ' " \ # % =` in the path are refused, because the engines read them as
   patterns.
-- To move the tables, stop replicating and set it up again with the other folder.
+- To change the folder later, [move the replication](#moving-to-another-folder).
 - If the folder goes missing, such as on a disk that isn't connected, runs fail and nothing is written elsewhere. Postgres
   keeps its log meanwhile, and replication continues once the folder is back. The interface's pages say which folder is missing.
 - Spark in Docker only sees this repository's folders, so it can't read tables in another one. DuckDB and ClickHouse can.
@@ -122,6 +122,36 @@ comes from is described in [configuration.md](configuration.md#copies-in-s3).
   path of a table's current `metadata.json`, which changes with every run.
 - `doctor --apply` works on them too. It downloads and uploads the whole table.
 - In a table name, the characters refused in a path are refused for S3.
+
+### Moving to another folder
+
+```bash
+pg2lake cdc move --folder s3://my-bucket/lake --dry-run      # what would be copied
+pg2lake cdc move --folder s3://my-bucket/lake
+```
+
+In the interface: **Change destination** on the replication's page. In Python: `lake.cdc().move(...)`. It works between folders on
+this computer, S3 folders and buckets, and in both directions between them.
+
+1. The files of the current version are copied while the replication goes on. Clean-up leaves them alone meanwhile.
+2. The replication is held for a moment. What changed since is copied, then every file's size and each table's number of rows are
+   checked.
+3. New Iceberg metadata is written for the copied files, and the catalog is pointed at it for all tables in one step. The log
+   position moves along, so nothing is missed or applied twice, and no new first snapshot is needed.
+
+- **Rows of earlier snapshots don't move**, also not those of manual ones: they are made of other files. The snapshot that is the
+  current version can still be opened. The list of snapshots and the change log stay as they are.
+- **The old files stay** unless `--delete-old` is given. They are no longer updated, and pg2lake doesn't delete them later. Moving
+  back to that folder is refused while they are there.
+- **Other tools** that read the old folder need the new address.
+- **The interval stays the same**, unless you move between this computer and S3: then it becomes the default of the new place.
+  `--every` sets another one. The target file size stays.
+- **A failed or cancelled move changes nothing**, and the files copied so far are deleted. If the process is killed, the next run
+  finishes or undoes the move.
+- **The schedule goes on.** One that was started from the interface is restarted when the tables move from this computer to S3,
+  so that it has the S3 login. One in a terminal needs a login of its own.
+- Inside S3, files are copied by S3 itself, so one login must be able to use both buckets. Moving between two services, such as
+  AWS and MinIO, isn't possible.
 
 ## Snapshots and the change log
 
@@ -212,6 +242,7 @@ Iceberg commit swaps the files and records the position in the table property `p
 | During the first snapshot | `cdc init` starts over: old slot and publication are removed first |
 | Before a table's commit | The same changes are read again; the unused files are cleaned up later |
 | After some tables committed, or before confirming | Changes come again; each table skips those up to its own position |
+| While moving to another folder | The move is finished if the catalog was switched already, otherwise undone |
 
 Data and position are committed together, so changes can't be applied twice. Each table is committed separately, so
 after a crash two tables can be at different positions until the next run.
@@ -275,6 +306,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
   setting back, and an application writing during setup and removal without a failed statement.
 - `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.
+- `tests/test_cdc_move.py`: moving to another folder: every direction while the tables change, stopped and killed at every step, S3
+  lost at different points, a running schedule, and the commands and the page. Moving between two buckets of AWS isn't tested.
 - `tests/test_cdc_several.py`: several replications: the same table twice, one repaired or removed without touching the other,
   a setup that fails, separate schedules, tables without a key, the commands and the pages.
 - `tests/test_cdc_s3.py`: tables in S3: the connection cut at each of the 29 times one run uses it, retried by `cdc run`, a wrong

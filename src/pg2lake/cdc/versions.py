@@ -17,7 +17,7 @@ def _load(settings: Settings, table: str):
     return get_catalog(settings).load_table((settings.namespace, table))
 
 
-def _tag(snapshot_id: int) -> str:
+def tag(snapshot_id: int) -> str:
     """The Iceberg tag that protects a table's version for one of our snapshots."""
     return f"pg2lake-snapshot-{snapshot_id}"
 
@@ -37,7 +37,7 @@ def protected(table) -> set[int]:
 
 def keep(settings: Settings, table: str, version: int, snapshot_id: int) -> None:
     """Protect a version from the retention."""
-    _load(settings, table).manage_snapshots().create_tag(version, _tag(snapshot_id)).commit()
+    _load(settings, table).manage_snapshots().create_tag(version, tag(snapshot_id)).commit()
 
 
 def release(settings: Settings, table: str, snapshot_id: int) -> None:
@@ -48,8 +48,8 @@ def release(settings: Settings, table: str, snapshot_id: int) -> None:
         found = _load(settings, table)
     except NoSuchTableError:
         return
-    if _tag(snapshot_id) in found.metadata.refs:
-        found.manage_snapshots().remove_tag(_tag(snapshot_id)).commit()
+    if tag(snapshot_id) in found.metadata.refs:
+        found.manage_snapshots().remove_tag(tag(snapshot_id)).commit()
 
 
 def available(settings: Settings, table: str) -> set[int]:

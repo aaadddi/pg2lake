@@ -5,5 +5,6 @@
   s3_login.py       which S3 login is used, and choosing another
   aws_logins.py     the AWS logins on this computer, and signing in with the browser
   s3_copies.py      converted copies in S3
+  transfer.py       copies files between folders, in either place
   iceberg_files.py  the files of an Iceberg table, in either place
 """
