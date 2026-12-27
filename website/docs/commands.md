@@ -19,6 +19,7 @@ summary: Commands, options, exit codes and environment variables.
 | `pg2lake bench` | Every preset query, plus storage; writes a report |
 | `pg2lake doctor [TABLE...]` | Layout score, plan and compaction |
 | `pg2lake cdc ACTION` | Change data capture, [below](#cdc) |
+| `pg2lake s3 login` | Choose the S3 login: `--profile NAME`, `--browser` or `--access-key`. `s3 status s3://bucket/folder` tests it |
 | `pg2lake ui` | Local web UI. Extra options go to Streamlit |
 | `pg2lake config` | Settings in use, without the password. `--init` creates a [settings file](#settings-file) |
 
@@ -105,9 +106,8 @@ schema = "public"
 [folders]
 home = "data"
 
-[s3]
-access_key_id = "..."
-secret_access_key = '...'
+[s3]                       # pg2lake s3 login fills this in
+profile = "work"           # an AWS login in ~/.aws, or access_key_id and secret_access_key
 
 [engines]
 spark_url = "sc://localhost:15002"

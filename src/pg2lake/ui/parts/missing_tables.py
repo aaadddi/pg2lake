@@ -6,6 +6,7 @@ from ...cdc import state
 from ...connection.config import Settings
 from ...copies import lakehouse
 from ...copies.catalog import is_s3
+from .s3_login import s3_login, version
 from .utils import show_error
 
 
@@ -35,8 +36,8 @@ def explain_missing(settings: Settings) -> bool:
 
 
 @st.cache_data(ttl=30, show_spinner="Looking for the tables in S3…")
-def _unreadable(tables: tuple, _settings: Settings) -> dict[str, str]:
-    """lakehouse.unreadable_in_s3, asked at most twice a minute for the same tables."""
+def _unreadable(tables: tuple, login: tuple, _settings: Settings) -> dict[str, str]:
+    """lakehouse.unreadable_in_s3, asked at most twice a minute for the same tables and login."""
     return lakehouse.unreadable_in_s3(_settings)
 
 
@@ -45,12 +46,13 @@ def _explain_s3(settings: Settings) -> bool:
     versions = lakehouse.versions(settings)
     if not any(is_s3(place) for _, place in versions):
         return False
-    unreadable = _unreadable(versions, settings)
+    unreadable = _unreadable(versions, version(), settings)
     if not unreadable:
         return False
     st.error(f"{', '.join(unreadable)} can't be opened. {next(iter(unreadable.values()))}")
     st.markdown("Fix the login or the connection, then press **Check again**. Replication continues by itself from where it "
                 "stopped. Until then, Postgres keeps the log it needs, which takes space on its disk.")
+    s3_login("missing_s3_login")
     if st.button("Check again", key="missing_check_s3"):
         _unreadable.clear()
         st.rerun()

@@ -11,12 +11,12 @@ from ...cdc.destination import check_unused, prepare, resolve_folder
 from ...cdc.main import DESTINATIONS
 from ...cdc.postgres import Check
 from ...connection.config import Settings
-from ...copies.catalog import is_s3
 from ...copies.formats import FORMATS
 from ...doctor.health import parse_duration, parse_size
 from ...formatting import counted
 from ...storage import s3
 from ..parts.folder_picker import folder_input
+from ..parts.s3_login import s3_login, version
 from ..parts.utils import show_error
 
 STEPS = ["Tables", "Format", "Destination", "Schedule", "First snapshot"]
@@ -175,24 +175,22 @@ def _destination(settings: Settings, tables: list[str], plan: dict) -> bool:
 
 def _folder_text(plan: dict) -> str:
     """The folder of the chosen destination, as typed."""
-    return plan["s3_folder"] if plan["destination"] == "s3" else plan["folder"]
+    return s3.typed(plan["s3_folder"]) if plan["destination"] == "s3" else plan["folder"]
 
 
 def _s3_destination(settings: Settings, plan: dict) -> bool:
-    """Step 3 for S3. The bucket is only asked when the address changes, or for another try."""
+    """Step 3 for S3. The bucket is only asked when the address or the login changes, or for another try."""
+    s3_login("cdc_s3_login")
     plan["s3_folder"] = st.text_input("Folder in S3", key=_seed(plan, "s3_folder"), placeholder="s3://bucket/folder",
-                                      help="The bucket must exist. The login comes from pg2lake.toml or AWS's own tools. The "
+                                      help="The bucket must exist. A folder for the schema and table is added. The "
                                            f"list of snapshots and the change log stay in {settings.warehouse}.")
-    st.caption("Changing one row uploads its whole file again, so small files and a longer interval cost less. A login made "
-               "with `aws login` ends after some hours; use an access key or a role for replication that must keep running.")
+    st.caption("Changing one row uploads its whole file again, so small files and a longer interval cost less.")
     if not plan["s3_folder"].strip():
         return False
-    asked = (plan["s3_folder"], tuple(plan["tables"]))
+    asked = (plan["s3_folder"], tuple(plan["tables"]), version())
     if st.session_state.get("cdc_s3_checked", (None,))[0] != asked:
         try:
-            folder = resolve_folder(settings, plan["s3_folder"])
-            if not is_s3(folder):
-                raise ValueError("Use an address such as s3://bucket/folder")
+            folder = resolve_folder(settings, _folder_text(plan))
             with st.spinner("Checking the bucket…"):
                 check_unused(settings, folder, plan["tables"])
                 prepare(folder)
@@ -205,7 +203,7 @@ def _s3_destination(settings: Settings, plan: dict) -> bool:
             st.session_state.pop("cdc_s3_checked")
             st.rerun()
         return False
-    st.caption(f"Tables go to `{resolve_folder(settings, plan['s3_folder'])}/{settings.namespace}`.")
+    st.caption(f"Tables go to `{resolve_folder(settings, _folder_text(plan))}/{settings.namespace}`.")
     return True
 
 

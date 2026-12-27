@@ -103,6 +103,7 @@ wins over the file.
 | `PG2LAKE_NAMESPACE` | | Iceberg namespace [same as the schema] |
 | `PG2LAKE_SPARK_URL` | `spark_url` | Spark Connect server [`sc://localhost:15002`] |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | the same in `[s3]`, in lower case without `AWS_` | S3 login [what AWS's own tools use: `~/.aws`, or the role of the machine] |
+| | `profile` | name of an AWS login in `~/.aws` to use instead of a key; `pg2lake s3 login` sets it |
 | `AWS_REGION` | `region` | S3 region [the bucket's own] |
 | `AWS_ENDPOINT_URL_S3` | `endpoint` | address of an S3 service other than AWS, such as `https://minio.example.com:9000` |
 
@@ -124,8 +125,27 @@ pg2lake cdc init orders --folder s3://my-bucket/lake
 pg2lake cdc run                  # every 5 minutes, until stopped
 ```
 
-The simplest login is AWS's own tool: run `aws login`, and set `AWS_PROFILE` if you gave the profile a name. pg2lake asks the tool
-for a new key before the current one ends.
+### Signing in to S3
+
+In the interface, choose Amazon S3 (or type an `s3://` folder on the Convert page): **S3 login** lets you pick an AWS login of
+this computer, sign in with AWS in the browser, or enter an access key. On the command line:
+
+```bash
+pg2lake s3 login                              # asks which login to use
+pg2lake s3 login --profile work               # an AWS login of this computer; opens the browser if it has ended
+pg2lake s3 login --browser                    # sign in with AWS in the browser
+pg2lake s3 login --access-key                 # asks for the key, so it stays out of your shell history
+pg2lake s3 status s3://my-bucket/lake         # which login is used, and whether pg2lake can write there
+```
+
+Both save the choice under `[s3]` in `pg2lake.toml` in the folder pg2lake was started in, so they share it, and scheduled
+replication uses it too. An access key is stored there as plain text, in a file only you can read: keep it out of Git.
+Signing in with the browser needs [AWS's command line tool](https://aws.amazon.com/cli/), ends after some hours, and opens the
+browser of the computer pg2lake runs on. pg2lake asks the tool for a new key before the current one ends.
+
+The first of these that is there is used: `AWS_ACCESS_KEY_ID`; `profile` in `pg2lake.toml`; a key in `pg2lake.toml`; the login of
+AWS's own tool (`AWS_PROFILE`, or the default one); the role of the machine. If the chosen `profile` has ended, pg2lake says so and
+never uses another login instead.
 
 ## Spark (Docker)
 

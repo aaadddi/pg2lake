@@ -34,7 +34,7 @@ def resolve_folder(settings: Settings, text: str, default: Path) -> Path:
         return default
     folder = Path(text).expanduser()
     if not folder.is_absolute():
-        raise ValueError("Use a full path, such as /Users/me/lake or ~/lake")
+        raise ValueError("Use a full path, such as /Users/me/lake or ~/lake, or s3://bucket/folder")
     if bad := sorted(set(text) & set(UNSAFE_CHARACTERS)):
         raise ValueError(f"The path can't contain {' '.join(bad)}")
     folder = folder.resolve()

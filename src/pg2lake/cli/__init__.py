@@ -9,6 +9,7 @@
   bench.py        bench
   cdc.py          cdc: its options
   cdc_actions.py  cdc: what each action does
+  s3.py           s3: sign in to S3
   config.py       config
   ui.py           ui
   common.py       the running command's settings, and options several commands share

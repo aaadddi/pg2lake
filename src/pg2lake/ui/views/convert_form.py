@@ -12,6 +12,7 @@ from ...copies.export import export_table
 from ...copies.formats import FORMATS, writable
 from ...formatting import counted, human
 from ..parts.folder_picker import folder_input
+from ..parts.s3_login import s3_login
 
 FOLDER_KEY = "convert_folder"
 REMEMBERED_KEY = "convert_folder_remembered"      # Streamlit forgets a field's value when its page is left
@@ -38,8 +39,7 @@ def _folder(settings: Settings, tables: list[str], formats: list[str]) -> Path |
     """The folder field, with where the copies will go. None if they can't go there."""
     if FOLDER_KEY not in st.session_state:
         st.session_state[FOLDER_KEY] = st.session_state.get(REMEMBERED_KEY) or str(last_folder(settings))
-    typed = folder_input("Folder", FOLDER_KEY, help="On the computer pg2lake runs on, or in S3: s3://bucket/folder. "
-                                                    "The S3 login comes from pg2lake.toml or ~/.aws.")
+    typed = folder_input("Folder", FOLDER_KEY, help="On the computer pg2lake runs on, or in S3: s3://bucket/folder.")
     st.session_state[REMEMBERED_KEY] = typed
     try:
         folder = resolve(settings, typed)
@@ -47,6 +47,7 @@ def _folder(settings: Settings, tables: list[str], formats: list[str]) -> Path |
             _, cannot = formats_for(folder, formats)
             st.caption(f"Copies go to `{folder}/<format>/<table>`."
                        + "".join(f" {FORMATS[f].label} is left out: it can't be kept in S3." for f in cannot))
+            s3_login("convert_s3_login")
             return folder if len(cannot) < len(formats) else None
         for table in tables:
             for fmt in formats:

@@ -153,6 +153,7 @@ def make_settings(url: str | None = None, password: str | None = None, schema: s
 
 def s3_login() -> dict[str, str]:
     """The S3 login and address: access_key_id, secret_access_key, session_token, region, endpoint, those that are set.
+    Or, instead of keys, profile: the name of an AWS login in ~/.aws, chosen in pg2lake.toml.
 
     AWS's own variables win over pg2lake.toml. The keys are taken from one place only, never mixed. Without any,
     storage/s3.py asks AWS's command line tool, and then AWS's usual places: ~/.aws, or the role of the machine.
@@ -160,10 +161,10 @@ def s3_login() -> dict[str, str]:
     env, file = os.environ, config_file.load(_START_DIR)["s3"]
     keys = {k: env.get(f"AWS_{k.upper()}", "") for k in ("access_key_id", "secret_access_key", "session_token")}
     if not keys["access_key_id"]:
-        keys = {k: file.get(k, "") for k in keys}
+        keys = {"profile": file["profile"]} if file.get("profile") else {k: file.get(k, "") for k in keys}
     found = keys | {"region": env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or file.get("region", ""),
                     "endpoint": env.get("AWS_ENDPOINT_URL_S3") or env.get("AWS_ENDPOINT_URL") or file.get("endpoint", "")}
-    if bool(found["access_key_id"]) != bool(found["secret_access_key"]):
+    if bool(found.get("access_key_id")) != bool(found.get("secret_access_key")):
         raise ValueError("S3 needs both access_key_id and secret_access_key, or neither")
     return {k: v for k, v in found.items() if v}
 
