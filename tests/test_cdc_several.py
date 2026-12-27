@@ -10,7 +10,7 @@ from test_cdc_postgres import FILL, SIMPLE, URL, src  # noqa: F401  (src is a fi
 
 from pg2lake.cdc import CDCError, background, change_log, history, replications, state
 from pg2lake.cli.main import main
-from pg2lake.connection import workspaces
+from pg2lake.connection import connections, workspaces
 from pg2lake.connection.config import make_settings
 from pg2lake.copies import disk_use, lakehouse
 from pg2lake.doctor import maintenance
@@ -161,6 +161,31 @@ def test_schedules_are_separate(src):  # noqa: F811
 
 
 @live
+def test_verify_says_where_each_copy_is(src, tmp_path, press):  # noqa: F811
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"], folder=str(tmp_path / "one")), src.lake.cdc("backup").init(["t"], folder=str(tmp_path / "two"))
+    src.lake.convert("t", "orc")
+    folders = {"Iceberg (Parquet)": f"{tmp_path}/one/{src.schema}/t", "Iceberg (backup)": f"{tmp_path}/two/{src.schema}/t",
+               "ORC": str(src.lake.settings.out_dir / "orc" / "t")}
+    at = open_page(src.lake.settings, "verify")
+    assert at.dataframe[0].value["destination"].tolist() == ["This computer"]
+    press(at)
+    assert at.selectbox[0].label == "Source" and at.selectbox[0].options == [f"🐘 {connections.default_name(src.lake.settings)}"]
+    assert src.schema in at.caption[0].value.replace("\\", "")
+    assert at.multiselect[0].options == [f"{copy} · This computer" for copy in folders]
+    at.multiselect[0].set_value(["iceberg@backup"]).run()
+    click(at, "Check now")
+    now = at.dataframe[0].value.drop_duplicates("copy").set_index("copy")
+    now = now[~now.index.str.contains("ClickHouse")]
+    assert dict(now["destination"]) == folders
+    assert now["result"].to_dict() == {"Iceberg (Parquet)": "not checked", "Iceberg (backup)": "✓ identical", "ORC": "not checked"}
+    press(at)                                                                     # the check just made
+    assert set(at.dataframe[0].value["destination"]) == {folders["Iceberg (backup)"]}
+    assert {r["target"]: r["location"] for r in src.lake.verify("t", engines="duckdb")} == folders
+    assert {r["target"]: r["location"] for r in src.lake.checks("t")[0]["copies"]} == folders
+
+
+@live
 def test_command_line(src, capsys):  # noqa: F811
     src.sql(SIMPLE, FILL)
     where = ["--url", URL, "--schema", src.schema, "--home", str(src.lake.settings.home)]
@@ -189,6 +214,11 @@ def test_command_line(src, capsys):  # noqa: F811
     assert "no replication called other" in run("cdc", "status", "--replication", "other")
     assert "can't be called" in run("cdc", "init", "t", "--replication", "../x")
     assert "Iceberg (backup)" in (checked := run("verify", "t", "--formats", "iceberg@backup")) and "(Parquet)" not in checked
+    one = run("verify", "t", "--replication", "backup", "--engines", "duckdb")
+    assert one.startswith("Source: Postgres, ") and one.count("✓") == 1 and "Iceberg (backup)" in one
+    assert f"In {src.lake.settings.warehouse}/cdc-replications/backup/{src.schema}/t" in one
+    assert "no replication called other. There are: main, backup" in run("verify", "t", "--replication", "other")
+    assert "not both" in run("verify", "t", "--replication", "main", "--formats", "orc")
     reports = json.loads(run("doctor", "--json"))
     assert [(r["table"], r["replication"]) for r in reports] == [("t", "main"), ("t", "backup")]
     assert "t (backup): " in run("doctor", "t", "--replication", "backup") and "(replication backup)" in run("tables")

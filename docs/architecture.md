@@ -70,6 +70,7 @@ stay at the top.
 | `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
 | `ui/views/replication.py`, `ui/views/replication_setup.py` | Its Replication page: the list, and one replication's status, schedule and log; and the setup steps. |
+| `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
 | `ui/parts/replication_picker.py` | The "Replication" field of the History, Snapshots and Changes pages. |
 | `ui/views/tables.py`, `ui/views/table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
 | `ui/views/history.py` | Its History page: the change log as a timeline, with filters. |

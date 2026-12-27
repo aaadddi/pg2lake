@@ -10,16 +10,18 @@ from ... import sources
 from ...cdc.moment import replicated
 from ...connection import workspaces
 from ...connection.config import Settings
-from ...formatting import local_time, plain, time_ago
+from ...copies.details import destination, locations
+from ...formatting import local_time, plain, shorten, time_ago
 from ...query.runner import VERIFY_TIMEOUT_S, all_keys, split_key, target_label, verify_all
 from ...verify import checks
 from ...verify.checks import Check, CopyCheck
 from ...verify.rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
-from ..parts import places
+from ..parts import places, source_box
 from ..parts.s3_login import s3_trouble
 from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, page_buttons, table_with_button
 
 PER_PAGE = 10
+NARROW_FOLDERS = {"destination": st.column_config.TextColumn(width="medium", help="Click a cell to see the whole folder")}
 PAGE_KEY = "earlier_checks_page"
 EXAMPLES_KEY = "check_examples"           # (check id, {key: example rows}) of the check just made: they aren't saved
 
@@ -30,7 +32,7 @@ NOT_CHECKED, PARTLY = "not checked", "partly checked"
 
 def render(settings: Settings, engines: dict, source_tables: list[str], problems: dict) -> None:
     """The list of tables, one table, or one earlier check, depending on what was clicked."""
-    st.title("Verify")
+    source_box.title("Verify", settings)
     keys = {t: all_keys(engines, t) for t in sorted({t for e in engines.values() for ts in e.targets.values() for t in ts})}
     view = st.session_state.get(PAGE_VIEW_KEY)
     if view and view[0] == "check":
@@ -70,6 +72,7 @@ def _all_tables(settings: Settings, keys: dict[str, list[str]]) -> None:
     clicked = table_with_button([{
         "table": t, "result": TEXT.get(states[t], states[t]),
         "copies identical": f"{sum(r is not None and r.status == MATCHED for r in results.values())} of {len(results)}",
+        "destination": shorten(", ".join(dict.fromkeys(destination(settings, t, p) for p in locations(settings, t).values())), 40),
         "last check": time_ago(past[t][0].checked_at) if past[t] else "never"} for t, results in found.items()],
         "Details", key="checked_tables")
     if clicked is not None:
@@ -94,12 +97,13 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
     st.subheader(plain(table))
     live = {t for t in map(workspaces.target_of, workspaces.every(settings).values())
             if replicated(workspaces.of_target(settings, t), table)}
+    where = locations(settings, table)
     st.caption("Replicated: its Iceberg copy is brought up to date first, then compared at one moment, "
                "so your application can keep writing."
                if live else "Compared with the source as it is now, and with what was written to the copy.")
     duck, copies = engines["duckdb"], list(dict.fromkeys(split_key(key)[1] for key in keys))
     chosen = st.multiselect("Copies to check", copies, default=places.chosen_first(duck, copies, table),
-                            key=f"check_copies_{table}", format_func=lambda copy: places.label(duck, copy, table),
+                            key=f"check_copies_{table}", format_func=lambda copy: f"{target_label(copy)} · {destination(settings, table, where.get(copy, ''))}",
                             help="Only these are read. A copy in S3 is downloaded to compare it.")
     checking = [key for key in keys if split_key(key)[1] in chosen]
     button, limit, _ = st.columns([2, 2, 3], vertical_alignment="bottom")
@@ -128,9 +132,10 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
         figures(numbers, {"Last check": local_time(last.checked_at),
                           "Log position": "Both sides were read at this place in Postgres's log"})
     st.dataframe(pd.DataFrame([{
-        "copy": places.label(duck, key, table), "result": TEXT[r.status] if r else NOT_CHECKED,
-        "checked": time_ago(r.check.checked_at) if r else "—", "details": r.message if r else ""}
-        for key, r in found.items()]), hide_index=True, width="stretch")
+        "copy": target_label(key), "result": TEXT[r.status] if r else NOT_CHECKED,
+        "checked": time_ago(r.check.checked_at) if r else "—", "destination": where.get(split_key(key)[1], "—"),
+        "details": r.message if r else ""}
+        for key, r in found.items()]), hide_index=True, width="stretch", column_config=NARROW_FOLDERS)
     _explain([(key, r.status, _with_example(r.check, key, r.message)) for key, r in found.items() if r])
     s3_trouble(" ".join(r.message for r in found.values() if r and r.status == FAILED), "verify_s3_login")
     unread = {}                           # {engine: the copies it can't open}
@@ -188,8 +193,9 @@ def _one_check(settings: Settings, table: str, check_id: int) -> None:
     figures({"Result": TEXT[check.status], "Copies identical": f"{check.matched} / {len(check.results)}",
              "Took": f"{check.seconds:.1f} s"})
     st.dataframe(pd.DataFrame([{"copy": target_label(r["key"]), "result": TEXT[r["status"]],
+                                "destination": r.get("location") or "—",
                                 "details": r["message"]} for r in check.results]),
-                 hide_index=True, width="stretch")
+                 hide_index=True, width="stretch", column_config=NARROW_FOLDERS)
     _explain([(r["key"], r["status"], _with_example(check, r["key"], r["message"])) for r in check.results])
     if check.position:
         with st.expander("Technical details"):

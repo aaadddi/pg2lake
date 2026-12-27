@@ -289,7 +289,7 @@ def test_choosing_what_to_verify(in_both_places, monkeypatch, press):  # noqa: F
     at = open_page(s, "verify")
     press(at)
     copies = next(m for m in at.multiselect if m.label == "Copies to check")
-    assert copies.value == ["orc"] and any("in S3" in o for o in copies.options)          # S3 only if chosen
+    assert copies.value == ["orc"] and sum("s3://" in o for o in copies.options) == 2          # S3 only if chosen
     click(at, "Check now")
     assert not at.error and not at.exception
     assert results(s) == {"orc": "matched"}

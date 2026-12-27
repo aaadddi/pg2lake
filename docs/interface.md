@@ -6,7 +6,8 @@ Start it with `pg2lake ui`.
   type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. The list is saved in
   `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page. **Archive** hides a
   connection until you restore it; its copies stay, and its replication goes on.
-- **Open** a connection to get the pages below, starting with an **Overview**. For MySQL,
+- **Open** a connection to get the pages below, starting with an **Overview**. The **Source** box at the top right of
+  Overview and Verify shows the database, and switches to another connection without leaving the page. For MySQL,
   the pages that need Postgres say "Coming soon".
 - **Tables:** every table with its number of rows and copies ("≈" marks the database's own estimate, used for large tables).
   **Details** opens one: its columns and first rows, which you can hide, and a **query** field. Run the query on the source
@@ -31,7 +32,7 @@ Start it with `pg2lake ui`.
   `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
 - **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts.
-- **Verify:** whether each table's copies were identical when last checked, what was wrong, and every earlier check. To check
+- **Verify:** the source, where each copy is, whether each table's copies were identical when last checked, what was wrong, and every earlier check. To check
   again, choose the copies: those on this computer are chosen at first, and those in S3 only if there are no others.
 - The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and

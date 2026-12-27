@@ -1,6 +1,7 @@
 """The copies of one table as things to look at, find on disk and take away (the interface's Tables page).
 
   list_copies(settings, table, duck)   every copy, usable or not, with where it is and what is wrong with it
+  locations(settings, table)           {target: its folder}, from the records on this computer: S3 isn't asked
   preview(duck, copy)                  its first rows
   download(duck, copy)                 (file name, bytes) of a copy that works on another computer
 
@@ -81,6 +82,24 @@ def list_copies(settings: Settings, table: str, duck, look_in_s3: bool = True) -
         c.ready = table in duck.targets.get(c.format, [])
         c.detail = "" if c.ready else duck.problems.get(f"{c.format}.{table}", "")
     return out
+
+
+def locations(settings: Settings, table: str) -> dict[str, str]:
+    """{target: the folder with its copy of the table}, "s3://..." for those in S3. Only reads pg2lake's own records."""
+    settings = workspaces.project(settings)
+    out = {target: iceberg_files.plain(place).rpartition("/metadata/")[0]
+           for target, name, place in lakehouse.every_version(settings) if name == table}
+    out |= {c.format: str(c.location) for c in catalog.current(settings.warehouse, table)}
+    if "parquet" in out and not catalog.is_s3(out["parquet"]) and (Path(out["parquet"]) / "_delta_log").exists():
+        out["delta"] = out["parquet"]
+    return out
+
+
+def destination(settings: Settings, table: str, location: str) -> str:
+    """A copy's folder, short enough for a list: "This computer", or the folder in S3 that was chosen for it."""
+    if not location:
+        return "—"
+    return location.removesuffix(f"/{settings.namespace}/{table}") if catalog.is_s3(location) else "This computer"
 
 
 def _iceberg_copy(settings: Settings, table: str, look_in_s3: bool, has_parquet: bool) -> list[Copy]:

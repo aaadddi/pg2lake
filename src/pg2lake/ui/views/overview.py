@@ -4,8 +4,7 @@ import streamlit as st
 
 from ... import sources
 from ...connection import config
-from ...connection.config import describe
-from ...formatting import plain
+from ..parts import source_box
 from ..parts.state import State, reload_lake
 from ..parts.utils import figures
 from . import home
@@ -16,8 +15,7 @@ def render(state: State, actions: list[tuple]) -> None:
     settings, source_tables, source_error = state.settings, state.source_tables, state.source_error
     engines, targets, problems, lake_error = state.engines, state.targets, state.problems, state.lake_error
     label = sources.LABELS[settings.kind]
-    st.title("Overview")
-    st.caption(f"{plain(home.name_of(settings))} · {label} · `{describe(settings)}` · {home.SCHEMA_LABEL[settings.kind].lower()} `{settings.schema}`")
+    source_box.title("Overview", settings)
     if source_error:
         st.error(f"{label} can't be reached: {config.redact(str(source_error), settings.dsn, settings.kind)}")
     if lake_error:

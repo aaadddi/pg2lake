@@ -164,21 +164,24 @@ class Lake:
         `status` is matched, outdated (the copy is intact, but the source changed after it was made), different, failed (it
         couldn't be checked) or waiting. A replicated table is first brought up
         to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
-        takes over `timeout_s` seconds, its status is waiting: try again. Every result is saved: see checks()."""
+        takes over `timeout_s` seconds, its status is waiting: try again. `location` is the copy's folder. Every result is saved: see checks()."""
+        from .copies.details import locations
         from .query.runner import all_keys, split_key, target_label, verify_all
 
         eng = self._open(engines)
         have = {t for e in eng.values() for ts in e.targets.values() for t in ts}
         wanted = sorted(have) if tables is None else self._targets(tables)
         out = [{"table": name.split(".", 1)[1], "target": f"{name.split('.', 1)[0]} ({e.label})", "ok": False,
-                "status": "failed", "detail": why, "position": "", "version": None} for e in eng.values() for name, why in e.problems.items()
+                "status": "failed", "detail": why, "position": "", "version": None,
+                "location": locations(self.settings, name.split(".", 1)[1]).get(name.split(".", 1)[0], "")} for e in eng.values() for name, why in e.problems.items()
                if (name.split(".", 1)[1] in wanted or tables is None)
                and (targets is None or name.split(".", 1)[0] in targets)]
         for t in wanted:
             if t not in have and not any(r["table"] == t for r in out):
                 raise ValueError(f"No converted copies of {t}. Convert it first.")
+            where = locations(self.settings, t)
             out += [{"table": t, "target": target_label(r.key), "ok": r.ok, "status": r.status, "detail": r.detail,
-                     "position": r.position, "version": r.version}
+                     "position": r.position, "version": r.version, "location": where.get(split_key(r.key)[1], "")}
                     for r in verify_all(
                         self.settings, eng, t, [k for k in all_keys(eng, t) if targets is None or split_key(k)[1] in targets],
                         timeout_s)]
@@ -186,13 +189,14 @@ class Lake:
 
     def checks(self, table: str | None = None, limit: int | None = None) -> list[dict]:
         """Saved results of verify, newest first: table, status, checked_at, seconds, position, version, and `copies` with
-        the target, status and message of each."""
+        the target, status, message and location of each."""
         from .query.runner import target_label
         from .verify import checks
 
         return [{"table": c.table, "status": c.status, "checked_at": c.checked_at, "seconds": c.seconds,
                  "position": c.position, "version": c.version,
-                 "copies": [{"target": target_label(r["key"]), "status": r["status"], "message": r["message"]}
+                 "copies": [{"target": target_label(r["key"]), "status": r["status"], "message": r["message"],
+                             "location": r.get("location", "")}
                             for r in c.results]}
                 for c in checks.history(self.settings.warehouse, table, limit)]
 

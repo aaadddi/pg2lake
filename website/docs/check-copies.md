@@ -4,9 +4,10 @@ summary: How verify decides that a copy is identical, and what it can't prove.
 ```bash
 pg2lake verify orders                                # every copy, every available engine
 pg2lake verify orders --formats iceberg --engines duckdb
+pg2lake verify orders --replication backup           # the copy of one replication
 ```
 
-Only the copies you choose are read. The Verify page has the same choice, and leaves copies in S3 out until you add them.
+The output names the source and the folder of each copy. Only the copies you choose are read. The Verify page has the same choice, and leaves copies in S3 out until you add them.
 
 Exits 1 on any difference, so it can gate a pipeline. If the only problem is that the source changed after the copy was made, it exits 4.
 

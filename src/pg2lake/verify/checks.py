@@ -84,7 +84,11 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
 
 def save(settings: Settings, table: str, results: list, checked_at: float) -> Check:
     """Save what verify gave for one table (runner.VerifyResult objects), and drop its oldest checks."""
-    check = Check(table, [{"key": r.key, "status": r.status, "message": redact(r.message, settings.dsn, settings.kind)}
+    from ..copies.details import locations
+
+    places = locations(settings, table)                # saved, because a copy can be somewhere else later
+    check = Check(table, [{"key": r.key, "status": r.status, "message": redact(r.message, settings.dsn, settings.kind),
+                           "location": places.get(r.key.rpartition(":")[2], "")}
                           for r in results], checked_at, time.time() - checked_at, *next(((r.position, r.version) for r in results if r.position), ("", None)))
     body = asdict(check)
     del body["id"]
