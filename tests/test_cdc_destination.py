@@ -125,7 +125,7 @@ def test_choosing_a_folder_in_the_setup(src, tmp_path):  # noqa: F811
 
 
 @live
-def test_pages_explain_a_missing_folder(src, tmp_path):  # noqa: F811
+def test_pages_explain_a_missing_folder(src, tmp_path, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"], folder=str(tmp_path / "disk"))
     (tmp_path / "disk").rename(tmp_path / "unplugged")
@@ -133,7 +133,7 @@ def test_pages_explain_a_missing_folder(src, tmp_path):  # noqa: F811
     at = open_page(s, "tables")
     for path in ("tables", "snapshots", "changes", "convert", "storage", "doctor", "query", "benchmark", "replication"):
         go_to(at, path)
-        assert "files of t can't be found" in at.error[0].value and not [b for b in at.button if b.key == "missing_remove"]
+        assert "files of t can't be found" in at.error[0].value and not [b for b in at.button if b.label == "Remove from the list"]
     (tmp_path / "unplugged").rename(tmp_path / "disk")
     click(at, "Check again")
     assert not at.error
@@ -141,6 +141,7 @@ def test_pages_explain_a_missing_folder(src, tmp_path):  # noqa: F811
 
     (tmp_path / "disk").rename(tmp_path / "gone")
     go_to(at, "replication")
+    press(at)
     next(c for c in at.checkbox if c.label.startswith("I understand")).check().run()
     click(at, "Stop replicating")
     assert state.load(s.warehouse) is None and src.slots() == 0

@@ -206,8 +206,11 @@ def set_replica_identity(conn, schema: str, table: str, clause: str) -> None:
 
 
 def restore_replica_identity(conn, schema: str, table: str, clause: str) -> None:
-    """Put back the setting from before replication, unless the table is gone or someone changed it since."""
-    if describe_table(conn, schema, table).identity == "FULL":
+    """Put back the setting from before replication, unless the table is gone or someone changed it since. Also not while
+    another publication has the table, such as another replication's: Postgres would then refuse the application's updates."""
+    shared = conn.execute("SELECT 1 FROM pg_publication_tables WHERE schemaname = %s AND tablename = %s LIMIT 1",
+                          (schema, table)).fetchone()
+    if not shared and describe_table(conn, schema, table).identity == "FULL":
         set_replica_identity(conn, schema, table, clause)
 
 

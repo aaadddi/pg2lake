@@ -72,6 +72,7 @@ Accepted by every command:
 
 | Command | What it does |
 |---|---|
+| `pg2lake cdc list` | Every replication: tables, destination, status, WAL held |
 | `pg2lake cdc check [TABLE...]` | Report prerequisites. Read-only |
 | `pg2lake cdc init TABLE...` | Create publication and slot, take the first snapshot |
 | `pg2lake cdc run` | Apply changes on the interval. `--once` to catch up and exit |
@@ -81,6 +82,8 @@ Accepted by every command:
 | `pg2lake cdc changes TABLE` | List changes. Filter with `--key` or `--snapshot` |
 | `pg2lake cdc set` | Changes `--every`, `--retention` and `--history` |
 | `pg2lake cdc drop` | Remove the publication and slot; keep the copies |
+
+With [several replications](keep-up-to-date.html#several-replications), add `--replication NAME` to say which.
 
 ## Exit codes
 

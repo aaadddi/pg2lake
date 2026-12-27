@@ -1,4 +1,5 @@
-"""The saved CDC pipeline (one per project folder), and its locks: one writer and one runner at a time."""
+"""The saved plan of a replication, and its locks: one writer and one runner at a time. Each replication has a folder of its
+own (connection/workspaces.py), and `warehouse` is always that folder."""
 
 import json
 import sqlite3
@@ -66,7 +67,9 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
 
 
 def load(warehouse: Path) -> Pipeline | None:
-    """The saved pipeline, or None if CDC isn't set up."""
+    """The saved pipeline, or None if CDC isn't set up. Creates nothing."""
+    if not (warehouse / "pg2lake.db").exists():
+        return None
     with _connect(warehouse) as con:
         row = con.execute("SELECT body FROM cdc").fetchone()
     return Pipeline(**json.loads(row[0])) if row else None
@@ -91,6 +94,14 @@ def lock(warehouse: Path, wait_s: float = 0):
     warehouse.mkdir(parents=True, exist_ok=True)
     with _exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
                                             f"{warehouse}; try again when it has finished", wait_s):
+        yield
+
+
+@contextmanager
+def setup_lock(project: Path):
+    """Held while a replication changes which tables Postgres publishes and what it logs about them: replications of the same
+    project can share a table. `project` is the project's warehouse folder."""
+    with _exclusive(project / "cdc-setup.lock", "Another replication is being set up or removed; try again in a moment", 30):
         yield
 
 
@@ -122,7 +133,7 @@ def being_read(warehouse: Path) -> bool:
 def runner(warehouse: Path):
     """Held by `cdc run` for as long as it repeats, so there is one at a time and others can see it."""
     # A moment's wait, because runner_active() takes the lock for an instant.
-    with _exclusive(warehouse / "cdc-runner.lock", "`pg2lake cdc run` is already running for these tables", 2):
+    with _exclusive(warehouse / "cdc-runner.lock", "`pg2lake cdc run` is already running for this replication", 2):
         yield
 
 

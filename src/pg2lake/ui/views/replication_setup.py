@@ -6,11 +6,12 @@ Nothing is created in Postgres before the last button.
 import pandas as pd
 import streamlit as st
 
-from ...cdc import CDC, background, postgres
+from ...cdc import CDC, background, postgres, replications
 from ...cdc.destination import check_unused, prepare, resolve_folder
 from ...cdc.main import DESTINATIONS
 from ...cdc.postgres import Check
-from ...connection.config import Settings
+from ...connection import workspaces
+from ...connection.config import Settings, redact
 from ...copies.formats import FORMATS
 from ...doctor.health import parse_duration, parse_size
 from ...formatting import counted
@@ -23,27 +24,49 @@ STEPS = ["Tables", "Format", "Destination", "Schedule", "First snapshot"]
 PLACES = {"local": "This computer", "s3": "Amazon S3"}
 INTERVALS = {"5s": "Every 5 seconds", "30s": "Every 30 seconds", "60s": "Every minute", "5m": "Every 5 minutes",
              "15m": "Every 15 minutes", "1h": "Every hour", "6h": "Every 6 hours", "1d": "Every day"}
-DEFAULTS = {"tables": [], "format": "iceberg", "destination": "local", "folder": "", "s3_folder": "", "every": "60s", "retention": "1h",
+DEFAULTS = {"name": workspaces.MAIN, "tables": [], "format": "iceberg", "destination": "local", "folder": "", "s3_folder": "", "every": "60s", "retention": "1h",
             "size": "64MB", "start": True}
 
 
-def render(settings: Settings, tables: list[str]) -> None:
-    """The current step, with buttons to move between them."""
+def start_button(tables: list[str], label: str, name: str = "") -> None:
+    """The button that opens the setup, for a new replication or to repeat the one called `name`."""
+    if not tables:
+        st.info("Setting up replication needs the database, which has no tables or can't be reached right now.")
+    elif st.button(label, type="primary"):
+        _forget()
+        if name:
+            st.session_state.cdc_plan = {"name": name, "again": True}
+        _go(0)
+
+
+def _forget() -> None:
+    """Drop the choices of an earlier setup, with their widgets."""
+    for key in ("cdc_step", "cdc_plan", "cdc_checks", "cdc_s3_checked", *(f"cdc_{choice}" for choice in DEFAULTS)):
+        st.session_state.pop(key, None)
+
+
+def _free_name(settings: Settings) -> str:
+    """A name to suggest: "main" for the first, then "replication-2" and so on."""
+    taken = workspaces.every(settings)
+    if not replications.active(settings):
+        return workspaces.MAIN
+    return next(name for n in range(2, len(taken) + 3) if (name := f"replication-{n}") not in taken)
+
+
+def render(settings: Settings, tables: list[str], opened) -> None:
+    """The current step, with buttons to move between them. `opened(name)` is called when the replication is set up."""
     st.caption("Copy tables once, then apply every later insert, update and delete from Postgres's log.")
     # Widgets of earlier steps aren't drawn, and Streamlit forgets those, so choices are kept here.
     # A setup that was open while pg2lake was updated may lack newer choices: those get their default.
-    plan = st.session_state.cdc_plan = {**DEFAULTS, **st.session_state.get("cdc_plan", {})}
-    step = st.session_state.get("cdc_step")
-    if step is None:
-        if not tables:
-            st.info("Setting up replication needs the database, which has no tables or can't be reached right now.")
-        elif st.button("Set up replication", type="primary"):
-            _go(0)
-        return
+    given = st.session_state.get("cdc_plan", {})
+    plan = st.session_state.cdc_plan = {**DEFAULTS, "name": given.get("name") or _free_name(settings), **given}
+    step = st.session_state.cdc_step
 
     st.markdown(" → ".join(f"**{i + 1}\\. {s}**" if i == step else f"{i + 1}\\. {s}" for i, s in enumerate(STEPS)))
     with st.container(border=True):
-        ready = [_tables, _format, _destination, _schedule, _snapshot][step](settings, tables, plan)
+        ready = _name(settings, plan) if step == 0 else True
+        settings = workspaces.workspace(settings, plan["name"])
+        ready = [_tables, _format, _destination, _schedule, _snapshot][step](settings, tables, plan) and ready
         back, forward, _ = st.columns([2, 4, 5])
         if back.button("Back" if step else "Cancel", key="cdc_back"):
             _go(step - 1 if step else None)
@@ -57,13 +80,17 @@ def render(settings: Settings, tables: list[str]) -> None:
                                        folder=_folder_text(plan),
                                        every_s=parse_duration(plan["every"]), retention_s=parse_duration(plan["retention"]),
                                        target_file_size=plan["size"], replace=plan.get("replace", False))
-                    if plan["start"]:
-                        background.start(settings)
             except Exception as e:
                 show_error(e, settings)
                 return
-            for k in ("cdc_step", "cdc_plan", "cdc_checks", "cdc_s3_checked"):
-                st.session_state.pop(k, None)
+            if plan["start"]:
+                try:
+                    with st.spinner("Starting the schedule…"):
+                        background.start(settings)
+                except Exception as e:                # the replication itself is ready: its page has the button
+                    st.session_state.cdc_problem = redact(str(e), settings.dsn, settings.kind)
+            opened(plan["name"])
+            _forget()
             st.rerun()
 
 
@@ -81,6 +108,29 @@ def _seed(plan: dict, name: str, value=None) -> str:
     if key not in st.session_state:
         st.session_state[key] = plan[name] if value is None else value
     return key
+
+
+def _name(settings: Settings, plan: dict) -> bool:
+    """What the replication is called. Returns whether it can be."""
+    if plan.get("again"):
+        st.markdown(f"**{plan['name']}**")
+        return True
+    typed = st.text_input("Name", key=_seed(plan, "name"), help="To tell replications apart, such as backup or s3. Copies of any "
+                          "but “main” are listed under this name on the other pages.").strip()
+    try:
+        workspaces.check_name(typed)
+        if typed in replications.active(settings):
+            raise ValueError(f"There is already a replication called {typed}")
+    except ValueError as error:
+        st.error(str(error))
+        return False
+    if typed != plan["name"]:                   # the default folder has the name in it
+        if plan["folder"] == str(workspaces.workspace(settings, plan["name"]).warehouse):
+            plan["folder"] = ""
+            st.session_state.pop("cdc_folder", None)
+        st.session_state.pop("cdc_s3_checked", None)
+        plan["name"] = typed
+    return True
 
 
 def _tables(settings: Settings, tables: list[str], plan: dict) -> bool:
@@ -231,11 +281,11 @@ def _snapshot(settings: Settings, tables: list[str], plan: dict) -> bool:
     from ...copies.lakehouse import list_tables
 
     folder = resolve_folder(settings, _folder_text(plan))
-    st.markdown(f"- **Tables:** {', '.join(plan['tables'])}\n- **Format:** Iceberg\n- **Destination:** {PLACES[plan['destination']]}, `{folder}`\n"
+    st.markdown(f"- **Name:** {plan['name']}\n- **Tables:** {', '.join(plan['tables'])}\n- **Format:** Iceberg\n- **Destination:** {PLACES[plan['destination']]}, `{folder}`\n"
                 f"- **Snapshots:** {INTERVALS[plan['every']].lower()}")
     st.warning("This creates a publication and a replication slot in your Postgres. From then on Postgres keeps its log "
                "until pg2lake reads it, which can fill its disk if replication is set up but never run. "
-               "**Stop replicating** on the Replication page removes both.")
+               "**Stop replicating** on the replication's page removes both.")
     if changed := _whole_row_tables(settings, plan["tables"]):
         st.info(f"It also sets `REPLICA IDENTITY FULL` on {', '.join(changed)}. No data changes, but updates and deletes on "
                 "those tables write more to Postgres's log. **Stop replicating** puts the setting back.")

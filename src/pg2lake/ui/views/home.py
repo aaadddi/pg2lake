@@ -13,7 +13,7 @@ from dataclasses import replace
 import streamlit as st
 
 from ... import sources
-from ...cdc import state
+from ...cdc import replications
 from ...connection import connections
 from ...connection.config import (
     NoDatabase,
@@ -40,12 +40,12 @@ PROBE_TTL = 20               # and for how long an answer is believed
 
 # ---------------------------------------------------------------- entering and leaving a connection
 
-def open_(settings: Settings, name: str) -> None:
-    """Enter a connection: every page now works on it."""
+def open_(settings: Settings, name: str, stay: bool = False) -> None:
+    """Enter a connection: every page now works on it. `stay`: on the page that is open, instead of Overview."""
     _forget()
     st.session_state.settings, st.session_state.connection_name = settings, name
     st.session_state.lake_generation = st.session_state.get("lake_generation", 0) + 1
-    st.session_state.just_opened = True      # start on Overview, whatever address the browser is at
+    st.session_state.just_opened = not stay  # Overview, whatever address the browser is at
     st.rerun()
 
 
@@ -70,18 +70,15 @@ def name_of(settings: Settings) -> str:
 # ---------------------------------------------------------------- what is known about a connection
 
 def replicated(settings: Settings) -> list[str]:
-    """Tables CDC keeps up to date; [] without creating anything on disk."""
-    if not (settings.warehouse / "pg2lake.db").exists():
-        return []
-    p = state.load(settings.warehouse)
-    return p.tables if p else []
+    """Tables that any replication keeps up to date; [] without creating anything on disk."""
+    return replications.tables(settings)
 
 
 def _copied(settings: Settings) -> int:
     """How many tables have a copy, without creating anything on disk."""
     if not (settings.warehouse / "pg2lake.db").exists():
         return 0
-    return len({c.source_table for c in catalog.current(settings.warehouse)} | {t for t, _ in lakehouse.versions(settings)})
+    return len({c.source_table for c in catalog.current(settings.warehouse)} | {t for _, t, _ in lakehouse.every_version(settings)})
 
 
 def _probe(settings: Settings) -> tuple[bool, str]:
@@ -144,29 +141,34 @@ def _new_connection() -> None:
         _details(view)
 
 
-def _list() -> None:
-    """Every connection with its state, and the "New connection" button."""
-    try:
-        saved = {c.id: c for c in connections.load()}
-    except ValueError as e:
-        st.error(str(e))
-        return
+def items() -> tuple[dict[str, tuple[str, Settings, bool]], dict[str, connections.Connection], str | None]:
+    """({id: (name, settings, locked)} of the connections that aren't archived, every saved one, the id of the one pg2lake
+    was started with). locked: its password has to be typed first. ValueError if the saved list is damaged."""
+    saved = {c.id: c for c in connections.load()}
     start = _start()
     start_id = connections.connection_id(start) if start else None
     passwords = st.session_state.setdefault("passwords", {})
-
-    # id -> (name, settings, locked: its password has to be typed first)
-    items = {i: (c.name, c.settings(passwords.get(i)), c.needs_password and i not in passwords) for i, c in saved.items()}
-    items = {i: v for i, v in items.items() if not saved[i].archived}
+    found = {i: (c.name, c.settings(passwords.get(i)), c.needs_password and i not in passwords) for i, c in saved.items()}
+    found = {i: v for i, v in found.items() if not saved[i].archived}
     if start and not (start_id in saved and saved[start_id].archived):
-        items = {start_id: (saved[start_id].name if start_id in saved else connections.default_name(start), start, False),
-                 **{i: v for i, v in items.items() if i != start_id}}
+        found = {start_id: (saved[start_id].name if start_id in saved else connections.default_name(start), start, False),
+                 **{i: v for i, v in found.items() if i != start_id}}
+    return found, saved, start_id
+
+
+def _list() -> None:
+    """Every connection with its state, and the "New connection" button."""
+    try:
+        shown, saved, start_id = items()
+    except ValueError as e:
+        st.error(str(e))
+        return
 
     head, new = st.columns([4, 1], vertical_alignment="bottom")
     head.title("Connections")
     if message := st.session_state.pop("home_message", None):
         st.success(message)
-    if not items:
+    if not shown:
         with st.container(border=True, horizontal_alignment="center"):
             st.subheader("No connections yet")
             st.caption("Connect a database to copy its tables, compare formats and keep the copies up to date.")
@@ -176,20 +178,20 @@ def _list() -> None:
     new.button("New connection", type="primary", icon=":material/add:", width="stretch", on_click=_show, args=("type",))
 
     with st.spinner("Checking connections…"):
-        answers = _probe_all({i: s for i, (_, s, locked) in items.items() if not locked})
-    clicked = table_with_button([_table_row(name, settings, answers.get(i)) for i, (name, settings, _) in items.items()],
+        answers = _probe_all({i: s for i, (_, s, locked) in shown.items() if not locked})
+    clicked = table_with_button([_table_row(name, settings, answers.get(i)) for i, (name, settings, _) in shown.items()],
                                 "Open", key="connections")
     if clicked is not None:
-        i, (name, settings, locked) = list(items.items())[clicked]
+        i, (name, settings, locked) = list(shown.items())[clicked]
         if locked:
-            _ask_password(i, name, settings)
+            ask_password(i, name, settings)
         else:
             open_(settings, name)
-    for i, (name, _, _) in items.items():
+    for i, (name, _, _) in shown.items():
         if i in answers and not answers[i][0]:
             st.caption(f"{plain(name)} can't be reached: {answers[i][1]}")
     with st.popover("Archive or remove"):
-        _manage_form({i: (name, settings) for i, (name, settings, _) in items.items()}, start_id)
+        _manage_form({i: (name, settings) for i, (name, settings, _) in shown.items()}, start_id)
     _archive([c for c in saved.values() if c.archived])
 
 
@@ -201,8 +203,8 @@ def _table_row(name: str, settings: Settings, answer: tuple[bool, str] | None) -
             "copied": _copied(settings), "replicated": len(replicated(settings))}
 
 
-def _ask_password(i: str, name: str, settings: Settings) -> None:
-    """Ask for the password of a saved connection, then open it."""
+def ask_password(i: str, name: str, settings: Settings, stay: bool = False) -> None:
+    """Ask for the password of a saved connection, then open it, on the same page if `stay`."""
     @st.dialog(f"Open {name}")
     def ask() -> None:
         """The dialog's contents."""
@@ -210,7 +212,7 @@ def _ask_password(i: str, name: str, settings: Settings) -> None:
             password = st.text_input("Password", type="password", key=f"password_{i}",
                                      help="Kept in this browser session only.")
             if st.form_submit_button("Open", type="primary"):
-                _unlock(i, name, settings, password)
+                _unlock(i, name, settings, password, stay)
 
     ask()
 
@@ -256,7 +258,7 @@ def _archive(archived: list[connections.Connection]) -> None:
         st.rerun()
 
 
-def _unlock(i: str, name: str, settings: Settings, password: str) -> None:
+def _unlock(i: str, name: str, settings: Settings, password: str, stay: bool = False) -> None:
     """Open a connection with the password just typed, if the database accepts it."""
     ready = make_settings(settings.dsn, password or None, settings.schema, settings.home, settings.kind)
     ok, why = _probe(ready)
@@ -265,7 +267,7 @@ def _unlock(i: str, name: str, settings: Settings, password: str) -> None:
         return
     st.session_state.passwords[i] = password
     st.session_state.get("probes", {}).pop(i, None)
-    open_(ready, name)
+    open_(ready, name, stay)
 
 
 def _pick_type() -> None:

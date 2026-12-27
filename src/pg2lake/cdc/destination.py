@@ -1,5 +1,5 @@
 """Where replicated tables are written: <folder>/<schema>/<table>, in a folder the user chooses, on this computer or in
-S3. The default is the project's warehouse folder.
+S3. The default is the replication's warehouse folder (connection/workspaces.py).
 
 Only the tables' own files go there. The list of tables, the change log and the saved plan stay in the warehouse. A
 folder on this computer is a Path; one in S3 is the text "s3://bucket/folder".
@@ -9,9 +9,10 @@ from pathlib import Path
 
 from pyiceberg.exceptions import NoSuchTableError
 
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..copies.catalog import is_s3
-from ..copies.lakehouse import get_catalog
+from ..copies.lakehouse import get_catalog, versions
 from ..storage import folders, iceberg_files, s3
 
 
@@ -63,5 +64,9 @@ def check_unused(settings: Settings, folder: Path | str, tables: list[str]) -> N
                 continue
         except (NoSuchTableError, FileNotFoundError):       # no earlier version, or its files are gone
             pass
+        for other in workspaces.every(settings).values():
+            if str(target) in {iceberg_files.plain(place).rpartition("/metadata/")[0] for _, place in versions(other)}:
+                raise ValueError(f"{target} holds the copy that the replication {workspaces.name_of(other)} made. Choose "
+                                 "another folder.")
         if s3.files(target) if is_s3(target) else folders.holds_files(target):
             raise ValueError(f"{target} already has files that don't belong to this project. Choose another folder.")

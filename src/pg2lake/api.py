@@ -67,7 +67,7 @@ class Lake:
         from .copies import catalog, lakehouse
         from .query.engines import open_engines, pick
 
-        copies = (lakehouse.versions(self.settings),
+        copies = (lakehouse.every_version(self.settings),
                   [(c.format, c.source_table, c.location, c.created_at) for c in catalog.current(self.settings.warehouse)])
         if copies != self._copies:
             self.close()
@@ -130,11 +130,23 @@ class Lake:
         self.close()
         return out
 
-    def cdc(self):
-        """Keep Iceberg copies up to date from Postgres's log: check, init, run_once, start, drop (see cdc.CDC)."""
+    def cdc(self, replication: str = "main"):
+        """Keep Iceberg copies up to date from Postgres's log: check, init, run_once, start, drop (see cdc.CDC). There can be
+        several, for example the same tables in two places: give each a name. Those of one called "backup" are the target
+        "iceberg@backup"."""
         from .cdc import CDC
+        from .connection.workspaces import workspace
 
-        return CDC(self.settings)
+        return CDC(workspace(self.settings, replication))
+
+    def replications(self) -> list[dict]:
+        """Every replication that is set up: name, tables, destination, folder, status, last run, log held in Postgres."""
+        from dataclasses import asdict
+
+        from .cdc.replications import listing
+
+        found, problem = listing(self.settings)
+        return [asdict(r) | ({"error": r.error or problem}) for r in found]
 
     def storage(self, table: str | None = None) -> list[dict]:
         """Bytes and number of files per format next to Postgres, per table (see storage.report)."""
@@ -152,21 +164,24 @@ class Lake:
         `status` is matched, outdated (the copy is intact, but the source changed after it was made), different, failed (it
         couldn't be checked) or waiting. A replicated table is first brought up
         to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
-        takes over `timeout_s` seconds, its status is waiting: try again. Every result is saved: see checks()."""
+        takes over `timeout_s` seconds, its status is waiting: try again. `location` is the copy's folder. Every result is saved: see checks()."""
+        from .copies.details import locations
         from .query.runner import all_keys, split_key, target_label, verify_all
 
         eng = self._open(engines)
         have = {t for e in eng.values() for ts in e.targets.values() for t in ts}
         wanted = sorted(have) if tables is None else self._targets(tables)
         out = [{"table": name.split(".", 1)[1], "target": f"{name.split('.', 1)[0]} ({e.label})", "ok": False,
-                "status": "failed", "detail": why, "position": "", "version": None} for e in eng.values() for name, why in e.problems.items()
+                "status": "failed", "detail": why, "position": "", "version": None,
+                "location": locations(self.settings, name.split(".", 1)[1]).get(name.split(".", 1)[0], "")} for e in eng.values() for name, why in e.problems.items()
                if (name.split(".", 1)[1] in wanted or tables is None)
                and (targets is None or name.split(".", 1)[0] in targets)]
         for t in wanted:
             if t not in have and not any(r["table"] == t for r in out):
                 raise ValueError(f"No converted copies of {t}. Convert it first.")
+            where = locations(self.settings, t)
             out += [{"table": t, "target": target_label(r.key), "ok": r.ok, "status": r.status, "detail": r.detail,
-                     "position": r.position, "version": r.version}
+                     "position": r.position, "version": r.version, "location": where.get(split_key(r.key)[1], "")}
                     for r in verify_all(
                         self.settings, eng, t, [k for k in all_keys(eng, t) if targets is None or split_key(k)[1] in targets],
                         timeout_s)]
@@ -174,13 +189,14 @@ class Lake:
 
     def checks(self, table: str | None = None, limit: int | None = None) -> list[dict]:
         """Saved results of verify, newest first: table, status, checked_at, seconds, position, version, and `copies` with
-        the target, status and message of each."""
+        the target, status, message and location of each."""
         from .query.runner import target_label
         from .verify import checks
 
         return [{"table": c.table, "status": c.status, "checked_at": c.checked_at, "seconds": c.seconds,
                  "position": c.position, "version": c.version,
-                 "copies": [{"target": target_label(r["key"]), "status": r["status"], "message": r["message"]}
+                 "copies": [{"target": target_label(r["key"]), "status": r["status"], "message": r["message"],
+                             "location": r.get("location", "")}
                             for r in c.results]}
                 for c in checks.history(self.settings.warehouse, table, limit)]
 
@@ -204,10 +220,11 @@ class Lake:
             raise RuntimeError(r.error)
         return [dict(zip(r.columns, row)) for row in r.rows]
 
-    def doctor(self, table: str, **options) -> dict:
+    def doctor(self, table: str, replication: str = "main", **options) -> dict:
         """Health score, checks and recommendations for an Iceberg table (see doctor.diagnose)."""
+        from .connection.workspaces import workspace
         from .copies import lakehouse
         from .doctor import health
 
-        tbl = lakehouse.open_table(self.settings, table)
+        tbl = lakehouse.open_table(workspace(self.settings, replication), table)
         return health.diagnose(health.gather(tbl, name=table), **options).to_dict()

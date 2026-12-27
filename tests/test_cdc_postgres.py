@@ -15,7 +15,7 @@ import psycopg
 import pytest
 
 import pg2lake
-from pg2lake.cdc import CDC, CDCError, iceberg, postgres, state
+from pg2lake.cdc import CDC, CDCError, iceberg, postgres, replications, state
 
 from s3_server import s3_folder
 
@@ -60,8 +60,8 @@ class Source:
                                 (f"pg2lake_{self.schema}%",)).fetchone()[0]
 
     def close(self):
-        if state.load(self.lake.settings.warehouse):
-            self.cdc.drop()
+        for workspace in replications.active(self.lake.settings).values():
+            CDC(workspace).drop()
         self.lake.close()
         self.con.execute(f"DROP SCHEMA {self.schema} CASCADE")
         self.con.close()

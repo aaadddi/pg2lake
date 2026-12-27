@@ -18,7 +18,7 @@ def press(monkeypatch):
     """Press the button in one row of a table: press(at, row). AppTest can't click inside tables, so the helper that
     reads the click reports it, once."""
     from pg2lake.ui.parts import utils
-    from pg2lake.ui.views import change_list, changes, history, home, snapshots, tables, verify
+    from pg2lake.ui.views import change_list, changes, history, home, replication, snapshots, tables, verify
 
     real, waiting = utils.table_with_button, []
 
@@ -27,7 +27,7 @@ def press(monkeypatch):
         clicked = real(rows, label, key)
         return waiting.pop() if waiting else clicked
 
-    for module in (utils, changes, verify, change_list, history, home, snapshots, tables):
+    for module in (utils, changes, verify, change_list, history, home, replication, snapshots, tables):
         monkeypatch.setattr(module, "table_with_button", table_with_button)
 
     def press_row(at, row=0):

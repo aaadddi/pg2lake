@@ -10,17 +10,22 @@ def cmd_doctor(args) -> None:
     """`pg2lake doctor`: health score and recommendations for each Iceberg table (text or --json)."""
     import json
 
+    from ..connection import workspaces
     from ..copies import lakehouse
     from ..doctor import health
 
     s = get_settings()
-    tables = args.tables or lakehouse.list_tables(s)
+    everywhere = [(workspaces.of_target(s, target), table) for target, table, _ in lakehouse.every_version(s)
+                  if args.replication in (None, workspaces.name_of(workspaces.of_target(s, target)))]
+    tables = [(w, t) for w, t in everywhere if not args.tables or t in args.tables]
+    tables += [(workspaces.workspace(s, args.replication or workspaces.MAIN), t) for t in args.tables or ()
+               if t not in {name for _, name in tables}]             # open_table says that it doesn't exist
     if not tables and not args.json:
         print("No Iceberg tables yet. Make one with `pg2lake sync TABLE`.")
         return
     reports = []
-    for table in tables:
-        facts = health.gather(lakehouse.open_table(s, table), name=table)
+    for workspace, table in tables:
+        facts = health.gather(lakehouse.open_table(workspace, table), name=table)
         reports.append(health.diagnose(
             facts,
             sort_key=args.sort_key,
@@ -30,13 +35,14 @@ def cmd_doctor(args) -> None:
     if args.json:
         if args.apply:
             raise ValueError("--apply prints a human report; run it without --json")
-        print(json.dumps([r.to_dict() for r in reports], indent=2, default=str))
+        print(json.dumps([r.to_dict() | {"replication": workspaces.name_of(w)} for r, (w, _) in zip(reports, tables)],
+                         indent=2, default=str))
         return
 
     marks = {"ok": "✓", "warn": "!", "bad": "✗"}
-    for r in reports:
-        o = r.overview
-        print(f"{r.table}: {r.score}/100   {o['rows']:,} rows, {o['data_files']} files, {human(o['bytes'])}, "
+    for r, (workspace, _) in zip(reports, tables):
+        o, name = r.overview, workspaces.name_of(workspace)
+        print(f"{r.table}{'' if name == workspaces.MAIN else f' ({name})'}: {r.score}/100   {o['rows']:,} rows, {o['data_files']} files, {human(o['bytes'])}, "
               f"partitioning {o['partitioning']}, sort order {o['sort_order']}")
         for c in r.checks:
             pts = f"-{c.penalty:4.1f}/{c.weight:<2}" if c.weight else "   n/a  "
@@ -46,7 +52,7 @@ def cmd_doctor(args) -> None:
             for i, rec in enumerate(r.recommendations, 1):
                 print(f"    {i}. {rec}")
         if args.apply or args.dry_run:
-            _doctor_apply(s, r, args)
+            _doctor_apply(workspace, r, args)
         print()
 
 
@@ -101,6 +107,7 @@ def add_commands(sub) -> None:
     """Add `doctor` to the parser."""
     p = sub.add_parser("doctor", help="health score (0-100) and recommended fixes for lakehouse tables")
     p.add_argument("tables", nargs="*", help="default: all lakehouse tables")
+    p.add_argument("--replication", metavar="NAME", help="only the tables of this replication (default: all)")
     p.add_argument("--sort-key", metavar="COLUMN", help="column to judge clustering on (default: sort order, else partition column)")
     p.add_argument("--small-file-size", default="16MB", help="files under this are small (default 16MB)")
     p.add_argument("--retention", default="5d", help="snapshots older than this can be expired (default 5d)")

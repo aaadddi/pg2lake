@@ -12,6 +12,7 @@ from ...cdc import change_log, history, state
 from ...cdc.change_log import Change
 from ...connection.config import Settings
 from ...formatting import PERIODS, local_time, period_start, shorten, time_ago
+from ..parts.replication_picker import choose
 from ..parts.utils import figures, page_buttons, table_with_button
 from . import change_details
 from .change_details import LABELS, key_text, value_text
@@ -25,6 +26,7 @@ ROW_REQUEST = "history_row_request"         # (table, key) to follow, set by a c
 def render(settings: Settings, open_replication) -> None:
     """The filters, the totals for them, and the changes."""
     st.title("History")
+    settings = choose(settings)
     files = history.change_files(settings.warehouse)
     if not files:
         _nothing_yet(settings, open_replication)

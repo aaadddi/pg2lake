@@ -11,7 +11,7 @@ pg2lake ui
 |---|---|
 | Connections | `--url`, `--kind`, `--schema`. Saved without passwords |
 | Tables | `tables`, `catalog`; columns, rows, one query on the source and copies compared, download per copy |
-| Replication | `cdc check`, `init`, `run`, `set`, `drop` |
+| Replication | `cdc list`, `check`, `init`, `run`, `set`, `drop` |
 | History | `cdc changes`, as a timeline by time frame, type of change, table and row |
 | Snapshots | `cdc snapshot`, `history`; browse the data at each version |
 | Changes | `cdc changes`, with charts, filters and the decoded WAL message |

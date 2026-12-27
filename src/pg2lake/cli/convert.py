@@ -92,7 +92,7 @@ def cmd_sync(args) -> None:
     cmd_register(args)
     if not args.no_verify:
         cmd_verify(argparse.Namespace(tables=args.tables, formats=",".join(["parquet", *_table_formats(args.as_)]),
-                                      engines="duckdb", timeout="60s", just_made=True))
+                                      engines="duckdb", replication=None, timeout="60s", just_made=True))
 
 
 def add_commands(sub) -> None:

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import duckdb
 
 from .. import sources
+from ..connection import workspaces
 from ..connection.config import Settings, redact
 from ..copies.formats import FORMATS
 from ..storage import s3
@@ -43,10 +44,23 @@ def make_key(engine: str, target: str) -> str:
     return target if engine == "duckdb" else f"{engine}:{target}"
 
 
+def format_label(target: str) -> str:
+    """Human label for a target without engine: "Vortex", "Iceberg (Parquet)", or "Iceberg (backup)" for the replication
+    called backup."""
+    _, at, name = target.partition("@")
+    return f"Iceberg ({name})" if at else TARGET_LABELS.get(target) or FORMATS[target].label
+
+
+def in_order(targets) -> list[str]:
+    """Targets in the order they are shown: Iceberg (the main replication first), Delta, then the file formats."""
+    iceberg = sorted((t for t in targets if workspaces.is_iceberg(t)), key=lambda t: (t != "iceberg", t))
+    return iceberg + [t for t in ("delta", *FORMATS) if t in targets]
+
+
 def target_label(key: str) -> str:
     """Human label for a key: "Iceberg (Parquet) · ClickHouse"; DuckDB and Postgres keys have no suffix."""
     engine, target = split_key(key)
-    base = TARGET_LABELS.get(target) or FORMATS[target].label
+    base = format_label(target)
     return base if engine == "duckdb" or target == "postgres" else f"{base} · {ENGINE_LABELS[engine]}"
 
 
@@ -56,10 +70,10 @@ def read_via(key: str) -> str:
     if target == "postgres":
         return "Postgres"
     if engine == "spark":
-        return "Spark " + ("iceberg" if target == "iceberg" else "delta" if target == "delta" else target)
+        return "Spark " + ("iceberg" if workspaces.is_iceberg(target) else target)
     if engine == "clickhouse":
-        return "ClickHouse " + ("icebergLocal" if target == "iceberg" else "file()")
-    if target == "iceberg":
+        return "ClickHouse " + ("icebergLocal" if workspaces.is_iceberg(target) else "file()")
+    if workspaces.is_iceberg(target):
         return "DuckDB iceberg_scan"
     if target == "delta":
         return "DuckDB delta_scan"
@@ -68,11 +82,10 @@ def read_via(key: str) -> str:
 
 def all_keys(engines: dict[str, Engine], table: str | None = None) -> list[str]:
     """Every readable (engine, target) key, optionally only those that have `table`."""
-    order = ["iceberg", "delta", *FORMATS]
     keys = []
     for name, eng in engines.items():
-        for t in order:
-            if t in eng.targets and (table is None or table in eng.targets[t]):
+        for t in in_order(eng.targets):
+            if table is None or table in eng.targets[t]:
                 keys.append(make_key(name, t))
     return keys
 
@@ -227,24 +240,39 @@ def verify_all(settings: Settings, engines: dict[str, Engine], table: str, keys:
 
 def _verify_now(settings: Settings, engines: dict[str, Engine], table: str, keys: list[str],
                 timeout_s: float) -> list[VerifyResult]:
-    """verify_all without saving: at one moment if the table is replicated."""
-    from ..cdc.main import NotReady
-    from ..cdc.moment import replicated, same_moment
+    """verify_all without saving. The copy of each replication is compared at a moment of its own; those made by convert
+    are compared along with the first."""
+    from ..cdc.moment import replicated
 
-    in_iceberg = [split_key(k)[0] for k in keys if split_key(k)[1] == "iceberg"]
-    if not in_iceberg or not replicated(settings, table):
+    live = [t for t in dict.fromkeys(split_key(k)[1] for k in keys)
+            if workspaces.is_iceberg(t) and replicated(workspaces.of_target(settings, t), table)]
+    if not live:
         return _verify(settings, engines, table, keys)
+    found = {}
+    for target in live:
+        together = [k for k in keys if split_key(k)[1] == target or (target == live[0] and split_key(k)[1] not in live)]
+        with_target = _verify_replicated(settings, engines, table, target, together, timeout_s)
+        found |= {r.key: r for r in with_target}
+    return [found[k] for k in keys]
+
+
+def _verify_replicated(settings: Settings, engines: dict[str, Engine], table: str, target: str, keys: list[str],
+                       timeout_s: float) -> list[VerifyResult]:
+    """_verify at a moment that the source and `target`, which is one replication's copy, both show."""
+    from ..cdc.main import NotReady
+    from ..cdc.moment import same_moment
+
     try:
-        with same_moment(settings, table, timeout_s) as moment:
-            for engine in dict.fromkeys(in_iceberg):
-                engines[engine].show_version(table, moment.metadata, moment.version)
+        with same_moment(workspaces.of_target(settings, target), table, timeout_s) as moment:
+            for engine in dict.fromkeys(split_key(k)[0] for k in keys if split_key(k)[1] == target):
+                engines[engine].show_version(target, table, moment.metadata, moment.version)
             return _verify(settings, engines, table, keys, moment)
     except NotReady as e:
         return [VerifyResult(k, WAITING, f"Not compared: {e}. Try again, or allow more than {timeout_s:g} s.") for k in keys]
     except Exception as e:
         why = redact(str(e) or type(e).__name__, settings.dsn, settings.kind)
         failed = {k: VerifyResult(k, FAILED, f"Couldn't be compared: {why}") for k in keys}
-        others = [k for k in keys if split_key(k)[1] != "iceberg"]
+        others = [k for k in keys if split_key(k)[1] != target]
         if others and s3.explain(e):              # S3 being away says nothing about the copies made by convert
             failed.update((r.key, r) for r in _verify(settings, engines, table, others))
         return list(failed.values())

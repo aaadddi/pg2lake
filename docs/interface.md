@@ -6,14 +6,16 @@ Start it with `pg2lake ui`.
   type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. The list is saved in
   `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page. **Archive** hides a
   connection until you restore it; its copies stay, and its replication goes on.
-- **Open** a connection to get the pages below, starting with an **Overview**. For MySQL,
+- **Open** a connection to get the pages below, starting with an **Overview**. The **Source** box at the top right of
+  Overview and Verify shows the database, and switches to another connection without leaving the page. For MySQL,
   the pages that need Postgres say "Coming soon".
 - **Tables:** every table with its number of rows and copies ("≈" marks the database's own estimate, used for large tables).
   **Details** opens one: its columns and first rows, which you can hide, and a **query** field. Run the query on the source
   (Postgres or MySQL), on a copy, or on both: then it says whether the results are the same and how long each took. Below
   are the table's copies, each with its folder, files, first rows, and a download in that format. A copy that is out of
   date is explained there, with a button to update it.
-- **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([cdc.md](cdc.md)).
+- **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([cdc.md](cdc.md)). A table lists every
+  replication with its status; open one for its settings, or make another.
 - **History:** what changed in the replicated tables, newest first. Choose a time frame, the type of change, a table or one row.
 - **Snapshots:** every capture with its time; open one to see the data as it was, or take one now.
 - **Changes:** how much changed, over time and per table. Click through to each change: its time, old and new values, and
@@ -30,7 +32,7 @@ Start it with `pg2lake ui`.
   `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
 - **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts.
-- **Verify:** whether each table's copies were identical when last checked, what was wrong, and every earlier check. To check
+- **Verify:** the source, where each copy is, whether each table's copies were identical when last checked, what was wrong, and every earlier check. To check
   again, choose the copies: those on this computer are chosen at first, and those in S3 only if there are no others.
 - The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and

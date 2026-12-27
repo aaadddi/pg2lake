@@ -12,8 +12,11 @@
   history.py    records of snapshots and change-log files
   change_log.py every change with its old and new values, time, position and original message
   recorder.py   writes the records during a capture, and repairs them after a crash
+  replications.py lists every replication of a connection, and how each is doing
   background.py starts and stops the scheduled run as its own process
   state.py      the saved plan and position (warehouse/pg2lake.db), and the one-writer lock
+
+All of them work on one replication, except replications.py. See connection/workspaces.py.
 
 Design and limits: docs/cdc.md.
 """

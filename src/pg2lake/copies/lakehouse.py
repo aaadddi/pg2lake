@@ -20,6 +20,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.transforms import DayTransform, IdentityTransform, MonthTransform, YearTransform
 
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
 from ..connection.duck import load_extension
@@ -204,6 +205,12 @@ def versions(settings: Settings) -> tuple[tuple[str, str], ...]:
         con.close()
 
 
+def every_version(settings: Settings) -> tuple[tuple[str, str, str], ...]:
+    """(target, table, current metadata file) of the Iceberg tables of every replication of this project. The target is
+    "iceberg", or "iceberg@<name>" (connection/workspaces.py). As cheap as versions()."""
+    return tuple((workspaces.target_of(s), table, place) for s in workspaces.every(settings).values() for table, place in versions(s))
+
+
 def missing_tables(settings: Settings) -> dict[str, str]:
     """Iceberg tables on this computer whose metadata file can't be found -> the table's folder."""
     paths = {table: Path(iceberg_files.plain(location)) for table, location in versions(settings) if not is_s3(location)}
@@ -251,18 +258,18 @@ def table_stats(settings: Settings, table: str) -> dict:
     }
 
 
-def iceberg_view(con: duckdb.DuckDBPyConnection, table: str, metadata_location: str) -> None:
-    """Point the view iceberg.<table> at one version of the table."""
+def iceberg_view(con: duckdb.DuckDBPyConnection, target: str, table: str, metadata_location: str) -> None:
+    """Point the view <target>.<table> at one version of an Iceberg table."""
     metadata = iceberg_files.let_read(con, metadata_location)
-    con.execute("CREATE SCHEMA IF NOT EXISTS iceberg")
-    con.execute(f"""CREATE OR REPLACE VIEW iceberg."{table}" AS SELECT * FROM iceberg_scan('{metadata}')""")
+    con.execute(f'CREATE SCHEMA IF NOT EXISTS "{target}"')
+    con.execute(f"""CREATE OR REPLACE VIEW "{target}"."{table}" AS SELECT * FROM iceberg_scan('{metadata}')""")
 
 
 def _every_copy(settings: Settings, only: str | None) -> list[tuple[str, str, str]]:
     """(target, table, where it is) of every copy, or only this table's: Iceberg, Delta, then the plain formats."""
     from . import catalog
 
-    out = [("iceberg", table, place) for table, place in versions(settings) if only in (None, table)]
+    out = [(target, table, place) for target, table, place in every_version(settings) if only in (None, table)]
     out += [("delta", c.source_table, c.location) for c in catalog.current(settings.warehouse, only, "parquet")
             if not is_s3(c.location) and (Path(c.location) / "_delta_log").exists()]
     return out + [(c.format, c.source_table, c.location) for c in catalog.current(settings.warehouse, only)]
@@ -276,18 +283,21 @@ def open_copy(con: duckdb.DuckDBPyConnection, settings: Settings, target: str, t
     from .export import PART_COL
 
     name = f"{target}.{table}"
-    if target in ("iceberg", "delta"):
-        st = tableformats.status(settings, table, target)
+    in_iceberg = workspaces.is_iceberg(target)
+    if in_iceberg:
+        settings = workspaces.of_target(settings, target)
+    if in_iceberg or target == "delta":
+        st = tableformats.status(settings, table, "iceberg" if in_iceberg else target)
         if not st.ok:
             problems[name] = st.detail
             return False
-    if target == "iceberg":
+    if in_iceberg:
         try:
             load_extension(con, "iceberg")
         except Exception as e:
             problems[name] = f"DuckDB's iceberg extension can't be loaded: {str(e).splitlines()[0]}"
             return False
-        iceberg_view(con, table, pinned or get_catalog(settings).load_table((settings.namespace, table)).metadata_location)
+        iceberg_view(con, target, table, pinned or get_catalog(settings).load_table((settings.namespace, table)).metadata_location)
         return True
     c = catalog.current(settings.warehouse, table, "parquet" if target == "delta" else target)[0]
     con.execute(f'CREATE SCHEMA IF NOT EXISTS "{target}"')
@@ -314,18 +324,19 @@ def open_copy(con: duckdb.DuckDBPyConnection, settings: Settings, target: str, t
     return True
 
 
-def connect_all(settings: Settings, problems: dict | None = None, only: str | None = None, pinned: str | None = None,
-                wanted: set[str] | None = None, waiting: set | None = None
+def connect_all(settings: Settings, problems: dict | None = None, only: str | None = None,
+                pinned: dict[str, str] | None = None, wanted: set[str] | None = None, waiting: set | None = None
                 ) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
 
     Each target gets a schema with views named like the Postgres tables:
       iceberg.<table>            Iceberg tables in the catalog
+      "iceberg@<name>".<table>   those of the replication called <name>
       delta.<table>              Delta tables (the Parquet copy with a _delta_log)
       <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
     Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
     to get {"iceberg.<table>": reason} for them. `only` limits it to one table, and `pinned`
-    is then the metadata file of the Iceberg version to open instead of the current one. `wanted` limits it to these targets.
+    then has the metadata file of the Iceberg version to open instead of the current one, by target. `wanted` limits it to these targets.
     With `waiting` (a set), copies in S3 are listed but not opened, and S3 isn't asked: they are added to the set as
     (target, table), and open_copy() makes their views when they are needed.
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
@@ -343,7 +354,7 @@ def connect_all(settings: Settings, problems: dict | None = None, only: str | No
             continue
         if waiting is not None and is_s3(place):
             waiting.add((target, table))
-        elif not open_copy(con, settings, target, table, problems, pinned):
+        elif not open_copy(con, settings, target, table, problems, (pinned or {}).get(target)):
             continue
         targets.setdefault(target, []).append(table)
     return con, targets

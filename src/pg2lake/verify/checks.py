@@ -38,7 +38,8 @@ class Check:
 
     results     one dict per copy and engine: key, status, message
     checked_at  when it began, in seconds since 1970
-    position    for a replicated table, the place in Postgres's log at which both sides were compared
+    position    for a replicated table, the place in Postgres's log at which both sides were compared. Copies of different
+                replications are compared one after the other; this is the first one's, and each message has its own
     version     the Iceberg version that was read there
     """
     table: str
@@ -83,8 +84,12 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
 
 def save(settings: Settings, table: str, results: list, checked_at: float) -> Check:
     """Save what verify gave for one table (runner.VerifyResult objects), and drop its oldest checks."""
-    check = Check(table, [{"key": r.key, "status": r.status, "message": redact(r.message, settings.dsn, settings.kind)}
-                          for r in results], checked_at, time.time() - checked_at, results[0].position, results[0].version)
+    from ..copies.details import locations
+
+    places = locations(settings, table)                # saved, because a copy can be somewhere else later
+    check = Check(table, [{"key": r.key, "status": r.status, "message": redact(r.message, settings.dsn, settings.kind),
+                           "location": places.get(r.key.rpartition(":")[2], "")}
+                          for r in results], checked_at, time.time() - checked_at, *next(((r.position, r.version) for r in results if r.position), ("", None)))
     body = asdict(check)
     del body["id"]
     with closing(_connect(settings.warehouse)) as con, con:

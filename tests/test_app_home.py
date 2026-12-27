@@ -146,7 +146,7 @@ def test_connect_open_leave_and_unlock(folder, press):
             assert at.dataframe[0].value[["status", "tables"]].values.tolist() == [["Connected", "1"]]
 
             press(at)
-            assert at.title[0].value == "Overview" and "Shop" in at.caption[0].value and at.metric[0].value == "1"
+            assert at.title[0].value == "Overview" and at.selectbox[0].options == ["🐘 Shop"] and at.metric[0].value == "1"
             assert {b.key for b in at.button} >= {f"open_{p}" for p in
                                                   ("Convert", "Replication", "Query", "Benchmark", "Storage", "Doctor")}
             click(at, "open_Convert")
@@ -162,3 +162,45 @@ def test_connect_open_leave_and_unlock(folder, press):
             assert fresh.title[0].value == "Overview"
         finally:
             con.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.mark.skipif(not PG, reason="set PG2LAKE_TEST_CDC_PG or PG2LAKE_TEST_PG to a disposable Postgres")
+def test_switching_the_source_on_a_page(press):
+    """The box at the top right opens another connection, asks for its password first, and stays on the page."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+    from test_app_history import go_to
+
+    password, names = conninfo_to_dict(PG)["password"], {n: f"{n}_{os.getpid()}" for n in ("one", "two")}
+    with psycopg.connect(PG, autocommit=True) as con:
+        try:
+            for name, schema in names.items():
+                con.execute(f"CREATE SCHEMA {schema}; CREATE TABLE {schema}.{name}_t AS SELECT 1 AS id")
+                s = make_settings(PG, schema=schema)
+                connections.add(s, name)
+                with pg2lake.connect(PG, schema=schema, home=s.home) as lake:
+                    lake.convert(f"{name}_t", "orc")
+            one, two = (c.id for c in connections.load())
+            at = app()
+            press(at)
+            at.text_input[0].input(password)
+            click(at, "Open")
+            go_to(at, "verify")
+            assert at.selectbox[0].options == ["🐘 one", "🐘 two"] and at.dataframe[0].value["table"].tolist() == ["one_t"]
+            assert names["one"] in at.caption[0].value.replace("\\", "") and password not in at.caption[0].value
+
+            at.selectbox[0].select(two).run()                          # never opened here: its password is needed
+            assert at.selectbox[0].value == one and at.dataframe[0].value["table"].tolist() == ["one_t"]
+            at.text_input[0].input("wrong")
+            click(at, "Open")
+            assert at.error and at.selectbox[0].value == one
+            at.text_input[0].input(password)
+            click(at, "Open")
+            assert at.title[0].value == "Verify" and at.selectbox[0].value == two
+            assert at.dataframe[0].value["table"].tolist() == ["two_t"]
+            at.selectbox[0].select(one).run()                          # known by now
+            assert at.title[0].value == "Verify" and at.dataframe[0].value["table"].tolist() == ["one_t"]
+            assert not at.text_input
+        finally:
+            for schema in names.values():
+                con.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")

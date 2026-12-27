@@ -137,18 +137,22 @@ def test_nothing_to_choose_is_explained(src):  # noqa: F811
 
 
 @live
-def test_status_shows_a_running_loop_and_the_last_failure(src):  # noqa: F811
+def test_status_shows_a_running_loop_and_the_last_failure(src, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"], every_s=.2)
     s = src.lake.settings
-    assert app(s).metric[0].value == "Not running"
+    at = app(s)
+    assert list(at.dataframe[0].value["status"]) == ["Not running"]
+    press(at)
+    assert at.metric[0].value == "Not running"
     loop = threading.Thread(target=src.cdc.start)
     loop.start()
     try:
         deadline = time.time() + 10
         while not state.runner_active(s.warehouse) and time.time() < deadline:
             time.sleep(.05)
-        assert app(s).metric[0].value == "Running"
+        assert list(app(s).dataframe[0].value["status"]) == ["✓ running"]
+        assert at.run().metric[0].value == "Running"
         with pytest.raises(ValueError, match="already running"):
             src.lake.cdc().start()
     finally:
@@ -158,7 +162,8 @@ def test_status_shows_a_running_loop_and_the_last_failure(src):  # noqa: F811
     src.sql("ALTER TABLE t ADD COLUMN extra int")
     with pytest.raises(CDCError):
         src.cdc.run_once()
-    at = app(s)
+    assert list(app(s).dataframe[0].value["status"]) == ["✗ last run failed"]
+    at.run()
     assert "added extra" in at.error[0].value and at.metric[0].value == "Not running"
 
 

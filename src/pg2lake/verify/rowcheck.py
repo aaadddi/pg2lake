@@ -73,7 +73,7 @@ class RowCheck:
         `targets` are the copies that will be checked (default: all): no other is opened."""
         self.settings, self.table, self.moment = moment.settings if moment else settings, table, moment
         self.problems: dict[str, str] = {}
-        self.con, self.targets = connect_all(settings, self.problems, only=table, pinned=moment and moment.metadata,
+        self.con, self.targets = connect_all(settings, self.problems, only=table, pinned=moment and {moment.target: moment.metadata},
                                               wanted=targets)
         try:
             sources.attach(self.con, self.settings)

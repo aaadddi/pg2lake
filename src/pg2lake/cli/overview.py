@@ -99,18 +99,22 @@ def cmd_storage(args) -> None:
 def cmd_tables(args) -> None:
     """`pg2lake tables`: source size vs the Iceberg copy, file count and partitioning."""
     from .. import sources
+    from ..connection import workspaces
     from ..copies import lakehouse
 
     s = get_settings()
-    lake = set(lakehouse.list_tables(s))
+    lake: dict[str, list] = {}
+    for target, table, _ in lakehouse.every_version(s):
+        lake.setdefault(table, []).append(workspaces.of_target(s, target))
     print(f"{'table':<16}{'source':>12}{'lakehouse':>12}{'files':>7}{'ratio':>8}  partitioning")
     for table in sources.list_tables(s):
         p = sources.table_stats(s, table)
-        if table in lake:
-            l = lakehouse.table_stats(s, table)
+        for workspace in lake.get(table, []):
+            l, name = lakehouse.table_stats(workspace, table), workspaces.name_of(workspace)
             ratio = p["total_bytes"] / l["bytes"] if l["bytes"] else 0
-            print(f"{table:<16}{human(p['total_bytes']):>12}{human(l['bytes']):>12}{l['files']:>7}{ratio:>7.1f}×  {l['partitioning']}")
-        else:
+            print(f"{table:<16}{human(p['total_bytes']):>12}{human(l['bytes']):>12}{l['files']:>7}{ratio:>7.1f}×  {l['partitioning']}"
+                  + ("" if name == workspaces.MAIN else f"  (replication {name})"))
+        if table not in lake:
             print(f"{table:<16}{human(p['total_bytes']):>12}{'—':>12}{'':>7}{'':>8}  (not in lakehouse)")
 
 

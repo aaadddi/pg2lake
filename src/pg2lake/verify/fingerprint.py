@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 
 import duckdb
 
+from ..connection import workspaces
 from ..connection.config import Settings
 from ..copies import catalog
 
@@ -82,6 +83,8 @@ def of_copy(settings: Settings, table: str, target: str) -> tuple[Fingerprint | 
 
 def _conversion(settings: Settings, table: str, target: str) -> catalog.Conversion | None:
     """The conversion a copy comes from: for Iceberg and Delta, the Parquet one whose files were registered."""
+    if workspaces.is_iceberg(target) and target != "iceberg":
+        return None                                  # only replication makes those
     if target not in ("iceberg", "delta"):
         return next(iter(catalog.latest(settings.warehouse, table, target)), None)
     if target == "iceberg" and _made_by_replication(settings, table):

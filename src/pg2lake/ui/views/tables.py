@@ -205,7 +205,7 @@ def _download(duck, copy: Copy) -> None:
     several = "" if len(copy.files) == 1 else f"All {len(copy.files)} files, zipped."
     st.download_button(f"Download {name}", lambda: details.download(duck, copy), file_name=name, on_click="ignore",
                        icon=":material/download:", type="primary", key=f"download_{copy.table}_{copy.format}",
-                       help=DOWNLOAD_NOTES.get(copy.format, several) or None)
+                       help=DOWNLOAD_NOTES.get(copy.format.partition("@")[0], several) or None)
 
 
 def _explain(settings: Settings, copy: Copy, reload_lake: Callable[[], None]) -> None:

@@ -58,6 +58,8 @@ stay at the top.
 | `query/presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `doctor/health.py` | Iceberg table health score from metadata only ([doctor.md](doctor.md)). |
 | `doctor/maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
+| `connection/workspaces.py` | The folder each replication works in, and the name of its copies (`iceberg@backup`). |
+| `cdc/replications.py` | Every replication of a connection, with its status. |
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
 | `cli/main.py` | The `pg2lake` command: puts the commands together, runs one, turns errors into one line. |
 | `cli/convert.py`, `cli/verify.py`, `cli/overview.py`, `cli/doctor.py`, `cli/query.py`, `cli/bench.py`, `cli/config.py`, `cli/ui.py` | The commands: a `cmd_*` function each, and their options in `add_commands()`. |
@@ -67,7 +69,9 @@ stay at the top.
 | `ui/parts/state.py` | What the pages know about the open connection: its tables, the engines, and the copies they can read. |
 | `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
-| `ui/views/replication.py`, `ui/views/replication_setup.py` | Its Replication page: status, schedule and log; and the setup steps. |
+| `ui/views/replication.py`, `ui/views/replication_setup.py` | Its Replication page: the list, and one replication's status, schedule and log; and the setup steps. |
+| `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
+| `ui/parts/replication_picker.py` | The "Replication" field of the History, Snapshots and Changes pages. |
 | `ui/views/tables.py`, `ui/views/table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
 | `ui/views/history.py` | Its History page: the change log as a timeline, with filters. |
 | `ui/views/snapshots.py` | Its Snapshots page: the list, and one snapshot's details. |
@@ -86,6 +90,13 @@ stay at the top.
 The DuckDB engine lists the copies in S3 from the records on this computer (`Engine.in_s3`) and opens one when a query names it
 (`open_copies`). `waiting` holds those not opened yet. A page may not contact S3 before the user opens or chooses something
 there: `test_no_page_uses_s3_before_it_is_asked_to` opens every page and fails if one does.
+
+### One workspace per replication
+
+Everything in `cdc/` works on `settings.warehouse`. The first replication, `main`, uses the project's; every other one gets the
+project's settings with `warehouse/cdc-replications/<name>/` as its warehouse, and so has its own catalog, records, locks and
+change log without any code in `cdc/` knowing about the others. `workspaces.every(settings)` lists them, and code that reads
+Iceberg copies goes through `lakehouse.every_version`, or it only sees the first.
 
 ### Interface pattern
 

@@ -13,12 +13,14 @@ def get_settings() -> Settings:
 
 def parse_targets(text: str | None) -> set[str] | None:
     """--formats / --targets: file formats and table formats (iceberg, delta); None = all."""
+    from ..connection.workspaces import is_iceberg
     from ..copies.formats import parse_formats
 
     if not text or text == "all":
         return None
     names = [n.strip() for n in text.split(",") if n.strip()]
-    table_fmts = {"iceberg", "delta"} & set(names)
+    # "iceberg@backup" is the Iceberg copy of the replication called backup.
+    table_fmts = {n for n in names if n == "delta" or is_iceberg(n)}
     file_fmts = [n for n in names if n not in table_fmts]
     return table_fmts | (set(parse_formats(",".join(file_fmts))) if file_fmts else set())
 

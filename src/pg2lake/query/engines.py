@@ -1,7 +1,8 @@
 """Query engines over the converted copies.
 
 Each engine exposes every copy it can read as `<target>.<table>`, where a target is a file
-format (parquet, orc, ...) or a table format (iceberg, delta), so the same unqualified SQL
+format (parquet, orc, ...) or a table format (iceberg, delta, or iceberg@<name> for the tables of
+another replication than the main one), so the same unqualified SQL
 runs against any target after switching the default schema/database.
 
   duckdb      embedded DuckDB (lakehouse.connect_all): every file format and table format
@@ -22,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 
+from ..connection import workspaces
 from ..connection.config import LOCAL_SPARK, Settings, spark_url
 from ..copies import catalog
 from ..copies.export import PART_COL
@@ -59,13 +61,21 @@ class Engine:
         """Display name of the engine ("DuckDB", "ClickHouse", "Spark")."""
         return ENGINE_LABELS[self.name]
 
-    def _iceberg_here(self) -> list[str]:
-        """The Iceberg tables on this computer. Those in S3 are noted as skipped: only DuckDB reads them."""
-        from ..copies import lakehouse
+    def _iceberg_here(self):
+        """(target, table, PyIceberg table) of the usable Iceberg tables on this computer. The others get their reason in
+        `problems`, and those in S3 in `skipped`: only DuckDB reads them."""
+        from ..copies import lakehouse, tableformats
 
-        in_s3 = lakehouse.in_s3(self.settings)
-        self.skipped |= {f"iceberg.{t}": ONLY_DUCKDB for t in in_s3}
-        return [t for t in lakehouse.list_tables(self.settings) if t not in in_s3]
+        for target, table, place in lakehouse.every_version(self.settings):
+            if catalog.is_s3(place):
+                self.skipped[f"{target}.{table}"] = ONLY_DUCKDB
+                continue
+            workspace = workspaces.of_target(self.settings, target)
+            st = tableformats.status(workspace, table, "iceberg")
+            if not st.ok:
+                self.problems[f"{target}.{table}"] = st.detail
+                continue
+            yield target, table, lakehouse.get_catalog(workspace).load_table((workspace.namespace, table))
 
     def run(self, sql: str, target: str, runs: int = 3, warmup: bool = False, engine_label: str = "") -> RunResult:
         """Run `sql` against `target`: an optional warm-up, then `runs` timed runs, in a RunResult.
@@ -74,7 +84,7 @@ class Engine:
         """
         raise NotImplementedError
 
-    def show_version(self, table: str, metadata_location: str, version: int | None) -> None:
+    def show_version(self, target: str, table: str, metadata_location: str, version: int | None) -> None:
         """Read this version of a replicated Iceberg table from now on."""
         raise NotImplementedError
 
@@ -151,15 +161,15 @@ class DuckDBEngine(Engine):
         read = {(schema.lower() or target, table.lower()) for schema, table in _tables_in(tree)}
         return {(t, name) for t, name in self.in_s3 if (t, name.lower()) in read}
 
-    def show_version(self, table, metadata_location, version):
+    def show_version(self, target, table, metadata_location, version):
         """Point the table's view at the version's metadata file."""
         from ..copies.lakehouse import iceberg_view
 
         with self.lock:
-            if ("iceberg", table) in self.in_s3:
+            if (target, table) in self.in_s3:
                 self._use_s3()
-            iceberg_view(self.con, table, metadata_location)
-            self.waiting.discard(("iceberg", table))
+            iceberg_view(self.con, target, table, metadata_location)
+            self.waiting.discard((target, table))
 
     def close(self):
         """Close the DuckDB connection."""
@@ -242,7 +252,9 @@ class ClickHouseEngine(Engine):
         with self.lock, _fs_root():
             self.session.query("USE default")
             self.session.query("SET session_timezone = 'UTC'")
-            for target in ["iceberg", "delta", *FORMATS]:   # views from an earlier engine on this session
+            old = self.session.query("SELECT name FROM system.databases WHERE startsWith(name, 'iceberg@')", "TabSeparated")
+            others = str(old.bytes(), "utf-8").split() if old.bytes() else []
+            for target in ["iceberg", *others, "delta", *FORMATS]:   # views from an earlier engine on this session
                 self.session.query(f"DROP DATABASE IF EXISTS `{target}`")
 
         for c in catalog.current(settings.warehouse):
@@ -266,27 +278,20 @@ class ClickHouseEngine(Engine):
                        f"SELECT {columns} FROM file({_ch_str(pattern)}, {CLICKHOUSE_FORMATS[c.format]}) "
                        "SETTINGS use_hive_partitioning = 0")
 
-        from ..copies import lakehouse, tableformats
+        for target, name, tbl in self._iceberg_here():
+            self._iceberg_view(target, name, tbl.metadata_location, tbl.current_snapshot().snapshot_id)
 
-        for name in self._iceberg_here():
-            st = tableformats.status(settings, name, "iceberg")
-            if not st.ok:
-                self.problems[f"iceberg.{name}"] = st.detail
-                continue
-            tbl = lakehouse.get_catalog(settings).load_table((settings.namespace, name))
-            self._iceberg_view(name, tbl.metadata_location, tbl.current_snapshot().snapshot_id)
-
-    def _iceberg_view(self, table: str, metadata_location: str, version: int | None) -> None:
+    def _iceberg_view(self, target: str, table: str, metadata_location: str, version: int | None) -> None:
         """A view of one version of an Iceberg table. The version is pinned: if ClickHouse ever picked another metadata.json
         in the folder, the query fails instead of reading a different one."""
         table_dir = Path(metadata_location.removeprefix("file://")).parent.parent
-        self._view("iceberg", table, f"SELECT * FROM icebergLocal({_ch_str(str(table_dir))}) "
+        self._view(target, table, f"SELECT * FROM icebergLocal({_ch_str(str(table_dir))}) "
                                      f"SETTINGS iceberg_snapshot_id = {version}")
 
-    def show_version(self, table, metadata_location, version):
+    def show_version(self, target, table, metadata_location, version):
         """Replace the table's view."""
-        self._iceberg_view(table, metadata_location, version)
-        if why := self.problems.pop(f"iceberg.{table}", None):
+        self._iceberg_view(target, table, metadata_location, version)
+        if why := self.problems.pop(f"{target}.{table}", None):
             raise RuntimeError(why)
 
     def _view(self, target: str, table: str, select: str) -> None:
@@ -416,15 +421,10 @@ class SparkEngine(Engine):
             elif loader:
                 self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p), c.location)
 
-        from ..copies import lakehouse, tableformats
+        from ..copies import tableformats
 
-        for name in self._iceberg_here():
-            st = tableformats.status(settings, name, "iceberg")
-            if not st.ok:
-                self.problems[f"iceberg.{name}"] = st.detail
-                continue
-            meta = lakehouse.get_catalog(settings).load_table((settings.namespace, name)).metadata_location
-            self._add("iceberg", name, lambda m=meta: read.format("iceberg").load(m), meta)
+        for target, name, tbl in self._iceberg_here():
+            self._add(target, name, lambda m=tbl.metadata_location: read.format("iceberg").load(m), tbl.metadata_location)
         for c in catalog.current(settings.warehouse):
             if c.format != "parquet":
                 continue
@@ -459,10 +459,10 @@ class SparkEngine(Engine):
         self._sources.setdefault(target, {})[table] = load
         self.targets.setdefault(target, []).append(table)
 
-    def show_version(self, table, metadata_location, version):
+    def show_version(self, target, table, metadata_location, version):
         """Load the version's metadata file the next time the table is used."""
         with self.lock:
-            self._sources["iceberg"][table] = lambda: self.spark.read.format("iceberg").load(metadata_location)
+            self._sources[target][table] = lambda: self.spark.read.format("iceberg").load(metadata_location)
             self._active = None
 
     def _use(self, target: str) -> None:
