@@ -189,7 +189,7 @@ def test_places_that_cannot_be_used(settings, con, folder, monkeypatch):
     convert(settings, con, folder, "parquet")
     other = Settings(**{**settings.__dict__, "warehouse": settings.home / "other"})
     copy_destination.check_unused(settings, folder, "t", "parquet")                      # its own: fine
-    with pytest.raises(ValueError, match="don't belong to this project"):
+    with pytest.raises(ValueError, match="already has files that this project doesn't use"):
         copy_destination.check_unused(other, folder, "t", "parquet")
     with pytest.raises(ValueError, match="bucket doesn't exist"):
         s3_copies.check("s3://pg2lake-no-such-bucket/x", "parquet", "t")

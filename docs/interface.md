@@ -15,7 +15,7 @@ Start it with `pg2lake ui`.
   are the table's copies, each with its folder, files, first rows, and a download in that format. A copy that is out of
   date is explained there, with a button to update it.
 - **Replication:** keep Iceberg copies up to date from Postgres's log, on a schedule ([cdc.md](cdc.md)). A table lists every
-  replication with its status; open one for its settings, or make another.
+  replication with its status; open one for its settings or to move it to another folder, or make another.
 - **History:** what changed in the replicated tables, newest first. Choose a time frame, the type of change, a table or one row.
 - **Snapshots:** every capture with its time; open one to see the data as it was, or take one now.
 - **Changes:** how much changed, over time and per table. Click through to each change: its time, old and new values, and

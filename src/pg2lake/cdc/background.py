@@ -1,4 +1,4 @@
-"""Starts and stops the scheduled `cdc run` as a process of its own.
+"""Starts and stops the scheduled `cdc run`, and moves to another folder, as processes of their own.
 
 Every replication has its own, so one that has trouble doesn't hold up the others. It must outlive the interface: a closed browser tab or a restarted interface may not stop replication.
 It ends when stop() is called, when CDC is removed, on an error a retry can't fix, or with the computer.
@@ -12,11 +12,13 @@ from pathlib import Path
 
 from ..connection import workspaces
 from ..connection.config import Settings, redact, to_environment
-from . import state
+from . import move_record, state
 
-COMMAND = "import sys; from pg2lake.cli.main import main; main(['cdc', 'run', '--replication', sys.argv[1]])"
+COMMAND = "import sys; from pg2lake.cli.main import main; main(['cdc', *sys.argv[1:]])"
+ORIGIN = "background"                # state.ORIGIN_VARIABLE of a schedule that start() began
 START_TIMEOUT_S = 20
 STOP_TIMEOUT_S = 15
+RESTART_TIMEOUT_S = 300
 
 
 def output_file(settings: Settings) -> Path:
@@ -24,16 +26,26 @@ def output_file(settings: Settings) -> Path:
     return settings.warehouse / "cdc-run.log"
 
 
+def _launch(settings: Settings, output: Path, *arguments: str, **variables: str) -> subprocess.Popen:
+    """Run `pg2lake cdc ...` for this replication as a process that outlives this one."""
+    with output.open("w") as file:
+        # The connection goes through the environment, because arguments are visible in `ps`.
+        return subprocess.Popen([sys.executable, "-c", COMMAND, *arguments, "--replication", workspaces.name_of(settings)],
+                                env={**os.environ, **to_environment(workspaces.project(settings)), **variables},
+                                stdin=subprocess.DEVNULL, stdout=file, stderr=file, start_new_session=True)
+
+
+def _said(settings: Settings, output: Path) -> str:
+    """The end of what a process wrote, without the password."""
+    return redact(output.read_text().strip(), settings.dsn, settings.kind)[-500:]
+
+
 def start(settings: Settings) -> None:
     """Start the scheduled run and wait until it is working. Does nothing if one is running already."""
     if state.runner_active(settings.warehouse):
         return
     state.clear_stop_request(settings.warehouse)
-    with output_file(settings).open("w") as output:
-        # The connection goes through the environment, because arguments are visible in `ps`.
-        process = subprocess.Popen([sys.executable, "-c", COMMAND, workspaces.name_of(settings)],
-                                   env={**os.environ, **to_environment(workspaces.project(settings))},
-                                   stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
+    process = _launch(settings, output_file(settings), "run", **{state.ORIGIN_VARIABLE: ORIGIN})
     deadline = time.monotonic() + START_TIMEOUT_S
     while time.monotonic() < deadline:
         if state.runner_active(settings.warehouse):
@@ -41,16 +53,40 @@ def start(settings: Settings) -> None:
         if process.poll() is not None:
             break
         time.sleep(0.2)
-    message = redact(output_file(settings).read_text().strip(), settings.dsn, settings.kind)
-    raise RuntimeError(f"The scheduled run didn't start. {message[-500:]}")
+    raise RuntimeError(f"The scheduled run didn't start. {_said(settings, output_file(settings))}")
 
 
-def stop(settings: Settings) -> bool:
+def stop(settings: Settings, timeout_s: float = STOP_TIMEOUT_S) -> bool:
     """Ask the scheduled run to end after its current capture. False if it is still busy with that."""
     state.request_stop(settings.warehouse)
-    deadline = time.monotonic() + STOP_TIMEOUT_S
+    deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if not state.runner_active(settings.warehouse):
             return True
         time.sleep(0.2)
     return False
+
+
+def restart(settings: Settings) -> None:
+    """Start the scheduled run again, with what is in this process's environment now, such as an S3 login. Only one that
+    start() began and that is running: one in a terminal belongs to whoever runs it."""
+    origin = settings.warehouse / state.ORIGIN_FILE
+    if state.runner_active(settings.warehouse) and origin.exists() and origin.read_text() == ORIGIN:
+        if stop(settings, RESTART_TIMEOUT_S):
+            start(settings)
+
+
+def start_move(settings: Settings, folder: str, every_s: float, delete_old: bool) -> None:
+    """Move the replication to another folder in a process of its own, and wait until it has begun. How far it is, and how
+    it ended, is in move_record."""
+    output, began = settings.warehouse / "cdc-move.log", time.time()
+    process = _launch(settings, output, "move", f"--folder={folder}", f"--every={every_s}s", *(["--delete-old"] if delete_old else []))
+    deadline = time.monotonic() + START_TIMEOUT_S
+    while time.monotonic() < deadline:
+        ended = process.poll()
+        found = move_record.load(settings.warehouse)
+        if found and found.started_at >= began:
+            return
+        if ended is not None:
+            raise RuntimeError(f"The move didn't start. {_said(settings, output)}")
+        time.sleep(0.2)

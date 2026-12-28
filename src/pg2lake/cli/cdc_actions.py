@@ -3,9 +3,10 @@
 import logging
 import signal
 import sys
+import time
 
 from .. import sources
-from ..cdc import CDC, change_log, history, replications
+from ..cdc import CDC, change_log, history, move_record, replications
 from ..cdc.pgoutput import lsn_to_str
 from ..connection import workspaces
 from ..connection.config import Settings
@@ -13,6 +14,7 @@ from ..doctor.health import parse_duration
 from ..formatting import counted, duration_label, human, local_time
 
 WITH_TABLES = ("check", "init", "changes")       # the actions that take table names
+TELL_EVERY_S = 2                                 # while a move copies files
 
 
 def run(settings: Settings, args) -> None:
@@ -111,6 +113,8 @@ def _status(settings: Settings, args) -> None:
     now = CDC(settings).status()
     print(f"{now['format']} in {now['folder']}, every {now['every_s']:g} s; slot {now['slot']} ({now['slot_state']})")
     print("`cdc run` is running" if now["running"] else "`cdc run` is not running: nothing is applied until it is")
+    if now["move"]:
+        print(f"moving to {now['move']['folder']}: {_progress(now['move'])}")
     if now["last_error"]:
         print(f"✗ last run failed: {now['last_error']['message']}\n"
               f"  Until a run works, Postgres keeps its log: {human(now['held_bytes'])} so far")
@@ -160,6 +164,41 @@ def _set(settings: Settings, args) -> None:
           f"{duration_label(saved.retention_s)}; change log kept for {duration_label(saved.history_s)}")
 
 
+def _move(settings: Settings, args) -> None:
+    """Move the tables to another folder. Ctrl+C cancels it, and leaves everything as it was."""
+    cdc, every_s = CDC(settings), _schedule(args)["every_s"]
+    if args.dry_run:
+        plan = cdc.move_preview(args.folder, every_s)
+        print(f"From {plan.source} to {plan.folder}: {counted(plan.files, 'file')}, {human(plan.bytes)}; then a snapshot every "
+              f"{duration_label(plan.every_s)}\nRows of earlier snapshots don't move. Nothing was changed.")
+        return
+    signal.signal(signal.SIGTERM, lambda *_: move_record.request_cancel(settings.warehouse))
+    said = [0.0]
+
+    def tell(m) -> None:
+        """How far it is, every few seconds."""
+        if time.monotonic() - said[0] > TELL_EVERY_S:
+            said[0] = time.monotonic()
+            print(f"Copying: {_progress(vars(m))}", flush=True)
+
+    try:
+        m = cdc.move(args.folder, every_s, args.delete_old, tell)
+    except KeyboardInterrupt:
+        raise ValueError("The move was cancelled. The tables stay where they were") from None
+    print(f"✓ moved to {m.folder}: {counted(m.files, 'file')}, {human(m.bytes)}; a snapshot every {duration_label(m.every_s)}\n"
+          "Replication continues from the same position. Rows of earlier snapshots didn't move.")
+    if not m.delete_old:
+        print(f"The old files are still in {m.source}. Other tools that read them there need the new address.")
+    elif m.leftovers:
+        print("The old files couldn't be deleted yet: the next runs try again.")
+
+
+def _progress(move: dict) -> str:
+    """How far a move is."""
+    return (f"{move['copied_files']} of {counted(move['files'], 'file')}, {human(move['copied_bytes'])} of "
+            f"{human(move['bytes'])}")
+
+
 def _drop(settings: Settings, args) -> None:
     """Remove the slot and publication; the copies stay."""
     for table in CDC(settings).drop():
@@ -174,4 +213,4 @@ def _schedule(args) -> dict[str, float | None]:
 
 
 ACTIONS = {"check": _check, "init": _init, "run": _run, "status": _status, "snapshot": _snapshot,
-           "history": _history, "changes": _changes, "set": _set, "drop": _drop, "list": _list}
+           "history": _history, "changes": _changes, "set": _set, "move": _move, "drop": _drop, "list": _list}

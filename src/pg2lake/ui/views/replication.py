@@ -23,7 +23,7 @@ from ...formatting import counted, duration_label, human, local_time, shorten, t
 from ...query.runner import target_label
 from ..parts.s3_login import s3_trouble
 from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, show_error, table_with_button
-from . import replication_setup
+from . import replication_move, replication_setup
 from .change_details import LABELS
 
 STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.FAILED: "✗ last run failed",
@@ -100,14 +100,18 @@ def _status(settings: Settings, pipeline: state.Pipeline) -> None:
     st.caption(f"Iceberg copies of {counted(len(pipeline.tables), 'table')}, kept up to date from Postgres's log, "
                f"in `{pipeline.folder or settings.warehouse}`.{copies}")
     _live(settings)
+    moving = replication_move.progress(settings, pipeline)
     if is_s3(pipeline.folder) and pipeline.last_error:
         s3_trouble(pipeline.last_error["message"], "replication_s3_login")
-    _start_or_stop(settings)
+    if moving is None or moving.unfinished:         # after the switch, the move itself restarts the schedule
+        _start_or_stop(settings)
     if problem := st.session_state.pop("cdc_problem", None):
         st.error(problem)
     if message := st.session_state.pop("cdc_message", None):
         st.success(message)
     _settings_form(settings, pipeline)
+    if moving is None:
+        replication_move.section(settings, pipeline)
     _postgres_log(settings)
     _stop_replicating(settings)
 

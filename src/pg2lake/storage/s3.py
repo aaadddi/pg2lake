@@ -320,6 +320,14 @@ def upload(folder: Path, names: list[str], place: str) -> None:
         _each(send, names)
 
 
+def download(place: str, name: str, path: Path) -> None:
+    """Fetch the file `name` below `place`, in pieces."""
+    with (_readable_errors(place), filesystem(place).open_input_stream(f"{_key(place)}/{name}") as source,
+          open(path, "wb") as target):
+        while piece := source.read(BUFFER):
+            target.write(piece)
+
+
 def copy(source: str, target: str, names: dict[str, str]) -> None:
     """Copy files inside S3: {name below `source`: name below `target`}. Nothing passes through this computer."""
     with _readable_errors(target):

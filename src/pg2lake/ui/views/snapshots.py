@@ -94,6 +94,8 @@ def _data_state(settings: Settings, snapshot: Snapshot) -> str:
     """Can the data still be opened?"""
     if snapshot.status == history.RUNNING:
         return "in progress"
+    if any(t.moved for t in snapshot.tables.values()):
+        return "data not moved"
     if set(snapshot.tables) & set(lakehouse.in_s3(settings)):         # S3 isn't asked before the data is opened
         return "data in S3"
     if any(t.version is not None and t.version not in versions.available(settings, name)
@@ -159,6 +161,9 @@ def _snapshot_data(settings: Settings, snapshot: Snapshot) -> None:
     version = snapshot.tables[name].version
     if version is None:
         st.caption("The table was empty.")
+    elif what := snapshot.tables[name].moved:
+        st.caption(("Its rows were deleted with the old folder" if what == history.DELETED else
+                    "Its rows stayed in the old folder") + " when the replication moved. Its changes are still in the log.")
     elif version not in versions.available(settings, name):
         st.caption("This version has expired, so its rows can't be opened. Its changes are still in the log. To keep "
                    "past data longer, change the settings on the Replication page, or take manual snapshots.")

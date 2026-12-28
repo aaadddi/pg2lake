@@ -69,4 +69,4 @@ def check_unused(settings: Settings, folder: Path | str, tables: list[str]) -> N
                 raise ValueError(f"{target} holds the copy that the replication {workspaces.name_of(other)} made. Choose "
                                  "another folder.")
         if s3.files(target) if is_s3(target) else folders.holds_files(target):
-            raise ValueError(f"{target} already has files that don't belong to this project. Choose another folder.")
+            raise ValueError(f"{target} already has files that this project doesn't use. Choose another folder.")

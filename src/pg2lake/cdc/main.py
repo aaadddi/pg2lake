@@ -7,6 +7,7 @@
     cdc.snapshot("before import")  # the same, recorded and kept as a manual snapshot
     cdc.start()                    # run_once() every `every_s` seconds, until stop()
     cdc.configure(every_s=300)     # change the schedule or how long history is kept
+    cdc.move("s3://bucket/cdc")    # keep the tables in another folder from now on
     cdc.drop()                     # remove the publication and slot; the copies stay
 
 This is one replication. A connection can have several, each with a workspace of its own as its settings:
@@ -33,7 +34,7 @@ from ..copies.catalog import is_s3
 from ..copies.lakehouse import list_tables
 from ..doctor.health import parse_size
 from ..storage import s3
-from . import change_log, history, iceberg, postgres, state, versions
+from . import change_log, history, iceberg, move_record, postgres, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
 from .destination import check_unused, prepare, resolve_folder, saved_folder
 from .pgoutput import decode, lsn_to_str
@@ -133,7 +134,7 @@ class CDC:
         target_file_size = target_file_size or DESTINATIONS[place][1]
         if not tables:
             raise CDCError("Name at least one table")
-        _check_schedule(every_s, retention_s, history_s)
+        check_schedule(every_s, retention_s, history_s)
         if bad := [t for t in tables if "/" in t or "\\" in t or '"' in t or t.startswith(".")]:
             raise CDCError(f"Can't replicate {bad[0]!r}: the table name becomes a folder name")
         target_bytes = parse_size(target_file_size)
@@ -183,7 +184,7 @@ class CDC:
                 if is_s3(root):
                     iceberg.upload_snapshots(s, tables, root)
                 for t in tables:
-                    iceberg.create_table(s, t, root, position, target_bytes, keep_versions=_metadata_to_keep(p))
+                    iceberg.create_table(s, t, root, position, target_bytes, keep_versions=metadata_to_keep(p.every_s, p.retention_s))
                 p.state, p.position = "replicating", position
                 state.save(s.warehouse, p)
                 record_first_snapshot(s, rows, captured_at, position, time.perf_counter() - began)
@@ -274,6 +275,7 @@ class CDC:
 
     def _run_noting_errors(self, kind: str, name: str, until: int | None = None, deadline: float | None = None) -> dict:
         """_run, with a failure saved for status()."""
+        self._repair_move()
         s, p = self.settings, self._pipeline()
         try:
             with _s3_explained():
@@ -400,15 +402,46 @@ class CDC:
         """Change the schedule or how long history is kept; None leaves a setting as it is. A running
         start(), in any process, picks the new schedule up within a second or two."""
         with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10):
+            self._repair_move()
             p = self._pipeline()
             p.every_s = p.every_s if every_s is None else every_s
             p.retention_s = p.retention_s if retention_s is None else retention_s
             p.history_s = p.history_s if history_s is None else history_s
-            _check_schedule(p.every_s, p.retention_s, p.history_s)
+            check_schedule(p.every_s, p.retention_s, p.history_s)
             for table in p.tables:
-                iceberg.set_kept_metadata(self.settings, table, _metadata_to_keep(p))
+                iceberg.set_kept_metadata(self.settings, table, metadata_to_keep(p.every_s, p.retention_s))
             state.save(self.settings.warehouse, p)
         return p
+
+    # ---- moving to another folder
+
+    def move(self, folder: str, every_s: float | None = None, delete_old: bool = False, on_progress=None) -> move_record.Move:
+        """Move the tables to another folder, on this computer or "s3://bucket/folder", and go on from the same log position.
+        The replication can keep running; it waits for a moment at the end.
+
+        Rows of earlier snapshots stay behind; with `delete_old` they are deleted with the other old files. `every_s` is
+        kept, or becomes the default of the new place if that is another kind (DESTINATIONS). `on_progress` is called
+        after each file, with what is returned at the end. After an error everything is as it was."""
+        from . import move
+
+        with _s3_explained():
+            return move.move(self.settings, folder, every_s, delete_old, on_progress)
+
+    def move_preview(self, folder: str, every_s: float | None = None):
+        """What move() would copy: source, folder, every_s, files, bytes. An error if it can't be moved there."""
+        from . import move
+
+        with _s3_explained():
+            return move.preview(self.settings, folder, every_s)
+
+    def _repair_move(self) -> None:
+        """Finish or undo a move that was cut short. The caller holds state.lock, so none can begin meanwhile."""
+        from . import move
+
+        if not move_record.active(self.settings.warehouse):
+            move.repair(self.settings)
+
+    # ---- the schedule's loop
 
     def start(self, on_run=None) -> None:
         """Run every `every_s` seconds until stop() is called (from another thread or a signal handler) or
@@ -478,8 +511,15 @@ class CDC:
                 "server_position": lsn_to_str(now), "position": lsn_to_str(p.position), "behind_bytes": max(0, now - p.position),
                 "slot_state": slot["wal_status"] if slot else "missing",
                 "held_bytes": slot["held_bytes"] if slot else 0, "last_run": p.last_run,
-                "last_error": p.last_error, "running": state.runner_active(self.settings.warehouse),
+                "last_error": p.last_error, "move": self._move_under_way(), "running": state.runner_active(self.settings.warehouse),
                 "tables": {t: self._shown_position(t) if look_in_tables else "" for t in p.tables}}
+
+    def _move_under_way(self) -> dict | None:
+        """How far a move to another folder is, if there is one now."""
+        m = move_record.load(self.settings.warehouse)
+        if m is None or not m.unfinished or not move_record.active(self.settings.warehouse):
+            return None
+        return {name: getattr(m, name) for name in ("folder", "files", "copied_files", "bytes", "copied_bytes")}
 
     def _shown_position(self, table: str) -> str:
         """A table's position as text. S3 being away is no error here: how much log Postgres keeps matters most then."""
@@ -494,6 +534,7 @@ class CDC:
         """Remove the publication and slot from Postgres and forget the pipeline. The Iceberg tables
         stay as they are, no longer updated. Returns their names."""
         with state.lock(self.settings.warehouse):
+            self._repair_move()
             p = state.load(self.settings.warehouse)
             if p is None:
                 raise CDCError("CDC is not set up here, so there is nothing to drop.")
@@ -502,13 +543,13 @@ class CDC:
         return p.tables
 
 
-def _check_schedule(every_s: float, retention_s: float, history_s: float) -> None:
+def check_schedule(every_s: float, retention_s: float, history_s: float) -> None:
     """Refuse a schedule that can't work."""
     if every_s <= 0 or retention_s < 0 or history_s < 0:
         raise CDCError("The interval must be above 0, and the times to keep history can't be negative")
 
 
-def _metadata_to_keep(p: state.Pipeline) -> int:
+def metadata_to_keep(every_s: float, retention_s: float) -> int:
     """How many metadata files a table needs, so queries that opened an older one keep working."""
-    return int(p.retention_s / p.every_s) + 20
+    return int(retention_s / every_s) + 20
 

@@ -39,6 +39,7 @@ stay at the top.
 | `storage/s3_login.py` | Which S3 login is used, and choosing another: shared by the interface and `pg2lake s3 login`. |
 | `storage/aws_logins.py` | The AWS logins in `~/.aws`, and signing in through the browser. |
 | `storage/s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
+| `storage/transfer.py` | Copies files between folders on this computer and in S3. |
 | `storage/iceberg_files.py` | An Iceberg table's files, on this computer or in S3: reading, listing and deleting them. |
 | `storage/s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
 | `copies/disk_use.py` | Disk use and number of files per format, next to Postgres. |
@@ -69,7 +70,7 @@ stay at the top.
 | `ui/parts/state.py` | What the pages know about the open connection: its tables, the engines, and the copies they can read. |
 | `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
-| `ui/views/replication.py`, `ui/views/replication_setup.py` | Its Replication page: the list, and one replication's status, schedule and log; and the setup steps. |
+| `ui/views/replication.py`, `replication_setup.py`, `replication_move.py` | Its Replication page: the list, and one replication's status, schedule and log; the setup steps; and moving to another folder. |
 | `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
 | `ui/parts/replication_picker.py` | The "Replication" field of the History, Snapshots and Changes pages. |
 | `ui/views/tables.py`, `ui/views/table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |

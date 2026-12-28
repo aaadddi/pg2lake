@@ -14,6 +14,7 @@ from pathlib import Path
 
 FIRST, SCHEDULED, MANUAL = "first", "scheduled", "manual"
 RUNNING, DONE, INTERRUPTED = "running", "done", "interrupted"
+LEFT, DELETED = "left", "deleted"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cdc_snapshots (
@@ -41,6 +42,7 @@ class TableState:
     """One table in one snapshot.
 
     version   id of the Iceberg version that holds the data; None for a table that was always empty
+    moved     if that version stayed behind when the replication moved to another folder: LEFT or DELETED
     """
     version: int | None = None
     rows: int = 0
@@ -48,6 +50,7 @@ class TableState:
     updates: int = 0
     deletes: int = 0
     truncates: int = 0
+    moved: str = ""
 
     @property
     def changes(self) -> int:
@@ -164,6 +167,22 @@ def delete_snapshots_before(warehouse: Path, captured_before: float) -> None:
     with _database(warehouse) as con:
         con.execute("DELETE FROM cdc_snapshots WHERE captured_at < ? AND NOT keep AND status <> ?",
                     (captured_before, RUNNING))
+
+
+def after_move(warehouse: Path, versions: dict[str, dict], what_happened: str) -> None:
+    """Correct the snapshots after the replication moved (`versions` as in move_record.Move). The version that moved has
+    another id now; the others stayed behind: `what_happened` is LEFT or DELETED. Doing it twice changes nothing more."""
+    with _database(warehouse) as con:
+        for snapshot_id, body in con.execute("SELECT id, body FROM cdc_snapshots").fetchall():
+            fields = json.loads(body)
+            for table, state in fields["tables"].items():
+                ids = versions.get(table)
+                if ids and state["version"] == ids["old"] and ids["old"] is not None:
+                    state["version"] = ids["new"]
+                elif ids and state["version"] in ids["all"]:
+                    state["moved"] = what_happened
+            if (new := json.dumps(fields)) != body:
+                con.execute("UPDATE cdc_snapshots SET body = ? WHERE id = ?", (new, snapshot_id))
 
 
 # ---------------------------------------------------------------- change-log files

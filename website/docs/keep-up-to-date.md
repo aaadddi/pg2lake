@@ -40,6 +40,17 @@ The first is called `main`. `--replication` is only needed when there are severa
 
 Copies are named after their replication: `iceberg` for `main`, `iceberg@backup` for `backup`. Use these names with `--formats` in `query` and `verify`.
 
+## Change the destination
+
+```bash
+pg2lake cdc move --folder s3://my-bucket/lake --dry-run
+pg2lake cdc move --folder s3://my-bucket/lake
+```
+
+Moves the tables to another folder or bucket and continues from the same LSN, without a new snapshot. Replication keeps running while files are copied and pauses briefly at the end. File sizes and row counts are checked before the switch, and a failed or cancelled move changes nothing. In the web UI, open the replication and use **Change destination**.
+
+Rows of earlier snapshots don't move. The old files stay unless you add `--delete-old`.
+
 ## Consistency
 
 1. The slot is created first and exports a snapshot. The initial copy is read in that snapshot, so there is no gap or overlap with the WAL.

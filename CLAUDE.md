@@ -172,6 +172,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   the last removal restores REPLICA IDENTITY. UI: `replication_picker.choose`. Where a copy is: `details.locations`
   (never asks S3; saved with each check). `ui/parts/source_box.py` shows and switches the source. Tests: `tests/test_cdc_several.py`.
 
+- Moving a replication (2026-12-28): `cdc/move.py`, `cdc move`, "Change destination". Copies the current version's data files under
+  `state.reading`, builds a new table on them with `append_data_file` in a scratch catalog (`add_files` refuses files with field
+  ids), then switches `iceberg_tables` for all tables in one SQLite transaction. `move_record.Move` is what `repair` (called by every
+  run) finishes or undoes it from. An emptied table gets one zero-row file: PyIceberg's `inspect` fails without any manifest.
+
 ## Gotchas learned
 - DuckDB's `con.get_table_names` binds the query and refuses `JOIN ... USING`: use `json_serialize_sql` to find a query's tables.
 - A Streamlit form with `clear_on_submit` keeps its values if the page calls `st.rerun()`: empty a secret in the button's `on_click`.
