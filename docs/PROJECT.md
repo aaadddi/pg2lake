@@ -63,7 +63,7 @@ same SQL on the source and on every engine × copy ─▶ results compared, medi
 | Module (`src/pg2lake/`) | Role |
 |---|---|
 | `connection/config.py` | `Settings`; one data folder per database |
-| `sources/` | One module per database kind (`postgres.py`, `mysql.py`), dispatched by `Settings.kind` |
+| `sources/` | One folder per database kind (`postgres/`, `mysql/`), shared files beside them, dispatched by `Settings.kind` |
 | `connection/duck.py` | DuckDB connections and extension loading |
 | `copies/export.py` | Builds the source query, runs the writer, records the conversion |
 | `copies/formats.py` | One writer per file format, atomic swap, measuring, how DuckDB reads each |

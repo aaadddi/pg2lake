@@ -17,7 +17,6 @@ import pyarrow as pa
 from .. import sources
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
-from ..connection.duck import connect_with_source
 from ..copies import formats
 from ..copies.catalog import is_s3
 from ..copies.export import _quote, portable_columns, source_query
@@ -25,12 +24,11 @@ from ..copies.lakehouse import CDC_POSITION as POSITION
 from ..copies.lakehouse import CDC_SOURCE as SOURCE
 from ..copies.lakehouse import drop_table, get_catalog, list_tables, register_table
 from ..copies.lakehouse import versions as versions_now
+from ..sources import logs
 from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
 from .destination import s3_staging, staging_folder, table_folder
-from .pgoutput import lsn_to_int, lsn_to_str
-from .postgres import converter
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
 FILE = "__pg2lake_file"
@@ -38,23 +36,16 @@ FILE = "__pg2lake_file"
 
 # ---------------------------------------------------------------- first snapshot
 
-def write_snapshots(settings: Settings, tables: list[str], folder: Path | str, snapshot: str,
+def write_snapshots(settings: Settings, tables: list[str], folder: Path | str, con: duckdb.DuckDBPyConnection,
                     target_bytes: int) -> dict[str, int]:
-    """Copy each table, as it was in Postgres's exported `snapshot`, to Parquet files in its
+    """Copy each table, as `con` shows it (see sources/logs.py, first_snapshot), to Parquet files in its
     staging folder. Returns rows per table. Nothing existing is touched yet."""
     rows = {}
-    con = connect_with_source(settings)
-    try:
-        # One transaction for all tables. The snapshot has to be adopted before its first query.
-        con.execute("BEGIN")
-        con.execute(f"SELECT * FROM postgres_query('src', 'SET TRANSACTION SNAPSHOT ''{snapshot}''')").fetchall()
-        for t in tables:
-            src = f"src.{_quote(settings.schema)}.{_quote(t)}"
-            convert, _ = portable_columns(con, src, dict(sources.columns(settings, t)))
-            rows[t] = formats.write(con, source_query(src, None, "month", None, convert), "parquet",
-                                    staging_folder(settings, folder, t), target_bytes)
-    finally:
-        con.close()
+    for t in tables:
+        src = f"src.{_quote(settings.schema)}.{_quote(t)}"
+        convert, _ = portable_columns(con, src, dict(sources.columns(settings, t)))
+        rows[t] = formats.write(con, source_query(src, None, "month", None, convert), "parquet",
+                                staging_folder(settings, folder, t), target_bytes)
     return rows
 
 
@@ -92,7 +83,7 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     with tbl.transaction() as tx:
         tx.set_properties({
-            SOURCE: "postgres", POSITION: lsn_to_str(position),
+            SOURCE: settings.kind, POSITION: logs.of(settings).position_text(position),
             "write.target-file-size-bytes": str(target_bytes),
             "write.parquet.compression-codec": "zstd",
             "write.metadata.delete-after-commit.enabled": "true",
@@ -110,7 +101,7 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
 def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool) -> None:
     """Delete what a first snapshot left. `unfinished`: it failed, so in S3 a table that isn't listed yet may have files
     in its own folder too. That folder was empty or its own before (check_unused). S3 being away is no error: this also
-    runs when replication is removed, which must always free Postgres's log."""
+    runs when replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
     if not (is_s3(folder) and unfinished):
@@ -150,7 +141,7 @@ def _read_position(settings: Settings, table: str) -> int:
     if POSITION not in tbl.properties:
         raise ValueError(f"The Iceberg table {table} is no longer the one CDC created. "
                          "Run `pg2lake cdc drop`, then `pg2lake cdc init --replace` to start over.")
-    return lsn_to_int(tbl.properties[POSITION])
+    return logs.of(settings).position_number(tbl.properties[POSITION])
 
 
 def _text_table(columns: list[list], prefix: str) -> pa.Table:
@@ -167,8 +158,9 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
     fields = tbl.schema().fields
     if [f.name for f in fields] != [c[0] for c in columns]:
         raise ValueError(f"The Iceberg table {table} has different columns from the replicated table")
+    source = logs.of(settings)
     layout = change_log.TableLayout([f.name for f in fields], [duckdb_type(f.field_type) for f in fields],
-                                    [converter(t, c[1]) for t, c in zip(types, columns)], key_at)
+                                    [source.converter(t, c[1]) for t, c in zip(types, columns)], key_at)
     tasks = list(tbl.scan().plan_files())
     if any(t.delete_files for t in tasks):
         raise ValueError(f"The Iceberg table {table} has delete files, written by another tool; "
@@ -185,9 +177,9 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
         hit, added, n_rows = rewrite(con, tbl, batch, layout, list(files), write_log)
 
     with tbl.transaction() as tx:
-        tx.set_properties({POSITION: lsn_to_str(end_lsn)})
+        tx.set_properties({POSITION: source.position_text(end_lsn)})
         if hit or added:
-            with tx.update_snapshot(snapshot_properties={POSITION: lsn_to_str(end_lsn)}).overwrite() as snap:
+            with tx.update_snapshot(snapshot_properties={POSITION: source.position_text(end_lsn)}).overwrite() as snap:
                 for path in hit:
                     snap.delete_data_file(files[path])
                 for f in added:

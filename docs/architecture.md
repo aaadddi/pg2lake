@@ -32,9 +32,9 @@ stay at the top.
 | `connection/config_file.py` | The settings file `pg2lake.toml`: finding, checking and creating it (`pg2lake.example.toml` is the template). `cli/config.py` is `pg2lake config`. |
 | `connection/duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
 | `connection/connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
-| `sources/` | One module per database kind, dispatched by `Settings.kind`. `postgres.py`: psycopg connections, read-only, with a statement timeout. `mysql.py`: introspection through DuckDB's `mysql` extension. |
+| `sources/` | One folder per database kind, dispatched by `Settings.kind`; the files beside them are shared. `postgres/source.py`: psycopg connections, read-only, with a statement timeout. `mysql/source.py`: introspection through DuckDB's `mysql` extension. |
 | `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
-| `sources/mysql_query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
+| `sources/mysql/query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
 | `storage/folders.py` | Checks for folders a user chooses. |
 | `storage/s3_login.py` | Which S3 login is used, and choosing another: shared by the interface and `pg2lake s3 login`. |
 | `storage/aws_logins.py` | The AWS logins in `~/.aws`, and signing in through the browser. |
@@ -62,6 +62,7 @@ stay at the top.
 | `connection/workspaces.py` | The folder each replication works in, and the name of its copies (`iceberg@backup`). |
 | `cdc/replications.py` | Every replication of a connection, with its status. |
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
+| `sources/logs.py`, `sources/changes.py`, `sources/postgres/log.py` | What replication needs from a source's log, and Postgres's version of it. See [below](#one-interface-to-a-sources-log). |
 | `cli/main.py` | The `pg2lake` command: puts the commands together, runs one, turns errors into one line. |
 | `cli/convert.py`, `cli/verify.py`, `cli/overview.py`, `cli/doctor.py`, `cli/query.py`, `cli/bench.py`, `cli/config.py`, `cli/ui.py` | The commands: a `cmd_*` function each, and their options in `add_commands()`. |
 | `cli/cdc.py`, `cli/cdc_actions.py` | The options of `pg2lake cdc`, and one function per action. |
@@ -98,6 +99,13 @@ Everything in `cdc/` works on `settings.warehouse`. The first replication, `main
 project's settings with `warehouse/cdc-replications/<name>/` as its warehouse, and so has its own catalog, records, locks and
 change log without any code in `cdc/` knowing about the others. `workspaces.every(settings)` lists them, and code that reads
 Iceberg copies goes through `lakehouse.every_version`, or it only sees the first.
+
+### One interface to a source's log
+
+Replication reaches the source only through the module that `sources/logs.py` picks for `Settings.kind`; its docstring lists what such
+a module provides. Changes arrive as the messages of `sources/changes.py`, and positions are whole numbers that only the module
+turns into text. Postgres is the only kind so far: `sources/postgres/log.py`, on top of `replication.py` (SQL) and `pgoutput.py`
+(message format). `tests/test_cdc_logs.py` fails if other code reaches into the folder of one source. The pages and messages still speak of Postgres.
 
 ### Interface pattern
 

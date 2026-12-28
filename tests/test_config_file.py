@@ -85,7 +85,7 @@ def test_another_process_gets_the_same_settings(folder, monkeypatch):
 def test_mysql_from_the_file(folder):
     (folder / "pg2lake.toml").write_text('[source]\nkind = "mysql"\nurl = "mysql://me@h/shop"\npassword = \'a\\b"c\'\n')
     s = get_settings()
-    assert (s.kind, s.schema) == ("mysql", "shop") and config.sources.mysql._parse(s.dsn)["password"] == 'a\\b"c'
+    assert (s.kind, s.schema) == ("mysql", "shop") and config.sources.mysql.source._parse(s.dsn)["password"] == 'a\\b"c'
 
 
 @pytest.mark.parametrize("text, message", [

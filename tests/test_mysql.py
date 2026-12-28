@@ -15,7 +15,7 @@ import pytest
 
 import pg2lake
 from pg2lake.copies import catalog
-from pg2lake.sources import mysql
+from pg2lake.sources.mysql import source as mysql
 
 URL = os.environ.get("PG2LAKE_TEST_MYSQL")
 pytestmark = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_MYSQL to a disposable MySQL")

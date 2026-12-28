@@ -15,7 +15,8 @@ import psycopg
 import pytest
 
 import pg2lake
-from pg2lake.cdc import CDC, CDCError, iceberg, postgres, replications, state
+from pg2lake.cdc import CDC, CDCError, iceberg, replications, state
+from pg2lake.sources.postgres import replication as postgres
 
 from s3_server import s3_folder
 

@@ -10,10 +10,10 @@ transaction, so it refuses to change anything, also from inside a function.
 import re
 import time
 
-from ..connection.config import Settings, redact
-from ..connection.duck import connect
-from ..query import compare
-from . import mysql
+from ...connection.config import Settings, redact
+from ...connection.duck import connect
+from ...query import compare
+from . import source as mysql
 
 # Strings, quoted names and comments, then single words and characters. Their contents never count as SQL.
 _TOKEN = re.compile(r"""(?P<string>'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")|(?P<name>`(?:[^`]|``)*`)

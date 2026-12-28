@@ -13,7 +13,7 @@ import duckdb
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from .column import Column
+from ..column import Column
 
 LABEL = "Postgres"
 DEFAULT_PORT = 5432
@@ -196,7 +196,7 @@ def distinct_hint(settings, table: str) -> dict[str, int]:
 
 def attach(con: duckdb.DuckDBPyConnection, settings, read_only: bool = True) -> None:
     """ATTACH this Postgres database onto `con` as `src` (DuckDB's postgres_scanner)."""
-    from ..connection.duck import load_extension
+    from ...connection.duck import load_extension
 
     load_extension(con, "postgres")
     mode = ", READ_ONLY" if read_only else ""

@@ -10,7 +10,7 @@ src/pg2lake/
   api.py        the Python API: pg2lake.connect() and Lake
   formatting.py times, sizes and counts as text
   connection/   settings, pg2lake.toml, the saved connections, DuckDB connections
-  sources/      one module per database: postgres.py (psycopg), mysql.py (through DuckDB); queries on a source
+  sources/      one folder per database: postgres/ (psycopg), mysql/ (through DuckDB); queries on a source
   storage/      where files live: a local folder or S3
   copies/       source → any format, Iceberg / Delta registration, the catalog, size and files per format
   verify/       row-by-row check of a copy, its fingerprint, saved results

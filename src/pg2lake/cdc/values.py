@@ -6,7 +6,7 @@ prepare that text or build the SQL expression that converts it.
 
 import pyarrow as pa
 
-from .pgoutput import UNCHANGED
+from ..sources.changes import UNCHANGED
 
 ICEBERG_TO_DUCKDB = {
     "int": "INTEGER", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN",

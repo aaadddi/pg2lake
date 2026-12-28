@@ -56,7 +56,7 @@ def shop(request, tmp_path):
     if not MYSQL:
         pytest.skip("set PG2LAKE_TEST_MYSQL")
     from pg2lake.connection.duck import connect
-    from pg2lake.sources import mysql
+    from pg2lake.sources.mysql import source as mysql
 
     lake = pg2lake.connect(url=MYSQL, schema=name, home=tmp_path, kind="mysql")
     with connect() as con:

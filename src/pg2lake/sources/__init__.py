@@ -1,10 +1,17 @@
 """Source databases pg2lake can read from.
 
-One module per kind (postgres.py, mysql.py today), each implementing the same small contract,
-dispatched by `Settings.kind`. Nothing outside this package needs to know which kind it's
+One folder per kind (postgres/, mysql/ today) with everything that only concerns that database. The files next to them are
+shared:
+
+  logs.py       picks a kind's log module, for replication, and says what each has to provide
+  changes.py    the changes as every log module gives them, and what is known about the source and its log
+  query.py      a query on a source and on its copies, for the Tables page
+  column.py     one column of a table, for display
+
+Each folder's source.py implements the same small contract, dispatched by `Settings.kind`. Nothing outside this package needs to know which kind it's
 talking to: `export.py`, `presets.py`, the CLI and the UI all go through the functions below.
 
-Each `<kind>.py` module provides:
+Each `<kind>/source.py` provides:
     LABEL                               display name, e.g. "Postgres"
     DEFAULT_PORT                        used when a DSN doesn't specify one
     build_dsn(url, password=None) -> str              normalise a URL / key=value string
@@ -22,15 +29,17 @@ Each `<kind>.py` module provides:
     distinct_hint(settings, table) -> dict[str, int]    column -> approx distinct count, {} if unsupported
     attach(con, settings, read_only=True) -> None       ATTACH this source onto a DuckDB connection as `src`
 
-Adding a new kind means adding one module here and one line in SOURCES; nothing else changes.
+Adding a new kind means adding one folder here and one line in SOURCES; for replication also a log.py in it and a line in
+logs.LOGS.
 """
 
-from . import mysql, postgres
 from .column import Column
+from .mysql import source as mysql_source
+from .postgres import source as postgres_source
 
 SOURCES = {
-    "postgres": postgres,
-    "mysql": mysql,
+    "postgres": postgres_source,
+    "mysql": mysql_source,
 }
 
 LABELS = {kind: mod.LABEL for kind, mod in SOURCES.items()}

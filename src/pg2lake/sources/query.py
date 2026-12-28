@@ -22,7 +22,7 @@ from ..connection.config import Settings
 from ..query import compare
 from ..query.compare import MAX_ROWS, RunResult
 from ..query.runner import missing_copies, target_label
-from .mysql_query import run_mysql, to_duckdb_sql
+from .mysql.query import run_mysql, to_duckdb_sql
 
 SOURCE = "source"                        # the place that is the database itself
 QUICK_TABLE_BYTES = 20 << 20             # tables up to this size are counted for a list; larger ones are estimated

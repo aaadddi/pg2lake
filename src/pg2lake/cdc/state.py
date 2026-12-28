@@ -25,23 +25,24 @@ class Busy(ValueError):
 class Pipeline:
     """What is replicated, how, and how far it got.
 
-    columns     table -> [(name, type oid, type modifier)] at the first snapshot
-    types       table -> [format_type() text], in the same order
+    columns     table -> [(name, type id, type modifier)] at the first snapshot
+    types       table -> [the source's type names], in the same order
     keys        table -> positions of the primary key columns; empty if complete rows are compared
-    identities  table -> the REPLICA IDENTITY to put back, for tables where setup turned on FULL
+    slot, publication           what was created in Postgres
+    identities  table -> the REPLICA IDENTITY to put back, for Postgres tables where setup turned on FULL
     folder      where the tables are written; empty for the project's warehouse folder
     every_s      seconds between scheduled snapshots
     retention_s  how long past versions of the data can be opened
     history_s    how long snapshot records and the change log are kept
     state       "snapshot" while the first copy is being made, then "replicating"
-    position    log position confirmed to Postgres
+    position    log position confirmed to the source
     last_error  why the latest run failed ({at, message}); None after a run that worked
     """
-    slot: str
-    publication: str
     columns: dict[str, list]
     types: dict[str, list[str]]
     keys: dict[str, list[int]]
+    slot: str = ""
+    publication: str = ""
     identities: dict[str, str] = field(default_factory=dict)
     format: str = "iceberg"
     destination: str = "local"

@@ -1,7 +1,7 @@
 """MySQL (and MariaDB) as a pg2lake source: connection, introspection and data reading, all
 through DuckDB's `mysql_scanner` extension, attached as `src`.
 
-Unlike Postgres (sources/postgres.py), this needs no separate native client library: once
+Unlike Postgres (sources/postgres/), this needs no separate native client library: once
 attached, DuckDB exposes the server's own `information_schema` as `src.information_schema.*`,
 with each MySQL database showing up as a schema (`src.<database>.<table>`) - the same shape
 as Postgres's `src.<schema>.<table>`, so copies/export.py doesn't need to special-case either kind.
@@ -17,9 +17,9 @@ from urllib.parse import unquote, urlsplit
 
 import duckdb
 
-from ..connection.duck import connect as duckdb_connect
-from ..connection.duck import load_extension
-from .column import Column
+from ...connection.duck import connect as duckdb_connect
+from ...connection.duck import load_extension
+from ..column import Column
 
 LABEL = "MySQL"
 DEFAULT_PORT = 3306
@@ -177,7 +177,7 @@ def without_password(dsn: str) -> str:
 
 
 def redact(text: str, dsn: str) -> str:
-    """Remove the DSN's password from a message, the same way sources.postgres does."""
+    """Remove the DSN's password from a message, the same way sources/postgres/source.py does."""
     text = re.sub(r"""passw(?:or)?d\s*=\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)""", "password=•••", text)
     pw = _parse(dsn).get("password", "")
     for form in (_escape(pw), pw):

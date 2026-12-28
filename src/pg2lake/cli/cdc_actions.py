@@ -7,11 +7,11 @@ import time
 
 from .. import sources
 from ..cdc import CDC, change_log, history, move_record, replications
-from ..cdc.pgoutput import lsn_to_str
 from ..connection import workspaces
 from ..connection.config import Settings
 from ..doctor.health import parse_duration
 from ..formatting import counted, duration_label, human, local_time
+from ..sources import logs
 
 WITH_TABLES = ("check", "init", "changes")       # the actions that take table names
 TELL_EVERY_S = 2                                 # while a move copies files
@@ -137,7 +137,7 @@ def _history(settings: Settings, args) -> None:
     for snapshot in history.snapshots(settings.warehouse, args.limit):
         name = f"  {snapshot.name}" if snapshot.name else ""
         print(f"#{snapshot.id}  {local_time(snapshot.captured_at)}  {snapshot.kind:9}  {counted(snapshot.changes, 'change')}  "
-              f"at {lsn_to_str(snapshot.position)}{name}")
+              f"at {logs.of(settings).position_text(snapshot.position)}{name}")
 
 
 def _changes(settings: Settings, args) -> None:
@@ -146,7 +146,7 @@ def _changes(settings: Settings, args) -> None:
         raise ValueError("`cdc changes` needs one table name")
     for change in change_log.read(settings, args.tables[0], args.snapshot, None, args.key, args.limit):
         print(f"{local_time(change.committed_at)}  {change.operation:8}  key {change.key or '-'}  "
-              f"transaction {change.transaction_id}  at {lsn_to_str(change.lsn)}  snapshot #{change.snapshot_id}")
+              f"transaction {change.transaction_id}  at {logs.of(settings).position_text(change.lsn)}  snapshot #{change.snapshot_id}")
         if change.operation == "update":
             for column in change.changed_columns:
                 print(f"    {column}: {change.before[column]!r} -> {change.after[column]!r}")

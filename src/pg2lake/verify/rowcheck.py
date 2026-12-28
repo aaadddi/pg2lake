@@ -102,9 +102,9 @@ class RowCheck:
     def _adopt_snapshot(self) -> None:
         """Read the source as it was at the moment, for as long as this transaction lasts. It must be the first query."""
         if self.moment:
-            self.con.execute("BEGIN")
-            adopt = f"SET TRANSACTION SNAPSHOT '{self.moment.snapshot}'".replace("'", "''")
-            self.con.execute(f"SELECT * FROM postgres_query('src', '{adopt}')").fetchall()
+            from ..sources import logs
+
+            logs.of(self.settings).adopt(self.con, self.moment.snapshot)
 
     def check(self, target: str) -> tuple[str, str, str]:
         """(MATCHED, OUTDATED, DIFFERENT or FAILED, why, example of rows that differ): does `target`'s copy hold exactly the source's

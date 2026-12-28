@@ -18,7 +18,8 @@ import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
-from pg2lake.sources import mysql, postgres
+from pg2lake.sources.mysql import source as mysql
+from pg2lake.sources.postgres import source as postgres
 
 _spec = importlib.util.spec_from_file_location("load_tpch", Path(__file__).parents[1] / "scripts" / "load_tpch.py")
 load_tpch = importlib.util.module_from_spec(_spec)

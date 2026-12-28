@@ -22,7 +22,7 @@ from psycopg.types.string import TextLoader
 
 from .. import sources
 from ..connection.config import Settings
-from ..sources import postgres as pg
+from ..sources.postgres import source as pg
 
 # Running arbitrary user SQL against the source needs that source's own SQL dialect, so today
 # this only works for Postgres. A MySQL source still converts and verifies (through DuckDB, see
