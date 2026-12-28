@@ -45,7 +45,10 @@ def prepare(conn, schema: str, p) -> None:
 
 
 def undo(conn, schema: str, p) -> None:
-    """Remove the slot and publication, then put the table settings back (after the publication, as in prepare)."""
+    """Remove the slot and publication, then put the table settings back (after the publication, as in prepare).
+    Without a name, plan() never ran, so there is nothing to take back."""
+    if not p.slot:
+        return
     replication.drop(conn, p.slot, p.publication)
     for table, identity in p.identities.items():
         replication.restore_replica_identity(conn, schema, table, identity)
