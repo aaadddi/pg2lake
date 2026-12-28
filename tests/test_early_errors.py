@@ -73,11 +73,12 @@ def test_a_failed_first_conversion_frees_the_folder(settings, monkeypatch):
 
     monkeypatch.setattr(export.sources, "columns", lambda *_: [("id", "integer")])
     monkeypatch.setattr(export, "source_id", lambda _: "first")
+    monkeypatch.setattr(export, "connection_id", lambda _: "1")
     monkeypatch.setattr(export, "_convert", fail)
     with pytest.raises(RuntimeError):
         export.export_table(settings, "t")
-    assert catalog.claim(settings.warehouse, "second")
+    assert catalog.claim(settings.warehouse, "second", "2")
     parquet_copy(settings, "SELECT 1 AS id")
     catalog.release(settings.warehouse)
     with pytest.raises(ValueError, match="already holds copies of second"):
-        catalog.claim(settings.warehouse, "first")
+        catalog.claim(settings.warehouse, "first", "1")

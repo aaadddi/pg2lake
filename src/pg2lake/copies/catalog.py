@@ -75,18 +75,27 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
     return con
 
 
-def claim(warehouse: Path, source: str) -> bool:
-    """Tie this warehouse to one Postgres source ("host:port/db schema"), on its first conversion. True if it was free.
+def claim(warehouse: Path, source: str, connection_id: str) -> bool:
+    """Tie this warehouse to one source, on its first conversion. True if it was free.
 
-    Copies are named after tables only, so converting a second database into the same folder would
-    silently replace the first one's copies. A warehouse from before this check is claimed as it is.
+    Copies are named after tables only, so converting a second database into the same folder would silently replace the
+    first one's copies. `connection_id` (connections.connection_id) says which source it is, its kind included; `source`
+    (config.source_id) is its address, for the message. A note from before the id was saved gets it here if the address is
+    the same, and a warehouse from before there were notes is claimed as it is.
     """
     with _connect(warehouse) as con:
-        con.execute("CREATE TABLE IF NOT EXISTS source (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)")
-        new = con.execute("INSERT OR IGNORE INTO source VALUES (1, ?)", (source,)).rowcount == 1
-        have = con.execute("SELECT name FROM source").fetchone()[0]
-    if have != source:
-        raise ValueError(f"{warehouse.parent} already holds copies of {have}, not {source}. "
+        con.execute("BEGIN IMMEDIATE")                # one process at a time: another may be adding the column
+        con.execute("CREATE TABLE IF NOT EXISTS source (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL, "
+                    "connection_id TEXT)")
+        if "connection_id" not in {c["name"] for c in con.execute("PRAGMA table_info(source)")}:
+            con.execute("ALTER TABLE source ADD COLUMN connection_id TEXT")
+        new = con.execute("INSERT OR IGNORE INTO source (id, name, connection_id) VALUES (1, ?, ?)",
+                          (source, connection_id)).rowcount == 1
+        con.execute("UPDATE source SET connection_id = ? WHERE connection_id IS NULL AND name = ?", (connection_id, source))
+        name, owner = con.execute("SELECT name, connection_id FROM source").fetchone()
+    if owner != connection_id:
+        what = f"copies of {name}, not {source}" if name != source else f"copies of another kind of database at {source}"
+        raise ValueError(f"{warehouse.parent} already holds {what}. "
                          "Use another --home, or leave it out to give each database its own folder.")
     return new
 

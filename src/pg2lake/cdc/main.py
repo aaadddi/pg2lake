@@ -30,6 +30,7 @@ import psycopg
 
 from ..connection import workspaces
 from ..connection.config import Settings, redact, source_id
+from ..connection.connections import connection_id
 from ..copies.catalog import is_s3
 from ..copies.lakehouse import list_tables
 from ..doctor.health import parse_size
@@ -157,7 +158,8 @@ class CDC:
             check_unused(s, root, tables)
             prepare(root)
             project = workspaces.project(s)
-            claimed = [w for w in dict.fromkeys((project.warehouse, s.warehouse)) if catalog.claim(w, source_id(s))]
+            claimed = [w for w in dict.fromkeys((project.warehouse, s.warehouse))
+                       if catalog.claim(w, source_id(s), connection_id(s))]
 
             found = [postgres.describe_table(conn, s.schema, t) for t in tables]
             name = self._name()

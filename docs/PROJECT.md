@@ -341,6 +341,9 @@ one process couldn't be read there, because DuckDB's Vortex reader remembers fil
 empty table had no files). `doctor` on a table that isn't in Iceberg showed a Python error. A registration that failed
 left an Iceberg table without data behind, and every later `pg2lake query` failed because of it.
 
+**Fixed on 2026-12-29:** K19 (a folder's note left out the kind of database, so Postgres and MySQL at the same address, port and
+names looked the same). The note now also holds the connection's id.
+
 ### Fix first
 
 | # | Problem | Evidence | Suggested fix |
@@ -370,7 +373,6 @@ left an Iceberg table without data behind, and every later `pg2lake query` faile
 | K36 | Replicated tables in S3 can only be found through the catalog in `warehouse/` on one computer: without it, the files are there but not which are current |
 | K33 | MySQL: zero dates (`0000-00-00`) become NULL, because no format can store them, and the conversion doesn't say so |
 | K31 | MySQL: the server's host name is never checked against its certificate (a limit of DuckDB's reader), so `verify_identity` is refused |
-| K19 | A folder's source id leaves out the database kind, so Postgres and MySQL on the same host, port and names look the same |
 | K20 | Delta has no min/max for text columns (a delta-rs limit), so string filters can't skip files |
 | K21 | Rewritten Iceberg files were 17% larger, because pyarrow compressed less well than DuckDB |
 | K24 | CDC rewrites whole files, because PyIceberg can't write delete files: one changed row rewrote 68 MB |
