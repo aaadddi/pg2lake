@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .. import sources
 from ..connection.config import Settings, source_id
+from ..connection.connections import connection_id
 from ..connection.duck import connect_with_source
 from ..doctor.health import parse_size
 from ..storage import s3, s3_copies
@@ -144,7 +145,7 @@ def export_table(
     if transform not in TRANSFORMS:
         raise ValueError(f"transform must be one of {', '.join(TRANSFORMS)}")
 
-    claimed = catalog.claim(settings.warehouse, source_id(settings))
+    claimed = catalog.claim(settings.warehouse, source_id(settings), connection_id(settings))
     try:
         return _convert(settings, table, src_types, fmt, target_file_size, partition_by, transform, sort_by, folder)
     except BaseException:
