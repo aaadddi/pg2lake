@@ -13,7 +13,8 @@ from test_app_history import open_page
 from test_cdc_postgres import FILL, S3, SIMPLE, URL, pytestmark, src  # noqa: F401  (src is a fixture)
 
 import pg2lake
-from pg2lake.cdc import CDC, CDCError, iceberg, moment, postgres, state
+from pg2lake.cdc import CDC, CDCError, iceberg, moment, state
+from pg2lake.sources.postgres import replication as postgres
 from pg2lake.cli.main import main
 from pg2lake.connection.config import LOCAL_SPARK, spark_url
 from pg2lake.copies import lakehouse

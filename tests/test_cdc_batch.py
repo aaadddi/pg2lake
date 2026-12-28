@@ -5,7 +5,7 @@ import struct
 import pytest
 
 from pg2lake.cdc.batch import Batch, SchemaChanged
-from pg2lake.cdc.pgoutput import (UNCHANGED, Begin, Commit, Delete, Insert, Relation, Truncate, Update, decode,
+from pg2lake.sources.postgres.pgoutput import (UNCHANGED, Begin, Commit, Delete, Insert, Relation, Truncate, Update, decode,
                                   lsn_to_int, lsn_to_str)
 
 COLS = (("id", 23, -1), ("v", 25, -1), ("big", 25, -1))

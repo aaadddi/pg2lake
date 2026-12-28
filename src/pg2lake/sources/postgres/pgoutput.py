@@ -1,78 +1,16 @@
 """Decoder for pgoutput, Postgres's built-in logical replication format (protocol version 1).
 
 Every message is one row of pg_logical_slot_peek_binary_changes. Values stay as the text Postgres
-sent (converting them needs the column types: see postgres.CONVERTERS). Message layouts:
+sent (converting them needs the column types: see replication.CONVERTERS). Message layouts:
 https://www.postgresql.org/docs/current/protocol-logicalrep-message-formats.html
 """
 
 import struct
-from dataclasses import dataclass
 
+from ..changes import UNCHANGED, Begin, Commit, Delete, Insert, Relation, Truncate, Update
 
 # Postgres counts microseconds from 2000-01-01; everything else here counts from 1970-01-01.
 POSTGRES_EPOCH_US = 946_684_800_000_000
-
-
-class _Unchanged:
-    """Marks a large (TOAST) value that an update didn't change: Postgres leaves it out of the WAL."""
-
-    def __repr__(self) -> str:
-        """Its name, so it is recognised in error messages and logs."""
-        return "UNCHANGED"
-
-
-UNCHANGED = _Unchanged()
-
-
-@dataclass(frozen=True)
-class Begin:
-    """Start of a transaction. The commit time is Postgres's own clock, in microseconds since 1970."""
-    commit_lsn: int
-    commit_time_us: int = 0
-    transaction_id: int = 0
-
-
-@dataclass(frozen=True)
-class Commit:
-    """End of a transaction."""
-    end_lsn: int
-
-
-@dataclass(frozen=True)
-class Relation:
-    """A table's definition, sent before its first change and again after it changes."""
-    id: int
-    schema: str
-    table: str
-    columns: tuple[tuple[str, int, int], ...]     # (name, type oid, type modifier)
-
-
-@dataclass(frozen=True)
-class Insert:
-    """A new row."""
-    relation: int
-    new: list
-
-
-@dataclass(frozen=True)
-class Update:
-    """A changed row."""
-    relation: int
-    old: list | None      # only when the key changed, or with REPLICA IDENTITY FULL
-    new: list
-
-
-@dataclass(frozen=True)
-class Delete:
-    """A removed row."""
-    relation: int
-    old: list             # only the key columns are filled in, unless REPLICA IDENTITY FULL
-
-
-@dataclass(frozen=True)
-class Truncate:
-    """Tables that were emptied."""
-    relations: tuple[int, ...]
 
 
 def lsn_to_int(lsn: str) -> int:

@@ -34,7 +34,8 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from pg2lake.connection.duck import load_extension
-from pg2lake.sources import mysql, postgres
+from pg2lake.sources.mysql import source as mysql
+from pg2lake.sources.postgres import source as postgres
 
 PASSWORD_VARIABLE = "TPCH_PASSWORD"
 CONNECT_SECONDS = 10

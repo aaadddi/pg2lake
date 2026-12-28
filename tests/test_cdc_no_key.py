@@ -6,7 +6,8 @@ import threading
 import psycopg
 import pytest
 
-from pg2lake.cdc import CDCError, change_log, iceberg, postgres, state
+from pg2lake.cdc import CDCError, change_log, iceberg, state
+from pg2lake.sources.postgres import replication as postgres
 from test_cdc_postgres import TYPES, URL, src  # noqa: F401  (src is a fixture)
 
 pytestmark = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")

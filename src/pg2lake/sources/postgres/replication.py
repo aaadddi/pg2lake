@@ -9,12 +9,12 @@ import os
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
 
 import psycopg
 from psycopg import sql
 from psycopg.pq import Format
 
+from ..changes import Check, Table, TooSlow
 from .pgoutput import lsn_to_int, lsn_to_str
 
 LOCK_WAIT_S = 5              # for changing a table's REPLICA IDENTITY
@@ -65,33 +65,6 @@ def connect(settings):
                             ("extra_float_digits", "1"), ("statement_timeout", "0")):
             conn.execute("SELECT set_config(%s, %s, false)", (name, value))
         yield conn
-
-
-@dataclass
-class Check:
-    """One requirement: is it met, and if not, what to do."""
-    name: str
-    ok: bool
-    detail: str
-
-
-@dataclass
-class Table:
-    """A table as replication sees it.
-
-    keys        positions of the primary key columns; empty if complete rows are compared, because there is no
-                key or it isn't stored exactly
-    problems    why it can't be replicated (empty: it can)
-    needs_full  Postgres has to be told to write complete old rows to its log (REPLICA IDENTITY FULL)
-    identity    the current REPLICA IDENTITY, as written in ALTER TABLE, to put it back later
-    """
-    name: str
-    columns: list[tuple[str, int, int]]
-    types: list[str]             # internal type names (int4, _text; "enum" for any enum)
-    keys: list[int]
-    problems: list[str]
-    needs_full: bool = False
-    identity: str = "DEFAULT"
 
 
 def describe_table(conn, schema: str, table: str) -> Table:
@@ -229,10 +202,6 @@ def create_slot(settings, slot: str):
         row = conn.execute(sql.SQL("CREATE_REPLICATION_SLOT {} LOGICAL pgoutput EXPORT_SNAPSHOT").format(
             sql.Identifier(slot))).fetchone()
         yield lsn_to_int(row[1]), row[2]
-
-
-class TooSlow(Exception):
-    """Postgres didn't answer in the time given. The message says what it was waiting for."""
 
 
 @contextmanager

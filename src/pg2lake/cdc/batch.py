@@ -9,7 +9,7 @@ Pure: no database and no files, so the ordering rules can be tested with hand-wr
 
 from dataclasses import dataclass, field
 
-from .pgoutput import UNCHANGED, Begin, Commit, Delete, Insert, Relation, Truncate, Update
+from ..sources.changes import UNCHANGED, Begin, Commit, Delete, Insert, Relation, Truncate, Update
 
 
 class SchemaChanged(Exception):
@@ -31,11 +31,11 @@ class Row:
 
 @dataclass(frozen=True)
 class LogEntry:
-    """Where one change is in Postgres's log.
+    """Where one change is in the source's log.
 
     lsn             position of the change itself
     commit_lsn      position of its transaction's commit
-    commit_time_us  when Postgres committed it, in microseconds since 1970
+    commit_time_us  when the source committed it, in microseconds since 1970
     number          its place inside the transaction, from 1
     raw             the original message, byte for byte
     """

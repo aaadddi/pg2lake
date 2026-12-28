@@ -7,12 +7,12 @@ import streamlit as st
 
 from ...cdc import CDC, history, state, versions
 from ...cdc.history import Snapshot
-from ...cdc.pgoutput import lsn_to_str
 from ...connection.config import Settings
 from ...copies import lakehouse
 from ...formatting import counted, exact_time, local_time, plain, time_ago
-from ..parts.s3_login import show_s3_error
+from ...sources import logs
 from ..parts.replication_picker import choose
+from ..parts.s3_login import show_s3_error
 from ..parts.utils import PAGE_VIEW_KEY, figures, page_buttons, show_error, table_with_button
 
 KINDS = {history.FIRST: "First", history.SCHEDULED: "Scheduled", history.MANUAL: "Manual"}
@@ -126,13 +126,13 @@ def _snapshot_details(settings: Settings, snapshot: Snapshot, open_changes: Call
         except Exception as error:
             show_s3_error(error, settings, "snapshot_s3_login")
     with st.expander("Technical details"):
-        _technical_details(snapshot)
+        _technical_details(settings, snapshot)
 
 
-def _technical_details(snapshot: Snapshot) -> None:
+def _technical_details(settings: Settings, snapshot: Snapshot) -> None:
     """Exact time, position in the log, and the numbers per table."""
     st.markdown(f"**Taken at:** {exact_time(snapshot.captured_at)}, by Postgres's clock  \n"
-                f"**Position in Postgres's log:** `{lsn_to_str(snapshot.position)}`. "
+                f"**Position in Postgres's log:** `{logs.of(settings).position_text(snapshot.position)}`. "
                 "Everything committed before it is included.  \n"
                 f"**Took:** {snapshot.seconds:.1f} s for {counted(snapshot.transactions, 'transaction')}")
     st.dataframe(pd.DataFrame([{

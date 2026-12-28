@@ -192,7 +192,7 @@ pg2lake cdc set --every 15m --retention 1d --history 90d
 - `wal_level = logical` and a free replication slot.
 - A role with `REPLICATION` (or `rds_replication` on Amazon RDS), that owns the tables and may create a publication.
 - Ordinary, logged tables: no partitioned tables, generated columns or active row-level security.
-- Column types whose WAL text converts to exactly what the snapshot stores (`cdc/postgres.py`, `CONVERTERS`). Refused:
+- Column types whose WAL text converts to exactly what the snapshot stores (`sources/postgres/replication.py`, `CONVERTERS`). Refused:
   `interval`, composite and geometric types, ranges, `money`, domains, and arrays other than integer, text and boolean.
 
 A primary key is not needed: see the next section.
@@ -298,6 +298,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 
 ## Tests
 
+- `tests/test_cdc_logs.py`: only the Postgres modules know about Postgres, and each log module is complete.
 - `tests/test_cdc_batch.py`: the decoder and the folding rules, without a database.
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,

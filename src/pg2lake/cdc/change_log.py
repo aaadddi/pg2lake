@@ -13,13 +13,14 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
-from ..connection.config import Settings
+from ..connection.config import DEFAULT_KIND, Settings
 from ..connection.duck import connect as connect_duckdb
 from ..copies.export import _quote
+from ..sources import logs
+from ..sources.changes import Delete, Insert, Truncate, Update
 from . import history
 from .batch import LoggedChange, TableBatch
 from .history import ChangeFile
-from .pgoutput import Delete, Insert, Truncate, Update, decode
 from .values import display_sql, text_array, to_copy_text, typed_sql, unchanged_array
 
 OPERATIONS = ("insert", "update", "delete", "truncate")
@@ -316,13 +317,13 @@ def _to_change(table: str, row: tuple) -> Change:
     return Change(table, snapshot_id, operation, *versions, committed_at, *position)
 
 
-def explain_message(change: Change) -> dict:
+def explain_message(change: Change, kind: str = DEFAULT_KIND) -> dict:
     """The original message, decoded again from its stored bytes: {"message", "old", "new"}.
 
-    old and new are what Postgres itself sent, by column. Shown next to `before` and `after`, which
+    `kind` is the source's. old and new are what it sent itself, by column. Shown next to `before` and `after`, which
     also use the copy, this lets a reader check one against the other.
     """
-    message = decode(change.raw_message)
+    message = logs.get(kind).decode(change.raw_message)
     if isinstance(message, Truncate):
         return {"message": "TRUNCATE", "old": None, "new": None}
     columns = list((change.after or change.before or {}))

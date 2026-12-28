@@ -15,12 +15,12 @@ from psycopg.conninfo import conninfo_to_dict
 
 from ...cdc import CDC, background, history, replications, state
 from ...cdc.batch import LoggedChange
-from ...cdc.pgoutput import lsn_to_str
 from ...connection import workspaces
 from ...connection.config import Settings, redact
 from ...copies.catalog import is_s3
 from ...formatting import counted, duration_label, human, local_time, shorten, time_ago
 from ...query.runner import target_label
+from ...sources import logs
 from ..parts.s3_login import s3_trouble
 from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, show_error, table_with_button
 from . import replication_move, replication_setup
@@ -244,7 +244,7 @@ def _waiting_changes(settings: Settings) -> None:
     st.dataframe(pd.DataFrame([{
         "committed at": local_time(change.entry.commit_time_us / 1e6), "table": table, "change": LABELS[change.operation],
         "row": _row_text(change), "transaction": change.entry.transaction_id,
-        "position": lsn_to_str(change.entry.lsn)} for table, change in waiting]), hide_index=True, width="stretch")
+        "position": logs.of(settings).position_text(change.entry.lsn)} for table, change in waiting]), hide_index=True, width="stretch")
     if len(waiting) >= WAITING_SHOWN:
         st.caption(f"The oldest {WAITING_SHOWN} are shown.")
 

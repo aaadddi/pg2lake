@@ -323,7 +323,7 @@ def _password(settings: Settings) -> str:
 
     if settings.kind == "postgres":
         return str(conninfo_to_dict(settings.dsn)["password"])
-    from ...sources.mysql import _parse
+    from ...sources.mysql.source import _parse
 
     parts = _parse(settings.dsn)
     return parts.get("password")

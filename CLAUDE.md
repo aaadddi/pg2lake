@@ -122,7 +122,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `cdc.main.DESTINATIONS`. `drop` must work while S3 is away. Tests: `tests/test_cdc_s3.py`; all CDC tests with `PG2LAKE_TEST_CDC_S3=1`.
 
 - Tables, History, archive (2026-12-26): New connection is an `st.dialog` driven by `home_view`; `Connection.archived`. The Tables
-  page queries any source kind through `sources/query.py` (MySQL: `sources/mysql_query.py`, sent to the server as written, attached
+  page queries any source kind through `sources/query.py` (MySQL: `sources/mysql/query.py`, sent to the server as written, attached
   *with* a database so names resolve). Kept apart from `compare.LIVE_QUERY_KINDS`: Query and Benchmark stay Postgres only.
   `_same_form` puts source values in the form copies hold: a new type needs a case in `tests/test_source_query.py`.
   `ui/views/history.py` reads the same change log as Changes. A test's `press` needs new modules listed in `tests/conftest.py`.
@@ -177,6 +177,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   ids), then switches `iceberg_tables` for all tables in one SQLite transaction. `move_record.Move` is what `repair` (called by every
   run) finishes or undoes it from. An emptied table gets one zero-row file: PyIceberg's `inspect` fails without any manifest.
 
+- One folder per source (2026-12-29, the user's rule): everything about one database is in `sources/<kind>/`; files directly in
+  `sources/` are shared. `source.py` = connecting and tables, `log.py` = replication (Postgres: over `replication.py`, `pgoutput.py`).
+  `sources/logs.py` = contract, `logs.of(settings)` picks the module; `sources/changes.py` = neutral messages. `cdc/` never imports the
+  folder of a source (`tests/test_cdc_logs.py`). Older entries here name the files' old places. The UI texts still say Postgres.
+
 ## Gotchas learned
 - DuckDB's `con.get_table_names` binds the query and refuses `JOIN ... USING`: use `json_serialize_sql` to find a query's tables.
 - A Streamlit form with `clear_on_submit` keeps its values if the page calls `st.rerun()`: empty a secret in the button's `on_click`.
@@ -187,7 +192,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - DuckDB's `mysql_query` can't be interrupted while MySQL works: the time limit is a `MAX_EXECUTION_TIME` hint (MariaDB ignores it).
 - DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
-  arrays become JSON. A new type goes into `cdc/postgres.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
+  arrays become JSON. A new type goes into `sources/postgres/replication.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
 - Streamlit reloads edited modules in the running UI, so process-wide objects can't live in a module global: the chDB
   session is kept on the `chdb` module. A keyless widget whose default is its own last value drops clicks: give it a key.
 - DuckDB always searches `main` too, whatever `search_path` says: `connect_all` must never create a table's view there, or a
@@ -205,7 +210,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   separate native client needed), but a nested path like `src.shop.information_schema` doesn't: DuckDB catalogs
   don't support nested schemas, query `src.information_schema` directly instead.
 - DuckDB's MySQL reader: only double quotes work in its connection string, and a `?` anywhere starts URL options, so the
-  login goes in a temporary secret (`sources/mysql.py` `attach`). It checks the server's certificate only when both
+  login goes in a temporary secret (`sources/mysql/source.py` `attach`). It checks the server's certificate only when both
   `ssl_ca` and `ssl_mode` are given, and never the host name (tested 2026-12-25). Tested on
   MySQL 8.4 and MariaDB 11. Its defaults change values (`TINYINT(1)` → boolean, `TIMESTAMP` in the server's zone) and
   `verify` can't see it, because it reads through the same settings: `_READER_SETTINGS` turns them off, with

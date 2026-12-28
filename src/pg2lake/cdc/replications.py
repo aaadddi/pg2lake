@@ -4,7 +4,9 @@ from dataclasses import dataclass
 
 from ..connection import workspaces
 from ..connection.config import Settings, redact
-from . import history, postgres, state
+from ..sources import logs
+from ..sources.changes import LogStatus
+from . import history, state
 
 RUNNING, STOPPED, UNFINISHED, FAILED, LOST = "running", "not running", "first snapshot not finished", "last run failed", "log lost"
 
@@ -13,10 +15,10 @@ RUNNING, STOPPED, UNFINISHED, FAILED, LOST = "running", "not running", "first sn
 class Replication:
     """One replication, for a list.
 
-    status       RUNNING, STOPPED, UNFINISHED, FAILED, or LOST: Postgres no longer has the changes, so it must be set up again
+    status       RUNNING, STOPPED, UNFINISHED, FAILED, or LOST: the source no longer has the changes, so it must be set up again
     last_run     when it last read the log, in seconds since 1970; None if it never did
     error        why the last run failed
-    held_bytes   log Postgres keeps for it, which it hasn't read; None if Postgres can't be asked
+    held_bytes   log the source keeps for it, which it hasn't read; None if the source can't be asked
     """
     name: str
     tables: list[str]
@@ -48,22 +50,23 @@ def tables(settings: Settings) -> list[str]:
 
 
 def listing(settings: Settings) -> tuple[list[Replication], str]:
-    """(every active replication, why Postgres couldn't be asked about them, or ""). S3 isn't asked."""
-    found, slots, problem = active(settings), {}, ""
+    """(every active replication, why the source couldn't be asked about them, or ""). S3 isn't asked."""
+    found, source_logs, problem = active(settings), {}, ""
     plans = {name: state.load(s.warehouse) for name, s in found.items()}
     plans = {name: p for name, p in plans.items() if p}                 # one can be removed at this moment
     if plans:
         try:
-            with postgres.connect(settings) as conn:
-                slots = {name: postgres.slot_status(conn, p.slot) for name, p in plans.items()}
+            source = logs.of(settings)
+            with source.connect(settings) as conn:
+                source_logs = {name: source.status(conn, p) for name, p in plans.items()}
         except Exception as e:
             problem = redact(str(e), settings.dsn, settings.kind)
     out = []
     for name, p in plans.items():
-        slot = slots.get(name)
+        log = source_logs.get(name, LogStatus(LogStatus.MISSING, None))
         if p.state != "replicating":
             status = UNFINISHED
-        elif not problem and (slot is None or slot["wal_status"] == "lost"):
+        elif not problem and log.lost:
             status = LOST
         elif p.last_error:
             status = FAILED
@@ -71,5 +74,5 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
             status = RUNNING if state.runner_active(found[name].warehouse) else STOPPED
         out.append(Replication(name, p.tables, p.format, p.destination, p.folder or str(found[name].warehouse), p.every_s, status,
                                p.last_run["at"] if p.last_run else None, p.last_error["message"] if p.last_error else "",
-                               slot["held_bytes"] if slot else None))
+                               log.held_bytes))
     return out, problem

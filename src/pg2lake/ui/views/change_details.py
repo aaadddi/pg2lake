@@ -8,9 +8,10 @@ import streamlit as st
 
 from ...cdc import change_log, history
 from ...cdc.change_log import Change
-from ...cdc.pgoutput import UNCHANGED, lsn_to_str
 from ...connection.config import Settings
 from ...formatting import exact_time, local_time
+from ...sources import logs
+from ...sources.changes import UNCHANGED
 
 LABELS = {"insert": "Inserted", "update": "Updated", "delete": "Deleted", "truncate": "Table emptied"}
 
@@ -74,17 +75,18 @@ def _values(change: Change) -> None:
 def _log_entry(settings: Settings, change: Change) -> None:
     """The evidence: Postgres's times and positions, and its original message."""
     snapshot = history.snapshot(settings.warehouse, change.snapshot_id)
+    position_text = logs.of(settings).position_text
     captured = exact_time(snapshot.captured_at) if snapshot else "its record has expired"
     st.dataframe(pd.DataFrame([
         ("Committed at (Postgres's clock)", exact_time(change.committed_at)),
         ("Transaction", str(change.transaction_id)),
         ("Change number in the transaction", str(change.number)),
-        ("Position in the log", lsn_to_str(change.lsn)),
-        ("Position of the commit", lsn_to_str(change.commit_lsn)),
+        ("Position in the log", position_text(change.lsn)),
+        ("Position of the commit", position_text(change.commit_lsn)),
         (f"Captured in snapshot #{change.snapshot_id}", captured),
     ], columns=["", "value"]), hide_index=True, width="stretch")
 
-    sent = change_log.explain_message(change)
+    sent = change_log.explain_message(change, settings.kind)
     st.markdown(f"**What Postgres sent: {sent['message']}**")
     st.caption("Decoded just now from the original message, which is stored byte for byte. " + (
         "Postgres sends the new values, and only the key of a deleted row. The old values shown in \"before\" come from "
@@ -97,16 +99,17 @@ def _log_entry(settings: Settings, change: Change) -> None:
                                    for c in columns]), hide_index=True, width="stretch")
     st.caption("Original message (hexadecimal)")
     st.code(change.raw_message.hex(" "), language=None, wrap_lines=True)
-    st.download_button("Download this log entry", _as_json(change), file_name=f"{change.table}-{lsn_to_str(change.lsn)}.json"
+    st.download_button("Download this log entry", _as_json(settings, change), file_name=f"{change.table}-{position_text(change.lsn)}.json"
                        .replace("/", "-"), mime="application/json", on_click="ignore")
 
 
-def _as_json(change: Change) -> str:
+def _as_json(settings: Settings, change: Change) -> str:
     """The whole log entry as JSON, to keep or hand on."""
+    position_text = logs.of(settings).position_text
     return json.dumps({
         "table": change.table, "operation": change.operation, "key": change.key, "old_key": change.old_key,
         "before": change.before, "after": change.after, "committed_at": change.committed_at.isoformat(),
         "transaction_id": change.transaction_id, "number_in_transaction": change.number,
-        "lsn": lsn_to_str(change.lsn), "commit_lsn": lsn_to_str(change.commit_lsn), "snapshot": change.snapshot_id,
+        "lsn": position_text(change.lsn), "commit_lsn": position_text(change.commit_lsn), "snapshot": change.snapshot_id,
         "original_message_hex": change.raw_message.hex(),
     }, indent=2, ensure_ascii=False)

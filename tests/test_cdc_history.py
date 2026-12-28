@@ -9,8 +9,9 @@ from datetime import UTC, datetime
 import pytest
 from test_cdc_postgres import FILL, SIMPLE, TYPES, URL, src  # noqa: F401  (src is a fixture)
 
-from pg2lake.cdc import CDCError, background, change_log, history, iceberg, postgres, state, versions
-from pg2lake.cdc.pgoutput import UNCHANGED
+from pg2lake.cdc import CDCError, background, change_log, history, iceberg, state, versions
+from pg2lake.sources.postgres import replication as postgres
+from pg2lake.sources.postgres.pgoutput import UNCHANGED
 
 pytestmark = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 

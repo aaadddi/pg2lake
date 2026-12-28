@@ -1,8 +1,6 @@
 """Change data capture: one full copy of each table, then every later change from the source's log.
 
   main.py       CDC: check, init (first snapshot), run_once / snapshot / start / stop, configure, status, drop
-  postgres.py   the Postgres connector: checks, publication, replication slot, reading the WAL
-  pgoutput.py   decodes Postgres's logical replication messages
   batch.py      folds a stream of changes into the final state of each primary key
   iceberg.py    creates the Iceberg table from the snapshot and applies a batch to it
   destination.py the folder the tables are written to: checks, and the paths in it
@@ -18,6 +16,7 @@
   background.py starts and stops the scheduled run, and starts moves, as processes of their own
   state.py      the saved plan and position (warehouse/pg2lake.db), and the one-writer lock
 
+None of them knows which database the source is: that is behind sources/logs.py. tests/test_cdc_logs.py checks it.
 All of them work on one replication, except replications.py. See connection/workspaces.py.
 
 Design and limits: docs/cdc.md.

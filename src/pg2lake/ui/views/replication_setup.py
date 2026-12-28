@@ -6,15 +6,16 @@ Nothing is created in Postgres before the last button.
 import pandas as pd
 import streamlit as st
 
-from ...cdc import CDC, background, postgres, replications
+from ...cdc import CDC, background, replications
 from ...cdc.destination import check_unused, prepare, resolve_folder
 from ...cdc.main import DESTINATIONS
-from ...cdc.postgres import Check
 from ...connection import workspaces
 from ...connection.config import Settings, redact
 from ...copies.formats import FORMATS
 from ...doctor.health import parse_duration, parse_size
 from ...formatting import counted
+from ...sources import logs
+from ...sources.changes import Check
 from ...storage import s3
 from ..parts.folder_picker import folder_input
 from ..parts.s3_login import s3_login, version
@@ -167,9 +168,10 @@ def _tables(settings: Settings, tables: list[str], plan: dict) -> bool:
 
 
 def _whole_row_tables(settings: Settings, tables: list[str]) -> list[str]:
-    """Those of the tables whose Postgres settings the first snapshot will change (see postgres.Table.needs_full)."""
-    with postgres.connect(settings) as conn:
-        return [t for t in tables if postgres.describe_table(conn, settings.schema, t).needs_full]
+    """Those of the tables whose Postgres settings the first snapshot will change (see changes.Table.needs_full)."""
+    source = logs.of(settings)
+    with source.connect(settings) as conn:
+        return [t for t in tables if source.describe_table(conn, settings.schema, t).needs_full]
 
 
 def _explain_whole_rows(settings: Settings, tables: list[str]) -> None:

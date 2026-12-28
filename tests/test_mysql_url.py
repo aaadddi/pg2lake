@@ -3,7 +3,7 @@
 import pytest
 
 from pg2lake.connection.config import build_dsn, make_settings, redact
-from pg2lake.sources import mysql
+from pg2lake.sources.mysql import source as mysql
 
 NASTY = "p@ss/w:rd?# 'a\\ \"b=%40"
 
