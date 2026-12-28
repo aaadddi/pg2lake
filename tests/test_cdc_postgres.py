@@ -16,6 +16,7 @@ import pytest
 
 import pg2lake
 from pg2lake.cdc import CDC, CDCError, iceberg, replications, state
+from pg2lake.copies import catalog
 from pg2lake.sources.postgres import replication as postgres
 
 from s3_server import s3_folder
@@ -308,6 +309,21 @@ def test_failed_and_killed_init_leave_nothing_behind(src, monkeypatch):
         with pytest.raises(RuntimeError):
             src.cdc.init(["t"])
     assert src.slots() == 1
+    src.cdc.init(["t"])
+    src.check("t")
+
+
+def test_init_that_fails_while_planning_says_why(src, monkeypatch):
+    """Nothing has a name in Postgres yet, so clean-up must not try to remove it, which would hide the real error."""
+    src.sql(SIMPLE, FILL)
+    with monkeypatch.context() as m:
+        m.setattr(src.cdc, "_other_plans", lambda: (_ for _ in ()).throw(RuntimeError("the real cause")))
+        with pytest.raises(RuntimeError, match="the real cause"):
+            src.cdc.init(["t"])
+    warehouse = src.lake.settings.warehouse
+    assert src.slots() == 0 and state.load(warehouse) is None
+    assert catalog.claim(warehouse, "another database", "2")    # the folder is free again
+    catalog.release(warehouse)
     src.cdc.init(["t"])
     src.check("t")
 

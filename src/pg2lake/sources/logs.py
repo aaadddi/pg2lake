@@ -11,6 +11,7 @@ state.Pipeline, and positions are whole numbers that only go up:
                                                connection's other replications. Changes nothing, so `p` can be saved first
     prepare(conn, schema, p)                   create and change it
     undo(conn, schema, p)                      take back what prepare() and first_snapshot() did, also if they were cut short
+                                               or never began because plan() failed
     first_snapshot(settings, conn, p)          context: (position, the source's clock, DuckDB connection). The last one shows the
                                                source, attached as `src`, exactly at that position, in a transaction that is
                                                already open
