@@ -312,6 +312,7 @@ These need a server, and are skipped without one:
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
 | `test_mysql_values.py` (values read from MySQL's binlog against the first copy: every type, JSON, refused types) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_setup.py` (what MySQL needs before replication; the commands shown are run and must repair it) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
+| `test_mysql_first_copy.py` (the first copy plus the binlog after it is what MySQL has, while others write; both isolation levels) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
@@ -400,7 +401,7 @@ names looked the same). The note now also holds the connection's id.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
-  values from MySQL's binlog, and the checks before setup.
+  values from MySQL's binlog, the checks before setup, and the first copy at one exact moment.
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
 - **Doctor for Delta**, and automatic or scheduled maintenance.
 - A full type-mapping report.

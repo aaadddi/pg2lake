@@ -1,7 +1,7 @@
 # Design: MySQL and SQL Server as sources
 
-Status, 2026-12-29: **the shared interface (section 3), reading values from MySQL's binlog, and MySQL's setup checks
-(`sources/mysql/replication.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
+Status, 2026-12-29: **the shared interface (section 3), reading values from MySQL's binlog, MySQL's setup checks
+(`sources/mysql/replication.py`) and its first copy (`sources/mysql/log.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
 [issue 51](https://github.com/aaadddi/pg2lake/issues/51). Problems per version of MySQL: [issue 71](https://github.com/aaadddi/pg2lake/issues/71).
 
 Goal: copy tables from MySQL and SQL Server into open formats, keep Iceberg copies up to date from the databases' own change
@@ -74,7 +74,7 @@ sources/
   logs.py           shared: picks the log module for Settings.kind, and lists what each has to provide
   changes.py        shared: Begin, Commit, Relation, Insert, Update, Delete, Truncate, UNCHANGED
   postgres/         source.py, log.py, replication.py, pgoutput.py
-  mysql/            source.py, query.py; later log.py for the binlog
+  mysql/            source.py, query.py, log.py, replication.py, row_values.py, json_binary.py
   sqlserver/        later: source.py, query.py, log.py
 cdc/                shared replication code only
 ```
@@ -93,7 +93,7 @@ in outline:
 | `collect()` | Not needed: the slot waits | Binlog → spool, all the time | To decide: 3 days is the default |
 | `confirm(position)` | Advance the slot | Delete applied spool files | Nothing |
 | `status()` | Bytes held | **Time left** until unread changes are deleted | **Time left** |
-| `position_text(n)` | `16/B374D848` | `binlog.000042:1573` | `0000002A:000001F8:0003` |
+| `position_text(n)` | `16/B374D848` | `000042:1573`; the file's name is saved once | `0000002A:000001F8:0003` |
 
 Three details need care:
 
@@ -167,7 +167,7 @@ updated rows/s.
 
 ```
 session A:  LOCK TABLES orders READ, customers READ      waits for open writes to them, at most 5 s
-session B:  BEGIN; read one row                          the snapshot now exists (DuckDB)
+session B:  read one row                                 the snapshot now exists (DuckDB)
 session A:  SHOW BINARY LOG STATUS                       the position
 session A:  UNLOCK TABLES                                the application goes on
 session B:  copy all tables                              minutes or hours, without any lock
@@ -178,6 +178,18 @@ Without it, in 0 of 8: they were 122 to 166 transactions apart per writer. The l
 table, writers would queue behind the lock, so the wait is limited and setup gives up.
 
 DuckDB reads everything inside one transaction over one connection, so all tables show the same moment (tested). InnoDB tables only.
+
+**Built on 2026-12-29** in `sources/mysql/log.py`. What the first tests hadn't shown:
+
+- **The server's isolation level matters.** With `READ COMMITTED`, which many servers use, every query in a transaction shows a newer state,
+  so the copy would silently not be of one moment. Session B therefore sets `REPEATABLE READ` for itself. `START TRANSACTION` can't be sent
+  through DuckDB, so B turns autocommit off, and its next read begins the transaction.
+- **MySQL itself refuses changes** from session B (`transaction_read_only`), because DuckDB's connection can't be read-only here.
+- **`TRUNCATE` or `ALTER TABLE` during the copy** makes setup fail with the reason, and nothing is kept. MySQL can't show the old rows then.
+- **A position past 4 GB in one file**, which a single huge transaction can cause, is refused: it doesn't fit in the number.
+
+Tested on 8.4 and 9.6, with both isolation levels: with four sessions writing, the copy plus the binlog after its position gave exactly
+MySQL's rows, in three tables, one of them without a key.
 
 ### Changes
 

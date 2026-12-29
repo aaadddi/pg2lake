@@ -29,6 +29,7 @@ class Pipeline:
     types       table -> [the source's type names], in the same order
     keys        table -> positions of the primary key columns; empty if complete rows are compared
     slot, publication           what was created in Postgres
+    server, log_name            for MySQL: the server and the name of its binlog files, which positions belong to
     identities  table -> the REPLICA IDENTITY to put back, for Postgres tables where setup turned on FULL
     folder      where the tables are written; empty for the project's warehouse folder
     every_s      seconds between scheduled snapshots
@@ -43,6 +44,8 @@ class Pipeline:
     keys: dict[str, list[int]]
     slot: str = ""
     publication: str = ""
+    server: str = ""
+    log_name: str = ""
     identities: dict[str, str] = field(default_factory=dict)
     format: str = "iceberg"
     destination: str = "local"

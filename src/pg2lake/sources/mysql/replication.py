@@ -100,6 +100,17 @@ def _version(show: dict) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", show["version"])[:3])
 
 
+def _log_status(conn, version: tuple[int, ...]) -> list[tuple]:
+    """Where the binlog ends, and which databases it leaves out."""
+    return _rows(conn, "SHOW MASTER STATUS" if version < (8, 2) else "SHOW BINARY LOG STATUS")
+
+
+def log_end(conn) -> tuple[str, int]:
+    """The name of the newest binlog file and where it ends."""
+    show = {"version": _rows(conn, "SELECT VERSION()")[0][0]}
+    return _log_status(conn, _version(show))[0][:2]
+
+
 def _check_version(show: dict) -> Check:
     """MySQL 8.0 or later. MariaDB's log is different."""
     if "mariadb" in f"{show['version']} {show.get('version_comment', '')}".lower():
@@ -134,9 +145,8 @@ def _check_setting(show: dict, name: str, on_rds: bool) -> Check:
 
 def _check_what_is_logged(conn, schema: str, show: dict) -> list[Check]:
     """Does the log have all changes to this database? Nothing if the user may not ask: that is a failed check already."""
-    old = _version(show) < (8, 2)
     try:
-        log = _rows(conn, "SHOW MASTER STATUS" if old else "SHOW BINARY LOG STATUS")
+        log = _log_status(conn, _version(show))
         replica = _rows(conn, "SHOW SLAVE STATUS" if _version(show) < (8, 0, 22) else "SHOW REPLICA STATUS")
     except pymysql.err.OperationalError:
         return []
