@@ -254,6 +254,13 @@ after a crash two tables can be at different positions until the next run.
 A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
 invalidated slot all stop replication with the reason. The copy stays at its last good position.
 
+**A changed primary key** stops it too. The copy finds rows by the key the table had at setup, and Postgres sends only the key
+of a deleted row, so a delete logged under another key couldn't be applied. It is checked twice: in Postgres before each
+run, and in the log itself, which holds the state of the time each change was made. The second also notices a key or
+`REPLICA IDENTITY` that was changed and put back between two runs. Put back before a row of the table changed, replication
+continues; otherwise it needs a new first snapshot. Dropping a key and adding the same one again, or `REPLICA IDENTITY FULL`,
+changes nothing. Before 2026-12-30 such deletes were lost without an error: `verify` finds them.
+
 ## Costs and limits
 
 Measured on a 6-million-row, 5-column table (Postgres 17 in Docker, Apple silicon laptop, one run each; time and peak

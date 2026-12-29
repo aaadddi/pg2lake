@@ -344,6 +344,9 @@ if a column name had a space or other special character).
 K16), and an open `Lake` kept reading the version it was opened with after another process had replicated changes. A second conversion to Vortex in
 one process couldn't be read there, because DuckDB's Vortex reader remembers files by their path.
 
+**Fixed on 2026-12-30:** replication lost deletes without an error after a primary key or `REPLICA IDENTITY` was changed
+([issue 84](https://github.com/aaadddi/pg2lake/issues/84)).
+
 **Fixed on 2026-12-27:** K12 (a failed first conversion kept the folder for that database) and K23 (a partitioned copy of an
 empty table had no files). `doctor` on a table that isn't in Iceberg showed a Python error. A registration that failed
 left an Iceberg table without data behind, and every later `pg2lake query` failed because of it.

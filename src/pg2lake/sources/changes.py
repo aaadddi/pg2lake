@@ -37,11 +37,15 @@ class Commit:
 
 @dataclass(frozen=True)
 class Relation:
-    """A table's definition, sent before its first change and again after it changes."""
+    """A table's definition, sent before its first change and again after it changes.
+
+    identity   positions of the columns whose old values come with an update or delete; None: the complete old row does
+    """
     id: int
     schema: str
     table: str
     columns: tuple[tuple[str, int, int], ...]     # (name, type id, type modifier)
+    identity: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)

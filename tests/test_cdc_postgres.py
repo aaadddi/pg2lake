@@ -259,6 +259,45 @@ def test_schema_change_stops_with_the_reason(src, ddl, message):
         src.cdc.run_once()
 
 
+KEYED = "CREATE TABLE t (id int PRIMARY KEY, code int NOT NULL UNIQUE, v text)"
+FILL_KEYED = "INSERT INTO t SELECT i, i + 100000, 'x' FROM generate_series(1, 100) i"
+MOVE_KEY = "ALTER TABLE t DROP CONSTRAINT t_pkey, ADD PRIMARY KEY (code)"
+KEY_BACK = "ALTER TABLE t DROP CONSTRAINT t_pkey, ADD PRIMARY KEY (id)"
+OTHER_IDENTITY = "ALTER TABLE t REPLICA IDENTITY USING INDEX t_code_key"
+
+
+@pytest.mark.parametrize("statements, message", [
+    ([MOVE_KEY], "primary key of t changed: it was id and is now code"),
+    ([MOVE_KEY, "DELETE FROM t WHERE id = 7"], "primary key of t changed: it was id and is now code"),
+    (["ALTER TABLE t REPLICA IDENTITY FULL, DROP CONSTRAINT t_pkey"], "primary key of t changed: it was id and is now none"),
+    ([OTHER_IDENTITY, "DELETE FROM t WHERE id = 7"], "identifies the rows of t by code, not by id"),
+    # Back to normal by the time it is read, which only the log can tell.
+    ([MOVE_KEY, "DELETE FROM t WHERE id = 7", KEY_BACK], "identifies the rows of t by code, not by id"),
+    ([OTHER_IDENTITY, "DELETE FROM t WHERE id = 7", "ALTER TABLE t REPLICA IDENTITY DEFAULT"], "identifies the rows of t by code"),
+])
+def test_a_changed_key_stops_it_before_deletes_are_lost(src, statements, message):
+    src.sql(KEYED, FILL_KEYED)
+    src.cdc.init(["t"])
+    src.sql("DELETE FROM t WHERE id = 1")
+    src.check("t")
+    before = src.cdc.status()["position"]
+    src.sql(*statements)
+    for _ in range(2):                                 # and it stays stopped
+        with pytest.raises(CDCError, match=message):
+            src.cdc.run_once()
+    assert src.cdc.status()["position"] == before
+    assert [r["status"] for r in src.lake.verify("t", engines="duckdb")] == ["failed"]
+
+
+@pytest.mark.parametrize("statements", [
+    [MOVE_KEY, KEY_BACK], [KEY_BACK], ["ALTER TABLE t REPLICA IDENTITY FULL"], ["ALTER TABLE t REPLICA IDENTITY USING INDEX t_pkey"]])
+def test_a_key_that_is_still_the_same_goes_on(src, statements):
+    src.sql(KEYED, FILL_KEYED)
+    src.cdc.init(["t"])
+    src.sql(*statements, "DELETE FROM t WHERE id = 7", "UPDATE t SET id = 500 WHERE id = 8", "UPDATE t SET v = 'y' WHERE id = 9")
+    src.check("t")
+
+
 def test_doctor_and_register_know_about_replicated_tables(src):
     src.sql(SIMPLE, FILL)
     src.lake.convert("t")
