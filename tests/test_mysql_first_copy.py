@@ -92,38 +92,53 @@ class Writers:
 
     def __init__(self, count=4):
         """Start them, and wait until all have written something."""
-        self.stop, self.done = threading.Event(), [0] * count
+        self.stop, self.done, self.errors = threading.Event(), [0] * count, []
         self.threads = [threading.Thread(target=self._write, args=(i,)) for i in range(count)]
         for thread in self.threads:
             thread.start()
-        while not all(self.done):
+        while not all(self.done) and not self.errors:
             time.sleep(0.01)
 
     def _write(self, me):
-        """Each writer has its own rows, so they never wait for each other."""
+        """Write until stop. MySQL sometimes ends a transaction because of a deadlock with another writer, although each has
+        its own rows: it is tried again, as an application does."""
         r, conn = random.Random(me), connection()
-        with conn.cursor() as c:
+        try:
             while not self.stop.is_set():
-                n = self.done[me] * 100 + me
-                c.execute("BEGIN")
-                for table in TABLES:
-                    c.execute(f"INSERT INTO `{table}` VALUES (%s, %s)", [n, r.randrange(1000)])
-                old = r.randrange(self.done[me] + 1) * 100 + me
-                c.execute("UPDATE orders SET v = v + 1 WHERE id = %s", [old])
-                c.execute("DELETE FROM items WHERE id = %s", [old])
-                c.execute("ROLLBACK" if r.random() < 0.1 else "COMMIT")
-                self.done[me] += 1
-        conn.close()
+                try:
+                    self._transaction(conn, r, me)
+                    self.done[me] += 1
+                except pymysql.err.OperationalError as error:
+                    if error.args[0] != pymysql.constants.ER.LOCK_DEADLOCK:
+                        raise
+                    conn.rollback()
+        except Exception as error:
+            self.errors.append(error)
+        finally:
+            conn.close()
+
+    def _transaction(self, conn, r, me):
+        """Add a row to every table, change one and delete one."""
+        n = self.done[me] * 100 + me
+        with conn.cursor() as c:
+            c.execute("BEGIN")
+            for table in TABLES:
+                c.execute(f"INSERT INTO `{table}` VALUES (%s, %s)", [n, r.randrange(1000)])
+            old = r.randrange(self.done[me] + 1) * 100 + me
+            c.execute("UPDATE orders SET v = v + 1 WHERE id = %s", [old])
+            c.execute("DELETE FROM items WHERE id = %s", [old])
+            c.execute("ROLLBACK" if r.random() < 0.1 else "COMMIT")
 
     def __enter__(self):
         """Used as a block."""
         return self
 
     def __exit__(self, *_):
-        """Stop them all."""
+        """Stop them all. An error in one of them fails the test, because less was written than it looks."""
         self.stop.set()
         for thread in self.threads:
             thread.join()
+        assert not self.errors
 
 
 def copied(settings, table):
