@@ -191,5 +191,5 @@ def test_a_real_s3_login_that_is_refused(monkeypatch, tmp_path):
 
     folder, settings = s3_folder(monkeypatch), make_settings("postgresql://me@localhost:1/x", home=tmp_path)
     assert recovery._s3_trouble(settings, folder) == ""
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wrong")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "wrong"), monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wrong")          # one alone is ignored
     assert "Postgres keeps its log" in recovery._s3_trouble(settings, folder)

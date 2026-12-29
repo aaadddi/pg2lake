@@ -8,10 +8,11 @@ recover() repairs a capture that stopped in between, by comparing files with the
 """
 
 import re
+import uuid
 from pathlib import Path
 
 from ..connection.config import Settings
-from . import change_log, history, versions
+from . import change_log, history, iceberg, versions
 from .history import DONE, INTERRUPTED, MANUAL, RUNNING, Snapshot, TableState
 
 
@@ -43,15 +44,16 @@ class Recorder:
         _adopt(self.settings, self.snapshot, table, path, end_position)
         self._save()
 
-    def copying(self, table: str) -> None:
-        """All rows of the table are about to be replaced."""
-        self.snapshot.tables.setdefault(table, TableState()).replacing = [versions.current(self.settings, table)[0]]
+    def copying(self, table: str) -> str:
+        """All rows of the table are about to be replaced. Returns the mark for iceberg.replace_rows()."""
+        mark = self.snapshot.tables.setdefault(table, TableState()).replacing = uuid.uuid4().hex
         self._save()
+        return mark
 
     def copied(self, table: str) -> None:
         """The table was copied again as a whole."""
         state = self.snapshot.tables[table]
-        state.copied, state.replacing = True, []
+        state.copied, state.replacing = True, ""
         self._save()
 
     def moved_on(self, captured_at: float, position: int) -> None:
@@ -107,11 +109,11 @@ def recover(settings: Settings, tables: list[str], positions: dict[str, int]) ->
 
 
 def _settle(settings: Settings, snapshot: Snapshot) -> None:
-    """Find out whether the replacing of a table's rows that wasn't noted as done has happened: then the table has a new version."""
+    """Find out whether the replacing of a table's rows that wasn't noted as done has happened: then the table has its mark."""
     for table, state in snapshot.tables.items():
         if state.replacing:
-            state.copied = versions.current(settings, table)[0] != state.replacing[0]
-            state.replacing = []
+            state.copied = iceberg.last_replaced(settings, table) == state.replacing
+            state.replacing = ""
 
 
 def _did_something(snapshot: Snapshot) -> bool:

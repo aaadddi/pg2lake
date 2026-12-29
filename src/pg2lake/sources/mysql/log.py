@@ -82,9 +82,9 @@ def first_snapshot(settings, conn, p):
 @contextmanager
 def new_snapshot(settings, conn, p, tables: list[str]):
     """The same for some of the tables, later. The log is being saved already."""
-    parents, ends = cascades.outside(p.cascades, settings.schema, p.tables), time.monotonic() + WATCH_S
-    # What happens to a parent after the snapshot must be noted, so the collector has to know the parent before.
-    while not (s := collector.status(settings.warehouse)) or not parents <= {tuple(name) for name in s.watching}:
+    rules, ends = cascades.version(p.cascades), time.monotonic() + WATCH_S
+    # What happens to a parent after the snapshot must be noted, so the collector has to follow the same foreign keys before.
+    while not (s := collector.status(settings.warehouse)) or s.rules != rules:
         if time.monotonic() > ends:
             raise ValueError("MySQL's log isn't being saved right now")
         time.sleep(0.05)

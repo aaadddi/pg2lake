@@ -56,14 +56,14 @@ def filled(folder, count=5):
     return s
 
 
-def read(folder, after=0):
+def read(folder, after=100):
     """(Head, event) for each saved event, and (Head, End) after each transaction."""
     for head, end, events in spool.transactions(folder, after):
         yield from ((head, raw) for raw in events)
         yield head, end
 
 
-def ends(folder, after=0):
+def ends(folder, after=100):
     """Where the transactions that can be read end."""
     return [item.end for _, item in read(folder, after) if isinstance(item, spool.End)]
 
@@ -137,11 +137,11 @@ def test_a_damaged_end_is_never_taken_for_an_empty_transaction(tmp_path):
     for data in (changed, longer, whole[:stops[2]]):
         path.write_bytes(data)
         with pytest.raises(ValueError, match="damaged"):
-            for _, _, _ in spool.transactions(tmp_path, 0, 150):
+            for _, _, _ in spool.transactions(tmp_path, 100, 150):
                 pass
     path.write_bytes(whole)
-    assert [end.end for _, end, _ in spool.transactions(tmp_path, 0, 150)] == [110, 120, 130, 140, 150]
-    assert [end.end for _, end, _ in spool.transactions(tmp_path, 0, 135)] == [110, 120, 130]
+    assert [end.end for _, end, _ in spool.transactions(tmp_path, 100, 150)] == [110, 120, 130, 140, 150]
+    assert [end.end for _, end, _ in spool.transactions(tmp_path, 100, 135)] == [110, 120, 130]
 
 
 def test_damage_that_hides_a_transaction(tmp_path):
@@ -170,6 +170,27 @@ def test_damage_that_hides_a_transaction(tmp_path):
     assert [end.end for _, end, _ in spool.transactions(tmp_path, 100, 160)] == [110, 120, 130, 140, 150, 155, 160]
 
 
+def test_a_file_that_is_gone(tmp_path):
+    """The first one, which nothing before it can tell. Reading stops, and the next collector asks MySQL for that part again."""
+    s = filled(tmp_path)
+    s.new_file(replace(HEADER, previous=150, start=150))
+    s.add(b"later"), s.commit(159, 160, 160, 1), s.close()
+    first, second = spool.files(tmp_path)
+    whole = first.read_bytes()
+    assert ends(tmp_path, 150) == [160]
+    first.unlink()
+    for stop in (None, 160, 140):                           # 140: it was in the file that is gone
+        with pytest.raises(ValueError, match="damaged"):
+            list(spool.transactions(tmp_path, 100, stop))
+    assert ends(tmp_path, 150) == [160] and spool.Spool(tmp_path, 150).position == 160
+    assert spool.Spool(tmp_path, 100).position == 100 and spool.files(tmp_path) == []
+
+    first.write_bytes(whole[:-1])                            # the end of the first one is cut off, and the second one isn't needed
+    second.write_bytes(b"")
+    with pytest.raises(ValueError, match="damaged"):
+        list(spool.transactions(tmp_path, 100, 150))
+
+
 def test_applied_files_are_deleted(tmp_path):
     """Only those that every copy is past, and never the newest."""
     s = filled(tmp_path)
@@ -179,10 +200,10 @@ def test_applied_files_are_deleted(tmp_path):
     spool.delete_before(tmp_path, 149)
     assert len(spool.files(tmp_path)) == 3
     spool.delete_before(tmp_path, 159)
-    assert ends(tmp_path) == [160, 170]
+    assert ends(tmp_path, 150) == [160, 170]
     spool.delete_before(tmp_path, 10**6)
     s.close()
-    assert ends(tmp_path) == [170] and spool.Spool(tmp_path, 170).head.start == 160
+    assert ends(tmp_path, 160) == [170] and spool.Spool(tmp_path, 170).head.start == 160
 
 
 @pytest.mark.skipif(os.name != "posix", reason="file rights")
@@ -567,8 +588,8 @@ def test_what_is_kept(ready):
     caught_up(ready)
     data = b"".join(p.read_bytes() for p in spool.files(ready.folder))
     assert b"not for the spool" not in data and b"secret" not in data and b"orders@h" not in data and b"`orders`@`h`" not in data
-    kinds = [item[4] for _, item in read(ready.folder) if isinstance(item, bytes)]
-    text = [bytes(item) for _, item in read(ready.folder) if isinstance(item, bytes) and item[4] == binlog.QUERY]
+    kinds = [item[4] for _, item in read(ready.folder, ready.plan.position) if isinstance(item, bytes)]
+    text = [bytes(item) for _, item in read(ready.folder, ready.plan.position) if isinstance(item, bytes) and item[4] == binlog.QUERY]
     assert binlog.XA_PREPARE in kinds and sum(b"XA COMMIT" in t for t in text) == 1
     assert sum(b"ADD INDEX by_v" in t for t in text) == 1 and sum(b"TRUNCATE TABLE items" in t for t in text) == 1
 

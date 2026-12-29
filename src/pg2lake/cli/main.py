@@ -71,7 +71,8 @@ def main(argv: list[str] | None = None) -> None:
         if not isinstance(e, unreachable):
             raise
         label = sources.LABELS.get(s.kind, s.kind)
-        reason = str(e.args[-1] if s.kind == "mysql" and e.args else e).strip().splitlines()[0]
+        said = str(e.args[-1] if s.kind == "mysql" and e.args else e).strip()
+        reason = said.splitlines()[0] if said else type(e).__name__          # MySQL's can be empty
         print(f"error: can't reach {label} at {describe(s)}: {reason}\n"
               "Pass --url postgresql://user@host:5432/dbname (and -W to type the password).", file=sys.stderr)
         sys.exit(2)

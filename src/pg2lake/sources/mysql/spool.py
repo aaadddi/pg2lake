@@ -107,22 +107,22 @@ def _ends(path: Path, file):
             file.seek(length, os.SEEK_CUR)
 
 
-def transactions(folder: Path, after: int = 0, until: int | None = None):
+def transactions(folder: Path, after: int, until: int | None = None):
     """(Head, End, its events) for each complete one that ends after `after`, and not after `until`. The events are read while going
     through them, so a large transaction is never in memory as a whole. ValueError if a file is damaged, or if what is there ends
-    before `until`: the collector said that it had saved everything up to there."""
+    before `until` or begins after `after`: the collector said that it had saved everything up to there."""
     found, reached, last = files(folder), after, None                # last: where the one before ended
     for path, following in zip(found, [*found[1:], None]):
         if following and int(following.stem) <= after:
             continue
-        if until is not None and int(path.stem) >= until:
+        if until is not None and reached >= until:   # not by the next file's name: something could be missing before it
             return
         with path.open("rb") as places, path.open("rb") as file:
             _, content, begin = next(_records(file), (None, None, None))
             if content is None:
                 raise ValueError(f"{path} is damaged")
             head = Head(**json.loads(content))
-            if last is not None and head.previous != last:
+            if head.previous > after if last is None else head.previous != last:
                 raise ValueError(f"The saved log in {folder} is damaged: a part before {path.name} is missing")
             reached, last = max(reached, head.start), head.start
             for end, stop in _ends(path, places):
@@ -182,7 +182,7 @@ class Spool:
                         if end.previous != (last.end if last else head.start):
                             end, good = last, good - len(content) - _RECORD.size
                             break
-            if head is None or (self.head and head.previous != self.position):
+            if head is None or (head.previous != self.position if self.head else head.previous > start):
                 for wrong in found[number:]:
                     wrong.unlink()
                 break

@@ -203,9 +203,12 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   statement are read depends on the session's `sql_mode` (`binlog.sql_mode`). Load the plan after taking the lock, not before.
   Names in statements are compared the way the server does (`p.any_case`), but DuckDB can't tell `Orders` from `orders` when it copies (issue 95).
   Every session of ours sets its own `sql_mode` and `sql_quote_show_create`, or foreign keys aren't found. `nan` passes `< 0`: check times with
-  `0 <= x < math.inf`. `TableState.replacing` tells `recover` whether a table was copied again before a crash.
+  `0 <= x < math.inf`. `TableState.replacing` is a mark that the new rows' commit also saves in the table
+  (`iceberg.last_replaced`): an empty table that stays empty gets no new version.
   Every saved file and END must continue where the last one ended, also when only reading. A position is saved before it is confirmed
   (`CDC._confirm`), and an older copy of the project (`ReadElsewhere`) must never be told to copy its tables again.
+  `start()` begins saving the log with `state.lock` held, so the plan can't be replaced meanwhile. A new copy waits until the collector says
+  that it follows the same foreign keys (`Status.rules`). A table's name can be part of another name or of a value: ask `statements.effect`.
 - Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values

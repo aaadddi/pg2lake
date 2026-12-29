@@ -17,13 +17,13 @@ import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import pymysql
 
 from ...formatting import human, local_time
-from . import binlog, cascades, replication, row_values, spool
+from . import binlog, cascades, replication, row_values, spool, statements
 
 FOLDER = "cdc-spool"
 STATUS_FILE, LOCK_FILE, STOP_FILE = "status.json", "lock", "stop"
@@ -73,7 +73,7 @@ class Status:
     retention_s     MySQL's setting for how long it keeps its log; None if it keeps it, or that isn't known
     hidden_at       when a session last turned logging off or on, after the first copy
     settings        what is wrong with MySQL's settings of the log
-    watching        the tables that aren't replicated, but whose changes can change replicated ones
+    rules           which foreign keys it follows (cascades.version)
     """
     state: str
     since: float
@@ -88,7 +88,7 @@ class Status:
     retention_s: float | None = None
     hidden_at: float | None = None
     settings: str = ""
-    watching: list = field(default_factory=list)
+    rules: str = ""
 
 
 def folder(warehouse: Path) -> Path:
@@ -213,10 +213,10 @@ class Collector:
 
     def start(self, wait_s: float = 2) -> None:
         """Begin in a thread of its own. If another process is collecting, wait up to `wait_s` for it to end: then `error` is
-        state.Busy. Returns when it has begun, so that its status is no longer an old one, or after a few seconds."""
+        state.Busy. Returns when it has begun, so that its status is no longer an old one, or a few seconds after that."""
         self._thread = threading.Thread(target=self.run, args=(wait_s,), name="pg2lake-mysql-log", daemon=True)
         self._thread.start()
-        self._begun.wait(START_S)
+        self._begun.wait(wait_s + START_S)
 
     @property
     def alive(self) -> bool:
@@ -454,7 +454,7 @@ class Collector:
         s.state, s.message, s.lost, s.since, s.updated = state, message, lost, since or now, now
         s.bytes, s.limit, s.grown = size, self.limit, sum(n for _, n in self._grown)
         s.position = self._spool.saved if self._spool else s.position
-        s.watching = sorted(map(list, self.watching))
+        s.rules = cascades.version(self.finder.rules)
         path = self.folder / STATUS_FILE
         try:
             path.with_suffix(".new").write_text(json.dumps(asdict(s)))
@@ -600,11 +600,18 @@ class _Reader:
             return True
         if sql.startswith(b"COMMIT"):
             return True
-        if (self.rows and sql.startswith(b"ROLLBACK TO")) or binlog.concerns(sql, self.schema, self.tables):
+        if (self.rows and sql.startswith(b"ROLLBACK TO")) or self._changes_ours(event, sql):
             self._keep(event)
         else:
             self._note_statement(event, sql)
         return False
+
+    def _changes_ours(self, event: binlog.Event, sql: bytes) -> bool:
+        """Does a statement within a transaction change a replicated table? The names of our tables can also be part of other names or of
+        values, so it is read the same way as when it is applied."""
+        return binlog.concerns(sql, self.schema, self.tables) and statements.effect(
+            sql.decode("utf-8", "replace"), binlog.database(event), self.schema, self.tables, binlog.sql_mode(event),
+            self.collector.plan.any_case) is not None
 
     def _see_parent(self, event: binlog.Event, name: tuple[str, str]) -> None:
         """The description of a table that isn't replicated: only interesting if foreign keys lead from it to one that is."""

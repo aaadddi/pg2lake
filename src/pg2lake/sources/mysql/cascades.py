@@ -11,6 +11,7 @@ A rule is a foreign key that can change its child table, as a dict, because it i
     delete, update  does deleting a parent row, or changing these columns, change the child?
 """
 
+import hashlib
 import json
 import re
 
@@ -75,6 +76,11 @@ def _plain(name: str) -> str:
 def name_of(table, schema: str) -> str:
     """How a table is called in messages: with its database only if that is another one."""
     return table[1] if table[0] == schema else ".".join(table)
+
+
+def version(rules: list[dict]) -> str:
+    """A short text that is another one for other rules."""
+    return hashlib.sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def outside(rules: list[dict], schema: str, tables) -> set[tuple[str, str]]:

@@ -4,10 +4,13 @@ cdc/out_of_date.py). On a server that logs those changes nothing is copied again
 The tests with a server need a disposable MySQL, see test_mysql_first_copy.py.
 """
 
+import contextlib
 import random
 import threading
 import time
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -239,13 +242,15 @@ def test_a_failure_is_tried_again(db, monkeypatch):
     db.cdc.init(["a", "b", "c"])
     run_sql(db, "DELETE FROM a WHERE id = 1")
     other = connection()
-    with other.cursor() as cursor:
-        cursor.execute("BEGIN"), cursor.execute("INSERT INTO c VALUES (50, NULL, NULL)")
-        assert not db.cdc.run_once()["copied"] and marks(db) == {"b", "c"}
-        same(db, "a")
-        assert any("long transaction" in w and "failed" in w for w in db.cdc.status()["warnings"])
-        cursor.execute("COMMIT")
-    other.close()
+    try:
+        with other.cursor() as cursor:
+            cursor.execute("BEGIN"), cursor.execute("INSERT INTO c VALUES (50, NULL, NULL)")
+            assert not db.cdc.run_once()["copied"] and marks(db) == {"b", "c"}
+            same(db, "a")
+            assert any("long transaction" in w and "failed" in w for w in db.cdc.status()["warnings"])
+            cursor.execute("COMMIT")
+    finally:
+        other.close()
     assert not db.cdc.run_once()["copied"]                        # not before 10 minutes have passed
     monkeypatch.setattr(out_of_date, "RETRY_S", 0)
     assert set(db.cdc.run_once()["copied"]) == {"b", "c"}
@@ -355,22 +360,30 @@ def test_names_with_line_breaks(db):
 
 
 @needs_mysql
-def test_a_server_that_writes_definitions_differently(db):
+def test_a_server_that_writes_definitions_differently(db, monkeypatch):
     """With ANSI_QUOTES names are in double quotes, and without sql_quote_show_create in none. The keys must be found all the same."""
     run_sql(db, "CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY, a INT, FOREIGN KEY (a) REFERENCES a (id) "
             "ON DELETE CASCADE)")
-    db.execute("SELECT @@GLOBAL.sql_mode, @@GLOBAL.sql_quote_show_create")
-    before = db.fetchone()
-    try:
-        db.execute("SET GLOBAL sql_mode = 'ANSI,NO_BACKSLASH_ESCAPES', GLOBAL sql_quote_show_create = 0")
-        with log.connect(db.settings) as conn:
-            assert [r["parent"] for r in cascades.read(conn, DB, ["b"])[0]] == [[DB, "a"]]
-    finally:
-        db.execute("SET GLOBAL sql_mode = %s, GLOBAL sql_quote_show_create = %s", before)
+    connect = pymysql.connect
+
+    def connect_there(*args, init_command=None, **options):
+        """A new session begins with the server's settings, and then runs its first command. Only this session gets them, not the server."""
+        conn = connect(*args, **options)
+        with conn.cursor() as cursor:
+            cursor.execute("SET SESSION sql_mode = 'ANSI,NO_BACKSLASH_ESCAPES', SESSION sql_quote_show_create = 0")
+            cursor.execute(f"SHOW CREATE TABLE {DB}.b")
+            assert "`" not in cursor.fetchone()[1]
+            if init_command:
+                cursor.execute(init_command)
+        return conn
+    monkeypatch.setattr(pymysql, "connect", connect_there)
+    with log.connect(db.settings) as conn:
+        assert [r["parent"] for r in cascades.read(conn, DB, ["b"])[0]] == [[DB, "a"]]
 
 
 @needs_mysql
-def test_a_statement_that_changes_a_parent_that_is_not_replicated(db):
+@pytest.mark.parametrize("sql", ["DELETE FROM a WHERE v = 'secret'", "DELETE FROM a WHERE v = 'secret' OR v = 'b secret'"])
+def test_a_statement_that_changes_a_parent_that_is_not_replicated(db, sql):
     """A session can log statements instead of rows. The child is copied again, and the statement's values are saved nowhere."""
     if db.logged:
         pytest.skip("this server has no rules to follow: issue 96")
@@ -380,7 +393,7 @@ def test_a_statement_that_changes_a_parent_that_is_not_replicated(db):
     db.cdc.run_once()
     db.execute("SET SESSION binlog_format = 'STATEMENT'")
     try:
-        run_sql(db, "DELETE FROM a WHERE v = 'secret'")
+        run_sql(db, sql)
     finally:
         db.execute("SET SESSION binlog_format = 'ROW'")
     confirm, seen = log.confirm, []
@@ -397,6 +410,20 @@ def test_a_statement_that_changes_a_parent_that_is_not_replicated(db):
         log.confirm = confirm
     assert seen and not any(b"secret" in data for data in seen)
     same(db, "b")
+
+
+def test_a_new_copy_waits_for_the_same_foreign_keys(tmp_path, monkeypatch):
+    """The collector may watch the right table, but not know yet that changed keys in it matter, too. Nothing is copied before."""
+    old = [{"parent": ["shop", "a"], "child": ["shop", "b"], "columns": ["id"], "delete": True, "update": False}]
+    plan = SimpleNamespace(tables=["b"], cascades=[{**old[0], "update": True}])
+    monkeypatch.setattr(log, "WATCH_S", 0.2)
+    monkeypatch.setattr(log, "_snapshot", lambda *_: contextlib.nullcontext("copied"))
+    for rules, ready in ((old, False), (plan.cascades, True)):
+        said = collector.Status(collector.COLLECTING, 0, 0, 1, 1, rules=cascades.version(rules))
+        monkeypatch.setattr(collector, "status", lambda warehouse, said=said: said)
+        with contextlib.nullcontext() if ready else pytest.raises(ValueError, match="isn't being saved"):
+            with log.new_snapshot(SimpleNamespace(warehouse=tmp_path, schema="shop"), None, plan, ["b"]) as found:
+                assert ready and found == "copied"
 
 
 @needs_mysql
@@ -420,7 +447,7 @@ def test_a_new_copy_that_fails_leaves_no_files(db, monkeypatch):
     monkeypatch.setattr(iceberg, "_write_files", second_fails)
     monkeypatch.setattr(iceberg.formats, "parquet_files", lambda _: [source, source])
     with pytest.raises(OSError, match="disk full"):
-        iceberg.replace_rows(db.settings, "orders", db.home, 1 << 40 | 4)
+        iceberg.replace_rows(db.settings, "orders", db.home, 1 << 40 | 4, "mark")
     assert sorted(folder.rglob("*.parquet")) == before
 
 
@@ -435,7 +462,7 @@ def test_a_foreign_key_added_later(db):
     run_sql(db, "ALTER TABLE b ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES a (id) ON DELETE CASCADE", "DELETE FROM a WHERE id = 1")
     if not db.logged:
         until(lambda: any("b" in r["copied"] for r in thread.results))
-        until(lambda: collector.status(db.settings.warehouse).watching == [[DB, "a"]])
+        until(lambda: collector.status(db.settings.warehouse).rules == cascades.version(state.load(db.settings.warehouse).cascades))
         before = len(thread.results)
         run_sql(db, "DELETE FROM a WHERE id = 2")
         until(lambda: any("b" in r["copied"] for r in thread.results[before:]))
@@ -544,16 +571,18 @@ def test_a_login_that_may_not_see_a_parent(db):
     """Setup says that what is above that table isn't noticed."""
     if db.logged:
         pytest.skip("this server logs what foreign keys change")
-    run_sql(db, *CHAIN, "DROP USER IF EXISTS limited", "CREATE USER limited", f"GRANT SELECT ON {DB}.c TO limited")
+    name = f"pg2lake_{uuid.uuid4().hex[:12]}"                      # others may use this server, too
+    run_sql(db, *CHAIN, f"CREATE USER {name}")
     try:
-        parts = {**login(), "user": "limited", "password": ""}
+        run_sql(db, f"GRANT SELECT ON {DB}.c TO {name}")
+        parts = {**login(), "user": name, "password": ""}
         with pymysql.connect(**parts, autocommit=True) as limited:
             rules, hidden = cascades.read(limited, DB, ["c"])
             found = replication._check_table(limited, DB, "c", False, "8")
         assert {tuple(r["parent"]) for r in rules} == {(DB, "a"), (DB, "b")} and hidden == ["a", "b"]
         assert found.ok and "may not look at a, b" in found.warning
     finally:
-        db.execute("DROP USER limited")
+        db.execute(f"DROP USER {name}")
 
 
 @needs_mysql

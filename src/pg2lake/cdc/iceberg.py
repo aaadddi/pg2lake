@@ -32,6 +32,7 @@ from .batch import TableBatch
 from .destination import s3_staging, staging_folder, table_folder
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
+REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
 FILE = "__pg2lake_file"
 
 
@@ -189,9 +190,10 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
             "bytes_read": sum(files[path].file_size_in_bytes for path in hit)}
 
 
-def replace_rows(settings: Settings, table: str, folder: Path | str, position: int) -> int:
+def replace_rows(settings: Settings, table: str, folder: Path | str, position: int, mark: str) -> int:
     """Replace all rows by those that write_snapshots() has staged, which are the table at `position`, in one commit. Earlier versions
-    stay, as after any other change. Returns the number of rows."""
+    stay, as after any other change. The commit also saves `mark`, so that last_replaced() can tell whether it has happened: an empty
+    table that stays empty gets no new version. Returns the number of rows."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     old, added = _data_files(tbl), []
     names = ", ".join(_quote(f.name) for f in tbl.schema().fields)
@@ -204,8 +206,13 @@ def replace_rows(settings: Settings, table: str, folder: Path | str, position: i
                 with contextlib.suppress(Exception):  # the first error is the one to show
                     tbl.io.delete(file.file_path)
             raise
-    _commit(tbl, list(old.values()), added, logs.of(settings).position_text(position))
+    _commit(tbl, list(old.values()), added, logs.of(settings).position_text(position), {REPLACED: mark})
     return sum(f.record_count for f in added)
+
+
+def last_replaced(settings: Settings, table: str) -> str:
+    """The `mark` of the last replace_rows() that was committed. Empty if there never was one."""
+    return get_catalog(settings).load_table((settings.namespace, table)).properties.get(REPLACED, "")
 
 
 def _data_files(tbl) -> dict:
@@ -217,10 +224,10 @@ def _data_files(tbl) -> dict:
     return {iceberg_files.plain(t.file.file_path): t.file for t in tasks}
 
 
-def _commit(tbl, removed: list, added: list, position_text: str) -> None:
-    """Take data files out of the table and add others, together with the log position."""
+def _commit(tbl, removed: list, added: list, position_text: str, properties: dict[str, str] | None = None) -> None:
+    """Take data files out of the table and add others, together with the log position and other properties of the table."""
     with tbl.transaction() as tx:
-        tx.set_properties({POSITION: position_text})
+        tx.set_properties({POSITION: position_text, **(properties or {})})
         if removed or added:
             with tx.update_snapshot(snapshot_properties={POSITION: position_text}).overwrite() as snap:
                 for f in removed:

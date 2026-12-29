@@ -27,7 +27,7 @@ import re
 import shutil
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 
 from ..connection import workspaces
 from ..connection.config import Settings, redact, source_id
@@ -400,8 +400,7 @@ class CDC:
             transactions = self._apply_until(conn, p, position, applied, recorder, done, None)
             recorder.moved_on(captured_at, position)
             for t in tables:
-                recorder.copying(t)
-                rows = iceberg.replace_rows(s, t, root, position)
+                rows = iceberg.replace_rows(s, t, root, position, recorder.copying(t))
                 applied[t] = position
                 recorder.copied(t)
                 p.copied_at[t] = time.time()
@@ -612,24 +611,42 @@ class CDC:
 
         If it ends in any other way than by stop(), background.stop() or an error, state.interrupted() says so afterwards."""
         warehouse = self.settings.warehouse
-        p = self._pipeline()                              # not set up: say so before taking the lock
+        self._pipeline()                                  # not set up: say so before taking the lock
         self._stop.clear()
         self._by_system = False
         with state.runner(warehouse):
-            p = self._pipeline()                          # it may have been set up anew before we had the lock
+            self._pipeline()                              # it may have been removed before we had the lock
             state.clear_stop_request(warehouse)
             state.mark_running(warehouse)
             try:
-                self._repeat(p, on_run)
+                self._repeat(on_run)
             finally:
                 if not self._by_system or state.stop_requested(warehouse):
                     state.clear_running(warehouse)
         self.logger.info("CDC stopped")
 
-    def _repeat(self, p: state.Pipeline, on_run) -> None:
+    @contextmanager
+    def _saving(self, on_run):
+        """collecting(), for as long as start() runs. It begins with state.lock held, because removing the replication and setting it up
+        anew need that too: else the log could be saved for the tables of the old plan, and what is missing would go unnoticed."""
+        with ExitStack() as until_the_end:
+            saving = None
+            while not self._stopping():
+                try:
+                    with state.lock(self.settings.warehouse, 2):
+                        saving = until_the_end.enter_context(self.source.collecting(self.settings, self._pipeline(), RUNNER_WAIT_S))
+                    break
+                except state.Busy as e:                   # that process saves the log meanwhile
+                    self.logger.warning("%s", e)
+                    if on_run:
+                        on_run(e)
+                    self._stop.wait(BUSY_RETRY_S)
+            yield saving
+
+    def _repeat(self, on_run) -> None:
         """start(), with the lock."""
         warehouse, name = self.settings.warehouse, LABELS[self.settings.kind]
-        with self.source.collecting(self.settings, p, RUNNER_WAIT_S) as saving:
+        with self._saving(on_run) as saving:
             self.logger.info("CDC started")
             self._told = set()
             while not self._stopping():

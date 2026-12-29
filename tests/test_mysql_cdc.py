@@ -3,6 +3,7 @@
 The tests with a server need a disposable MySQL, see test_mysql_first_copy.py.
 """
 
+import contextlib
 import os
 import random
 import signal
@@ -24,7 +25,7 @@ from s3_server import s3_folder  # noqa: E402
 from test_mysql_collector import until  # noqa: E402
 from test_mysql_first_copy import DB, TABLES, Writers, copied, database, needs_mysql, rows_of  # noqa: E402
 
-from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replications, state  # noqa: E402
+from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replications, state, versions  # noqa: E402
 from pg2lake.cdc.main import NotReady, S3Unavailable  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
 from pg2lake.connection.config import build_dsn, make_settings, to_environment  # noqa: E402
@@ -124,6 +125,56 @@ def test_a_statement_whose_mode_is_unknown():
     assert statements.effect("ALTER TABLE orders ADD INDEX (v)", "shop", "shop", {"orders"}, None) is None
 
 
+@pytest.mark.parametrize("sql, kept, noted", [
+    (b"DELETE FROM orders_archive WHERE v = 'secret'", False, True),          # our table's name is part of another one
+    (b"DELETE FROM orders_archive WHERE v = 'orders secret'", False, True),   # or of a value
+    (b"DELETE FROM old_orders WHERE v = 'secret'", False, False), (b"DELETE FROM orders WHERE v = 'secret'", True, False)])
+def test_a_statement_within_a_transaction(sql, kept, noted):
+    """Only one about a replicated table is saved. For a watched one there is a note, without its values."""
+    parent = ("shop", "orders_archive")
+    rules = [{"parent": list(parent), "child": ["shop", "orders"], "columns": ["id"], "delete": True, "update": False}]
+    owner = SimpleNamespace(settings=SimpleNamespace(schema="shop"), tables={"orders"}, plan=SimpleNamespace(any_case=True), watching={parent},
+                            finder=cascades.Finder(rules), tick=lambda *_: None, check_room=lambda *_: None)
+    saved = []
+    reader = collector._Reader(owner, SimpleNamespace(add=saved.append), 1, 4)
+    for text in (b"BEGIN", sql):
+        reader._statement(query(text, 100))
+    notes = [cascades.read_note(raw) for raw in saved if raw[4] == binlog.NOTE]
+    assert any(sql in raw for raw in saved) is kept and any(b"secret" in raw for raw in saved) is kept
+    assert ((parent, "delete", []) in notes) is noted and bool(notes) is noted
+
+
+def test_replaced_before_saving_begins(tmp_path, monkeypatch):
+    """The log is never saved for the tables of a plan that was replaced: that can only happen before saving has begun."""
+    settings = make_settings("mysql://me@localhost:1/shop", schema="shop", kind="mysql", home=tmp_path)
+    plan = lambda table: state.Pipeline(columns={table: []}, types={table: []}, keys={table: []}, state="replicating")  # noqa: E731
+    state.save(settings.warehouse, plan("orders"))
+    cdc, seen = CDC(settings), []
+
+    @contextlib.contextmanager
+    def collecting(settings, p, wait_s=2):
+        """Another process tries to replace the plan just now."""
+        with pytest.raises(state.Busy), state.lock(settings.warehouse):
+            pass
+        seen.append(p.tables)
+        yield None
+    monkeypatch.setattr(cdc.source, "collecting", collecting)
+    monkeypatch.setattr(cdc, "run_once", cdc.stop)
+    monkeypatch.setattr("pg2lake.cdc.main.BUSY_RETRY_S", 0)
+    with state.lock(settings.warehouse):             # that process was first
+        said = []
+
+        def told(result):
+            """The run has to wait."""
+            said.append(result)
+        thread = threading.Thread(target=cdc.start, args=(told,))
+        thread.start()
+        until(lambda: said)
+        state.save(settings.warehouse, plan("items"))
+    thread.join(20)
+    assert isinstance(said[0], state.Busy) and seen == [["items"]] and not thread.is_alive()
+
+
 def test_the_sql_mode_of_a_statement():
     """Where MySQL writes it, and events without it."""
     mode = (1 << 20).to_bytes(8, "little")
@@ -173,8 +224,22 @@ def test_a_logged_transaction_that_was_undone(tmp_path):
             at += make(0).size
             reader.take(make(at))
     into.flush()
-    found = [[raw[19 + 8:] for raw in events if raw[4] == 30] for _, end, events in spool.transactions(tmp_path) if end.commit < end.end]
+    found = [[raw[19 + 8:] for raw in events if raw[4] == 30] for _, end, events in spool.transactions(tmp_path, 1 << 40 | 4) if end.commit < end.end]
     assert found == [[b"row 2"]] and into.position == 1 << 40 | at
+
+
+def test_a_lost_connection_without_a_message(tmp_path, monkeypatch, capsys):
+    """pymysql gives an empty one when the connection is gone already, such as at UNLOCK TABLES."""
+    import pymysql
+
+    def lost(self):
+        """What pymysql raises then."""
+        raise pymysql.err.InterfaceError(0, "")
+    monkeypatch.setattr(CDC, "status", lost)
+    with pytest.raises(SystemExit) as ended:
+        main(["cdc", "status", "--kind", "mysql", "--url", "mysql://me@localhost:1/shop", "--home", str(tmp_path)])
+    said = capsys.readouterr().err
+    assert ended.value.code == 2 and "can't reach MySQL" in said and "InterfaceError" in said
 
 
 @pytest.mark.parametrize("wrong", [float("nan"), float("inf"), -1])
@@ -272,12 +337,14 @@ def test_killed_again_and_again(db):
         before, moved = position(), 0
         for number in range(6):
             process = subprocess.Popen([sys.executable, "-c", code], env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            until(lambda: collector.active(db.settings.warehouse), 30)
-            if number % 2:                           # else it can be killed each time before it saved anything
-                until(lambda: position() > before, 60)
-            time.sleep(r.uniform(0, 3))
-            process.send_signal(signal.SIGKILL)
-            said = process.communicate()[0].decode()
+            try:
+                until(lambda: collector.active(db.settings.warehouse), 30)
+                if number % 2:                           # else it can be killed each time before it saved anything
+                    until(lambda: position() > before, 60)
+                time.sleep(r.uniform(0, 3))
+            finally:
+                process.send_signal(signal.SIGKILL)
+                said = process.communicate()[0].decode()
             now = position()
             moved, before = moved + (now > before), now
     assert moved >= 3, said
@@ -669,16 +736,28 @@ def test_a_log_that_is_behind_the_copy(db):
 
 
 @needs_mysql
+@pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("when", ["before", "after"])
-def test_the_history_after_a_crash_while_copying_again(db, monkeypatch, when):
-    """The record says that the table was copied again exactly if its new rows are in."""
+def test_the_history_after_a_crash_while_copying_again(db, monkeypatch, when, empty):
+    """The record says that the table was copied again exactly if its new rows are in. An empty table that stays empty gets no new
+    version from that."""
     class Killed(BaseException):
         """The process ends."""
 
+    def copy_again():
+        """Mark the table."""
+        p = state.load(db.settings.warehouse)
+        p.out_of_date["orders"] = {"since": 1, "why": "a test", "failed_at": 0, "error": ""}
+        state.save(db.settings.warehouse, p)
+
+    if empty:
+        db.execute("DELETE FROM orders")
     db.cdc.init(["orders"], copy_again_s=0)
-    p = state.load(db.settings.warehouse)
-    p.out_of_date["orders"] = {"since": 1, "why": "a test", "failed_at": 0, "error": ""}
-    state.save(db.settings.warehouse, p)
+    copy_again()
+    db.cdc.run_once()                                    # the first copy of an empty table has a file without rows, this one has none
+    assert history.snapshots(db.settings.warehouse)[0].tables["orders"].copied
+    version = versions.current(db.settings, "orders")
+    copy_again()
     replace_rows = iceberg.replace_rows
 
     def killed(*args):
@@ -691,6 +770,7 @@ def test_the_history_after_a_crash_while_copying_again(db, monkeypatch, when):
         m.setattr(iceberg, "replace_rows", killed)
         with pytest.raises(Killed):
             db.cdc.run_once()
+    assert (versions.current(db.settings, "orders") == version) is (empty or when == "before")
     before = len(history.snapshots(db.settings.warehouse))
     p = state.load(db.settings.warehouse)
     p.out_of_date = {}                                   # so that the next run only repairs
@@ -700,7 +780,7 @@ def test_the_history_after_a_crash_while_copying_again(db, monkeypatch, when):
     if when == "after":
         assert found[0].status == history.INTERRUPTED and found[0].tables["orders"].copied and not found[0].tables["orders"].replacing
     else:
-        assert len(found) == before - 1 and not any(t.copied for s in found for t in s.tables.values())
+        assert len(found) == before - 1 and [s.tables["orders"].copied for s in found] == [True, False]
     same(db, ["orders"])
 
 

@@ -320,7 +320,7 @@ These need a server, and are skipped without one:
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
-| `test_cdc_recovery.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_MYSQL`, each for its own part |
+| `test_cdc_recovery.py` | `PG2LAKE_TEST_CDC_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_S3` (see `test_s3.py`), each for its own part. It deletes the MySQL server's binlog |
 | `test_cdc_s3.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`. Add `PG2LAKE_TEST_CDC_S3=1` to run the other replication tests in S3 too |
 
 So the default test run never reads from a real source database. The interface tests run pages without a browser.
