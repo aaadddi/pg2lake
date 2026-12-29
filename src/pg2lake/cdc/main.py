@@ -49,6 +49,8 @@ DESTINATIONS = {"local": (60, "64MB"), "s3": (300, "32MB")}
 HELD_WARNING = 1 << 30       # WAL held on the server that is worth a warning
 BUSY_RETRY_S = 2             # when another process is working on the same tables
 POLL_S = 1                   # how often a waiting start() looks for a new schedule or a stop request
+TURN_S = 0.25                # start() always leaves the tables alone this long between captures. Whoever waits for
+                             # state.lock looks every 0.1 s (SQLite), and would miss a shorter pause again and again
 RESULT_COUNTS = ("changes", "rows_written", "keys", "files_rewritten", "files_added", "bytes_written",
                  "bytes_read")
 
@@ -461,11 +463,12 @@ class CDC:
         return self._stop.is_set() or state.stop_requested(self.settings.warehouse)
 
     def _wait_for_next(self, began: float, wait_s: float | None) -> None:
-        """Wait until the next capture is due, counted from `began`. Follows changes to the schedule."""
+        """Wait until the next capture is due, counted from `began`, but at least TURN_S. Follows changes to the schedule."""
+        turn_ends = time.monotonic() + TURN_S
         while not self._stopping():
             p = state.load(self.settings.warehouse)
             every_s = wait_s if wait_s is not None or p is None else p.every_s
-            remaining = began + (every_s or 0) - time.monotonic()
+            remaining = max(began + (every_s or 0), turn_ends) - time.monotonic()
             if remaining <= 0:
                 return
             self._stop.wait(min(remaining, POLL_S))

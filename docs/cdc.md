@@ -45,6 +45,8 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 The schedule is a process of its own (`cdc/background.py`), so closing the page or the interface doesn't stop it. A
 restart of the computer does: start it again, or run `cdc run` as a service. It holds a lock file while it runs
 (`state.runner`), which is how the page knows, even if the process was killed.
+If snapshots take longer than the interval, they follow each other with a pause of a quarter of a second, so that a manual
+snapshot, a move or `doctor --apply` gets its turn.
 
 ### Several replications
 
@@ -309,6 +311,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.
 - `tests/test_cdc_move.py`: moving to another folder: every direction while the tables change, stopped and killed at every step, S3
   lost at different points, a running schedule, and the commands and the page. Moving between two buckets of AWS isn't tested.
+- `tests/test_cdc_turns.py`: whoever waits for the tables gets a turn when snapshots follow each other. Needs no server.
 - `tests/test_cdc_several.py`: several replications: the same table twice, one repaired or removed without touching the other,
   a setup that fails, separate schedules, tables without a key, the commands and the pages.
 - `tests/test_cdc_s3.py`: tables in S3: the connection cut at each of the 29 times one run uses it, retried by `cdc run`, a wrong
