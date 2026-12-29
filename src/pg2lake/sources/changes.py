@@ -76,10 +76,11 @@ class Truncate:
 
 @dataclass
 class Check:
-    """One requirement: is it met, and if not, what to do."""
+    """One requirement: is it met, and if not, what to do. `warning` is what the user should know although it is met."""
     name: str
     ok: bool
     detail: str
+    warning: str = ""
 
 
 @dataclass
