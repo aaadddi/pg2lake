@@ -310,6 +310,7 @@ These need a server, and are skipped without one:
 | `test_spark.py` | `docker compose up -d spark` |
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
+| `test_mysql_values.py` (values read from MySQL's binlog against the first copy: every type, JSON, refused types) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
@@ -321,6 +322,8 @@ GitHub runs all of them for every pull request (`.github/workflows/tests.yml`), 
 `tests/services/`, and those that need no server on macOS too. Windows isn't tested.
 
 ## 15. Known issues
+
+Since 2026-12-29 these, and what is planned, are also [GitHub issues](https://github.com/aaadddi/pg2lake/issues), with the K number in the title.
 
 "Reproduced" means a script showed the problem on 2026-12-23. "From code" means it follows from reading the code.
 
@@ -372,6 +375,7 @@ names looked the same). The note now also holds the connection's id.
 | K35 | S3: programs other than pg2lake that read a copy's folder can see old and new files together for a few seconds while it is replaced |
 | K36 | Replicated tables in S3 can only be found through the catalog in `warehouse/` on one computer: without it, the files are there but not which are current |
 | K33 | MySQL: zero dates (`0000-00-00`) become NULL, because no format can store them, and the conversion doesn't say so |
+| K39 | MySQL: a table with a partly zero date, such as `2024-00-10`, can't be read at all: "Date out of range". Reproduced on 2026-12-29 |
 | K31 | MySQL: the server's host name is never checked against its certificate (a limit of DuckDB's reader), so `verify_identity` is refused |
 | K20 | Delta has no min/max for text columns (a delta-rs limit), so string filters can't skip files |
 | K21 | Rewritten Iceberg files were 17% larger, because pyarrow compressed less well than DuckDB |
@@ -381,7 +385,7 @@ names looked the same). The note now also holds the connection's id.
 | K37 | When a replication moves to another folder, the rows of earlier snapshots stay behind, also those of manual ones |
 | K38 | Every replication reads Postgres's whole log by itself, so several of the same tables cost that many reads |
 | K28 | The change log more than doubled the memory for a 1,000,000-row transaction (1.3 → 2.9 GB) |
-| K29 | The schedule started from the UI doesn't survive a restart of the computer |
+| K29 | **High priority.** The schedule started from the UI doesn't survive a restart of the computer. For MySQL that can lose changes, so starting it again automatically comes before the release of MySQL replication; a better solution must follow |
 | K22 | `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are superseded experiments that could be deleted |
 
 ## 16. Not built yet
@@ -393,6 +397,8 @@ names looked the same). The note now also holds the connection's id.
 - **Benchmarks on object storage:** needed to show whether the doctor's fixes make queries faster.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
+- **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
+  values from MySQL's binlog.
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
 - **Doctor for Delta**, and automatic or scheduled maintenance.
 - A full type-mapping report.

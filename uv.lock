@@ -856,6 +856,19 @@ wheels = [
 ]
 
 [[package]]
+name = "mysql-replication"
+version = "1.0.17"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "packaging" },
+    { name = "pymysql" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b2/90/4f1680403239649c1611cc589c9d5d6c93301e928d52fcab212467136734/mysql_replication-1.0.17.tar.gz", hash = "sha256:59384d2d344e44cfdedc05c9089585838afdfd031a3ac514623315fdc7a364f4", size = 76245, upload-time = "2026-08-06T00:37:48.213Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c1/12/faba37ab84b717a390303e21c9fab9462e8347007d60f8b0aebd34de51bd/mysql_replication-1.0.17-py3-none-any.whl", hash = "sha256:280b13bdf290e2a83c355cd20f65a59d37b5df9197ce87f630e8b71d56745a3a", size = 84832, upload-time = "2026-08-06T00:37:47.274Z" },
+]
+
+[[package]]
 name = "narwhals"
 version = "2.31.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1025,6 +1038,7 @@ dependencies = [
 all = [
     { name = "chdb" },
     { name = "deltalake" },
+    { name = "mysql-replication" },
     { name = "pandas" },
     { name = "pylance" },
     { name = "pyspark-client" },
@@ -1041,6 +1055,9 @@ lance = [
 ]
 mongodb = [
     { name = "pymongo" },
+]
+mysql = [
+    { name = "mysql-replication" },
 ]
 spark = [
     { name = "pyspark-client" },
@@ -1062,8 +1079,9 @@ requires-dist = [
     { name = "deltalake", marker = "extra == 'delta'", specifier = ">=1.7.0" },
     { name = "duckdb", specifier = ">=1.4" },
     { name = "fastavro", specifier = ">=1.14.0" },
+    { name = "mysql-replication", marker = "extra == 'mysql'", specifier = "==1.0.17" },
     { name = "pandas", marker = "extra == 'ui'", specifier = ">=2.2" },
-    { name = "pg2lake", extras = ["delta", "lance", "clickhouse", "spark", "ui"], marker = "extra == 'all'", editable = "." },
+    { name = "pg2lake", extras = ["delta", "lance", "clickhouse", "spark", "mysql", "ui"], marker = "extra == 'all'", editable = "." },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pyiceberg", extras = ["pyarrow", "pyiceberg-core", "sql-sqlite"], specifier = ">=0.12.0,<0.13" },
@@ -1073,7 +1091,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.1.10" },
     { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.50" },
 ]
-provides-extras = ["delta", "lance", "clickhouse", "spark", "ui", "mongodb", "all"]
+provides-extras = ["delta", "lance", "clickhouse", "spark", "mysql", "ui", "mongodb", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1600,6 +1618,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/64/94/5775c12dd061a212632a2a609048bb6519158f199d8debdc0b2bdf0f4836/pymongo-4.20.3-cp315-cp315t-win32.whl", hash = "sha256:3f6b74be60c8aaf1315e28821661b84920e84beaf51b86771e723be9d11522e1", size = 824874, upload-time = "2026-12-10T22:13:03.048Z" },
     { url = "https://files.pythonhosted.org/packages/c1/fe/c6649b29d5d32d193127c6099a4d7989ba0b0b6a77d6c3d8db87a1ba6bea/pymongo-4.20.3-cp315-cp315t-win_amd64.whl", hash = "sha256:d9fa2ced788e34db160e0906ac5cc81a6bd8f1adce1bb571c0e22348f27bee2f", size = 832290, upload-time = "2026-12-10T22:13:04.339Z" },
     { url = "https://files.pythonhosted.org/packages/41/10/5504c3169b77b1f49b5f4e552010cdb57feeb52d7b9dd298b7044fbb357c/pymongo-4.20.3-cp315-cp315t-win_arm64.whl", hash = "sha256:06e5badf8ac70af1ef0d27f1c691ce811b9a4d9c4fd59dfd0c72fad84740afaa", size = 826478, upload-time = "2026-12-10T22:13:06.026Z" },
+]
+
+[[package]]
+name = "pymysql"
+version = "1.2.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/69/808dc3d9bcc7d2841cdc2909b978c64eb1c450b7cd7b42d5907f7de7567d/pymysql-1.2.4.tar.gz", hash = "sha256:491558165b8e11f3644c5f9cfb30cc9c9111ffd54e53d3aa91b9a0a20be2294f", size = 51598, upload-time = "2026-11-09T09:37:09.356Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a3/60/acffa1e7261fdc68fadf6f196b66058e03dcb3df239f2c0acbfd11165845/pymysql-1.2.4-py3-none-any.whl", hash = "sha256:e169bed906168fffd0088925f45b3df024c2775c6fd128da0df773d47c458840", size = 46892, upload-time = "2026-11-09T09:37:07.987Z" },
 ]
 
 [[package]]

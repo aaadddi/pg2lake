@@ -33,9 +33,10 @@ delta = ["deltalake>=1.7.0"]
 lance = ["pylance>=15.0.0"]
 clickhouse = ["chdb>=4.5.1"]
 spark = ["pyspark-client==4.1.4"]          # must match the Spark server's version
+mysql = ["mysql-replication==1.0.17"]      # exact: sources/mysql/row_values.py uses a private function of it
 ui = ["streamlit>=1.50", "pandas>=2.2"]
 mongodb = ["pymongo>=4.10"]                # only for scripts/load_tpch.py: MongoDB isn't a source yet, so not in `all`
-all = ["pg2lake[delta,lance,clickhouse,spark,ui]"]
+all = ["pg2lake[delta,lance,clickhouse,spark,mysql,ui]"]
 
 [project.scripts]
 pg2lake = "pg2lake:main"
