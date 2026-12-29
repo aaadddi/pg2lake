@@ -106,8 +106,12 @@ def test_a_lost_change_is_found(src, writer, keyed):  # noqa: F811
     src.sql(SIMPLE if keyed else SIMPLE.replace("PRIMARY KEY", ""), FILL, "CREATE TABLE other (id int PRIMARY KEY)")
     src.cdc.init(["t", "other"])
     src.sql("DELETE FROM t WHERE id = 7")
-    with postgres.connect(src.lake.settings) as conn:           # the slot moves on without the change
-        postgres.confirm(conn, state.load(src.lake.settings.warehouse).slot, postgres.current_position(conn)[0])
+    warehouse = src.lake.settings.warehouse
+    with postgres.connect(src.lake.settings) as conn:           # replication moves on without the change
+        p = state.load(warehouse)
+        p.position = postgres.current_position(conn)[0]
+        state.save(warehouse, p)
+        postgres.confirm(conn, p.slot, p.position)
     writer("INSERT INTO other VALUES ({i})")
     found = {r["table"]: r for r in src.lake.verify()}
     assert found["t"]["status"] == "different" and not found["t"]["ok"]

@@ -11,6 +11,7 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
+from ..changes import LogStatus
 from . import binlog, replication
 from .binlog import position, position_number, position_text
 from .replication import CONNECTION_ERRORS, check, connect, describe_table
@@ -84,6 +85,12 @@ def _open_reader(con) -> None:
 def _send(con, statement: str) -> None:
     """Run a statement on the MySQL session of DuckDB's open transaction."""
     con.execute("CALL mysql_execute('src', ?)", [statement]).fetchall()
+
+
+def status(conn, p) -> LogStatus:
+    """Nothing reads the changes yet. MySQL is never told what was stored, so it can't say whether another copy of the project
+    has read on (`confirmed` stays 0)."""
+    return LogStatus("not read yet", None)
 
 
 @contextmanager

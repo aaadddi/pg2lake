@@ -9,13 +9,15 @@ from ..sources.changes import LogStatus
 from . import history, state
 
 RUNNING, STOPPED, UNFINISHED, FAILED, LOST = "running", "not running", "first snapshot not finished", "last run failed", "log lost"
+ELSEWHERE = "another copy of this project uses it"
 
 
 @dataclass(frozen=True)
 class Replication:
     """One replication, for a list.
 
-    status       RUNNING, STOPPED, UNFINISHED, FAILED, or LOST: the source no longer has the changes, so it must be set up again
+    status       RUNNING, STOPPED, UNFINISHED, FAILED, LOST: the source no longer has the changes, so it must be set up again,
+                 or ELSEWHERE: another copy of this project folder has gone on with it
     last_run     when it last read the log, in seconds since 1970; None if it never did
     error        why the last run failed
     held_bytes   log the source keeps for it, which it hasn't read; None if the source can't be asked
@@ -64,7 +66,10 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
     out = []
     for name, p in plans.items():
         log = source_logs.get(name, LogStatus(LogStatus.MISSING, None))
-        if p.state != "replicating":
+        now = state.load(found[name].warehouse)      # after the source was asked: see CDC._read_elsewhere
+        if now and now.is_behind(log.confirmed):
+            status = ELSEWHERE
+        elif p.state != "replicating":
             status = UNFINISHED
         elif not problem and log.lost:
             status = LOST

@@ -9,7 +9,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from ...connection.duck import connect_with_source
-from ..changes import LogBroken, LogStatus
+from ..changes import LogBroken, LogStatus, ReadElsewhere
 from . import replication
 from .pgoutput import decode, lsn_to_int, lsn_to_str
 from .replication import check, connect, converter, current_position, describe_table
@@ -76,9 +76,20 @@ def check_log(conn, schema: str, p) -> None:
         raise LogBroken(f"The replication slot {p.slot} is gone, so changes were lost")
     if now.lost:
         raise LogBroken("Postgres removed WAL that was not read yet (max_slot_wal_keep_size)")
+    _check_ours(conn, p)
     if gone := set(p.tables) - replication.published(conn, p.publication, schema):
         raise LogBroken(f"No longer published: {', '.join(sorted(gone))} (dropped, renamed, or removed "
                         "from the publication)")
+
+
+def _check_ours(conn, p) -> None:
+    """The slot is only moved to positions that `p` was saved with before. If it is ahead of `p`, another copy of the project
+    folder moved it, and the changes in between were never read here."""
+    slot = replication.slot_status(conn, p.slot)
+    if slot and p.is_behind(slot["confirmed"]):
+        raise ReadElsewhere(f"Postgres's log was already read up to {lsn_to_str(slot['confirmed'])}, but this project only got to "
+                            f"{lsn_to_str(p.position)}. Another copy of it has probably gone on from there, on another "
+                            "computer or before a backup was put back. The changes in between can't be read here any more")
 
 
 def check_table(conn, schema: str, p, table: str) -> None:
@@ -89,11 +100,13 @@ def check_table(conn, schema: str, p, table: str) -> None:
 
 
 def read_round(conn, p, until: int, limit: int | None = None):
-    """Peek at the slot: reading doesn't move it, confirm() does."""
+    """Peek at the slot: reading doesn't move it, confirm() does. Whether another copy of the project moved it is checked
+    afterwards, because that could happen just before the reading."""
     size = () if limit is None else (limit,)
     for lsn, raw in replication.read_round(conn, p.slot, p.publication, until, *size):
         if (message := decode(raw)) is not None:
             yield lsn, message, raw
+    _check_ours(conn, p)
 
 
 def confirm(conn, p, position: int) -> None:
@@ -104,7 +117,7 @@ def confirm(conn, p, position: int) -> None:
 def status(conn, p) -> LogStatus:
     """The slot's state and the WAL kept for it."""
     slot = replication.slot_status(conn, p.slot)
-    return LogStatus(slot["wal_status"], slot["held_bytes"]) if slot else LogStatus(LogStatus.MISSING, None)
+    return LogStatus(slot["wal_status"], slot["held_bytes"], slot["confirmed"] or 0) if slot else LogStatus(LogStatus.MISSING, None)
 
 
 # ---------------------------------------------------------------- one moment, for verify

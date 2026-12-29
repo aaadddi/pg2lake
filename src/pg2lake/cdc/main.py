@@ -26,7 +26,7 @@ import re
 import shutil
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from ..connection import workspaces
 from ..connection.config import Settings, redact, source_id
@@ -35,7 +35,7 @@ from ..copies.catalog import is_s3
 from ..copies.lakehouse import list_tables
 from ..doctor.health import parse_size
 from ..sources import LABELS, logs
-from ..sources.changes import Check, LogBroken
+from ..sources.changes import Check, LogBroken, LogStatus, ReadElsewhere
 from ..storage import s3
 from . import change_log, history, iceberg, move_record, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
@@ -57,6 +57,10 @@ RESULT_COUNTS = ("changes", "rows_written", "keys", "files_rewritten", "files_ad
 
 class CDCError(ValueError):
     """Replication can't start or continue; the message says why and what to do."""
+
+
+class UsedElsewhere(CDCError):
+    """Another copy of this project folder has gone on with the replication, so this one must not."""
 
 
 class NotReady(CDCError):
@@ -151,6 +155,7 @@ class CDC:
                                f"Run `{self._command('drop')}` first to change the tables, or give the new one a name of its "
                                "own (--replication NAME).")
             if old:                                   # a first snapshot that was killed
+                self.check_newest(conn)
                 self._undo(conn, old)
             if failed := [c for c in self.source.check(conn, s.schema, tables) if not c.ok]:
                 raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed))
@@ -176,6 +181,8 @@ class CDC:
                     state.save(s.warehouse, p)        # first, so a killed init can be cleaned up
                     self.source.prepare(conn, s.schema, p)
                 with self.source.first_snapshot(s, conn, p) as (position, captured_at, con):
+                    p.position = position             # so that another copy of this folder that goes on is noticed
+                    state.save(s.warehouse, p)
                     self.logger.info("taking the first snapshot at %s", self.source.position_text(position))
                     rows = iceberg.write_snapshots(s, tables, root, con, target_bytes)
                 for t in found:                       # an ALTER TABLE during the snapshot
@@ -268,14 +275,18 @@ class CDC:
 
     def _run_noting_errors(self, kind: str, name: str, until: int | None = None, deadline: float | None = None) -> dict:
         """_run, with a failure saved for status()."""
-        self._repair_move()
-        s, p = self.settings, self._pipeline()
+        s = self.settings
         try:
+            self._repair_move()
+            p = self._pipeline()
             with _s3_explained():
                 return self._run(p, kind, name, until, deadline)
         except NotReady:
             raise
         except Exception as e:
+            p = state.load(s.warehouse)
+            if p is None or p.state != "replicating":
+                raise
             p.last_error = {"at": time.time(), "message": redact(str(e) or type(e).__name__, s.dsn, s.kind)}
             state.save(s.warehouse, p)
             raise
@@ -297,16 +308,12 @@ class CDC:
             transactions, done = 0, {}
             while (batch := self._read_batch(conn, p, applied, until)).end_lsn is not None:
                 self._apply_batch(p, batch, applied, recorder, done)
-                # Only now may the source delete this part of its log.
-                self.source.confirm(conn, p, batch.end_lsn)
                 transactions += batch.transactions
-                p.position = batch.end_lsn
-                state.save(s.warehouse, p)
+                self._confirm(conn, p, batch.end_lsn)
                 if deadline is not None and time.monotonic() > deadline and p.position < until:
                     raise NotReady("there are too many changes to apply in that time; the copy is catching up")
             # Everything up to `until` is applied, or belongs to other tables: let that part go too.
-            self.source.confirm(conn, p, until)
-            p.position = max(p.position, until)
+            self._confirm(conn, p, max(p.position, until))
             seconds = round(time.perf_counter() - start, 3)
             snapshot = recorder.finish(p.tables, seconds, transactions)
             self._clean_up(p, list(done))
@@ -319,6 +326,20 @@ class CDC:
             self.logger.warning("%s is holding %.1f GB of its log for this replication", LABELS[s.kind], held / (1 << 30))
         return p.last_run
 
+    def _confirm(self, conn, p: state.Pipeline, position: int) -> None:
+        """Everything before `position` is applied: note it here, and only then let the source delete that part of its log. In
+        this order a crash can't leave the source ahead of us, so if it is, another copy of this folder has read on."""
+        p.position = position
+        state.save(self.settings.warehouse, p)
+        self.source.confirm(conn, p, position)
+
+    def _broken(self, error: LogBroken) -> CDCError:
+        """Why replication can't go on, with what to do about it."""
+        if isinstance(error, ReadElsewhere):
+            return UsedElsewhere(f"{error}. Use the newest copy of the project, on one computer only. If it no longer exists, run "
+                                 f"`{self._command('drop')} --force`, then `{self._command('init')} ... --replace`.")
+        return CDCError(f"{error}. " + self._start_over())
+
     def _check_source(self, conn, p: state.Pipeline) -> None:
         """Stop with the reason if changes were lost or the tables are no longer the ones copied."""
         schema = self.settings.schema
@@ -328,7 +349,7 @@ class CDC:
                 self._same_columns(conn, t, p.columns[t])
                 self.source.check_table(conn, schema, p, t)
         except LogBroken as e:
-            raise CDCError(f"{e}. " + self._start_over()) from None
+            raise self._broken(e) from None
 
     def _read_batch(self, conn, p: state.Pipeline, applied: dict[str, int], until: int) -> Batch:
         """The next round of whole transactions. Its end_lsn is None when there are no more."""
@@ -338,6 +359,8 @@ class CDC:
                 batch.add(message, lsn, raw)
         except SchemaChanged as e:
             raise CDCError(f"{e}. " + self._start_over()) from None
+        except LogBroken as e:
+            raise self._broken(e) from None
         return batch
 
     def _apply_batch(self, p: state.Pipeline, batch: Batch, applied: dict[str, int], recorder: Recorder,
@@ -377,8 +400,11 @@ class CDC:
                     batch.add(message, lsn, raw)
                     if sum(t.changes for t in batch.tables.values()) >= limit:
                         break
+                self.source.check_log(conn, self.settings.schema, p)      # a reading that stops early hasn't checked it
             except SchemaChanged as e:
                 raise CDCError(f"{e}. " + self._start_over()) from None
+            except LogBroken as e:
+                raise self._broken(e) from None
         found = [(table, change) for table, b in batch.tables.items() for change in b.log]
         return sorted(found, key=lambda item: (item[1].entry.commit_lsn, item[1].entry.number))
 
@@ -421,12 +447,35 @@ class CDC:
         with _s3_explained():
             return move.preview(self.settings, folder, every_s)
 
-    def _repair_move(self) -> None:
-        """Finish or undo a move that was cut short. The caller holds state.lock, so none can begin meanwhile."""
+    def _repair_move(self, force: bool = False) -> None:
+        """Finish or undo a move that was cut short. The caller holds state.lock, so none can begin meanwhile. It deletes files,
+        which another copy of this folder may have gone on with: UsedElsewhere first, unless `force`."""
         from . import move
 
-        if not move_record.active(self.settings.warehouse):
-            move.repair(self.settings)
+        if move_record.active(self.settings.warehouse) or not move.needs_repair(self.settings):
+            return
+        if not force:
+            self.check_newest()
+        move.repair(self.settings)
+
+    def check_newest(self, conn=None) -> None:
+        """UsedElsewhere if another copy of this folder has gone on with the replication. For everything that deletes files or
+        the slot. `conn` is a connection to the source, if there is one already."""
+        with nullcontext(conn) if conn is not None else self.source.connect(self.settings) as conn:
+            if self._read_elsewhere(conn):
+                raise UsedElsewhere("Another copy of this project has gone on with this replication, on another computer or before a "
+                                    "backup was put back, and this would disturb it. Use the newest copy. If it no longer exists, "
+                                    f"run `{self._command('drop')} --force`.")
+
+    def _read_elsewhere(self, conn, log: LogStatus | None = None) -> bool:
+        """Has another copy of this folder read on? The plan is loaded after the source was asked: a run that goes on
+        meanwhile saves its position before it confirms it, so it can't be taken for another copy."""
+        p = state.load(self.settings.warehouse)
+        if p is None:
+            return False
+        log = log or self.source.status(conn, p)
+        now = state.load(self.settings.warehouse)
+        return now is not None and now.is_behind(log.confirmed)
 
     # ---- the schedule's loop
 
@@ -489,16 +538,19 @@ class CDC:
     def status(self, look_in_tables: bool = True) -> dict:
         """Tables, positions, the last run, and how much log the source is holding for this pipeline. Each table's own
         position is in its files, which can be in S3: without `look_in_tables` it is left empty."""
+        if (p := state.load(self.settings.warehouse)) and p.state != "replicating":
+            self.check_newest()                       # the better reason why there is nothing to show
         p = self._pipeline()
         with self.source.connect(self.settings) as conn:
             log = self.source.status(conn, p)
+            elsewhere = self._read_elsewhere(conn, log)
             now, _ = self.source.current_position(conn)
         text = self.source.position_text
         return {"name": self.name, "slot": p.slot, "publication": p.publication, "format": p.format, "destination": p.destination,
                 "folder": p.folder or str(self.settings.warehouse),
                 "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s,
                 "server_position": text(now), "position": text(p.position), "behind_bytes": max(0, now - p.position),
-                "slot_state": log.state, "held_bytes": log.held_bytes or 0, "last_run": p.last_run,
+                "slot_state": log.state, "read_elsewhere": elsewhere, "held_bytes": log.held_bytes or 0, "last_run": p.last_run,
                 "last_error": p.last_error, "move": self._move_under_way(), "running": state.runner_active(self.settings.warehouse),
                 "tables": {t: self._shown_position(t) if look_in_tables else "" for t in p.tables}}
 
@@ -518,15 +570,18 @@ class CDC:
                 raise
             return "unknown (S3 can't be read)"
 
-    def drop(self) -> list[str]:
+    def drop(self, force: bool = False) -> list[str]:
         """Leave the source as it was before replication and forget the pipeline. The Iceberg tables
-        stay as they are, no longer updated. Returns their names."""
+        stay as they are, no longer updated. Returns their names. If another copy of this folder has gone on with the
+        replication, this would end it there too: UsedElsewhere, unless `force`."""
         with state.lock(self.settings.warehouse):
-            self._repair_move()
+            self._repair_move(force)
             p = state.load(self.settings.warehouse)
             if p is None:
                 raise CDCError("CDC is not set up here, so there is nothing to drop.")
             with self.source.connect(self.settings) as conn:
+                if not force:
+                    self.check_newest(conn)
                 self._undo(conn, p)
         return p.tables
 
