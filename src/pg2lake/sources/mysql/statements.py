@@ -50,7 +50,8 @@ def effect(sql: str, database: str, schema: str, tables: set[str], mode: int | N
     they are. `database` is the one the statement was run in, `mode` the session's sql_mode; None if that isn't known.
     `any_case`: are names that differ only in upper and lower case the same on this server?"""
     if mode is None:                                 # then only what every mode agrees on
-        found = [effect(sql, database, schema, tables, m, any_case) for m in (0, ANSI_QUOTES, NO_BACKSLASH_ESCAPES)]
+        found = [effect(sql, database, schema, tables, m, any_case)
+                 for m in (0, ANSI_QUOTES, NO_BACKSLASH_ESCAPES, ANSI_QUOTES | NO_BACKSLASH_ESCAPES)]
         return found[0] if found.count(found[0]) == len(found) else (STOP, sorted({t for f in found if f for t in f[1]}))
     same = str.casefold if any_case else str
     tokens = _tokens(sql, mode)

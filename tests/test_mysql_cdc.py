@@ -115,6 +115,15 @@ def test_quotes_within_quoted_names():
     assert statements.effect('ALTER TABLE orders ADD c INT COMMENT "a""b"', "shop", "shop", {"orders"}) == ("stop", ["orders"])
 
 
+def test_a_statement_whose_mode_is_unknown():
+    """It changes a column only if both settings are on, so replication must stop to be safe."""
+    sql = r"""ALTER TABLE "sho""p".orders COMMENT='\', DROP COLUMN v, ADD COLUMN label VARCHAR(10) DEFAULT 'x'"""
+    both = statements.ANSI_QUOTES | statements.NO_BACKSLASH_ESCAPES
+    assert statements.effect(sql, "x", 'sho"p', {"orders"}, both) == ("stop", ["orders"])
+    assert statements.effect(sql, "x", 'sho"p', {"orders"}, None) == ("stop", ["orders"])
+    assert statements.effect("ALTER TABLE orders ADD INDEX (v)", "shop", "shop", {"orders"}, None) is None
+
+
 def test_the_sql_mode_of_a_statement():
     """Where MySQL writes it, and events without it."""
     mode = (1 << 20).to_bytes(8, "little")
