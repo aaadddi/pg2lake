@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
 import psycopg
+import psycopg.sql
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
@@ -97,7 +98,7 @@ def test_a_login_in_the_host_is_refused_without_repeating_it(capsys):
 class FakeTarget:
     """A database that already has `found` and ends up with one lineitem row too few."""
 
-    name, partial, found, loaded = "fake", True, [], False
+    name, after_failure, found, loaded = "fake", load_tpch.INCOMPLETE, [], False
 
     def __init__(self, a, password):
         """Nothing to connect to."""
@@ -209,6 +210,19 @@ def test_postgres(monkeypatch, capsys, generated):
             assert read("orders", "o_orderkey") == generated.execute("SELECT * FROM main.orders ORDER BY 1").fetchall()
             keys = conn.execute("SELECT count(*) FROM pg_index WHERE indisprimary AND indrelid::regclass::text LIKE %s", [f"{NAME}.%"])
             assert keys.fetchone()[0] == 8
+
+            def no_analyze(text):
+                """Fails for ANALYZE, which runs after the load is committed."""
+                if text.startswith("ANALYZE"):
+                    raise OSError("connection lost")
+                return psycopg.sql.SQL(text)
+
+            conn.execute(f"DELETE FROM {NAME}.region WHERE r_regionkey = 0")
+            with monkeypatch.context() as patched:
+                patched.setattr(load_tpch, "sql", SimpleNamespace(SQL=no_analyze, Identifier=psycopg.sql.Identifier))
+                assert load(monkeypatch, "postgres", address, *options, "--replace") == 2
+            shown = capsys.readouterr().err
+            assert "the new tables stay" in shown and "rolled back" not in shown and len(read("region", "r_regionkey")) == 5
         finally:
             conn.execute(f"DROP SCHEMA IF EXISTS {NAME} CASCADE")
 

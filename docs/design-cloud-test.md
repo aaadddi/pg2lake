@@ -62,14 +62,17 @@ The last row matters most. pg2lake rewrites every file that holds a changed row,
 
 For each table, both sides run the same calculation:
 
-1. Every row becomes one text, with its columns in a fixed order. Empty (NULL) values get a sign of their own.
-2. The text's MD5 becomes a number.
-3. The rows are put into 1,000 groups by their key. For each group: the number of rows, and the sum of the numbers.
+1. Every row becomes one text, with its columns in a fixed order. Each value is written as its length in bytes, a colon and the value; NULL as `-`. So two different
+   rows never give the same text, not even if a character moves from one column to the next.
+2. The first 60 bits of the text's MD5 (15 hexadecimal digits) become a whole number.
+3. The rows are put into 1,000 groups by their key. For each group: the number of rows, and the sum of the numbers. Postgres adds them up as `numeric`, Spark as
+   `decimal(20,0)`, whose sum has 30 digits. A group at scale 65 has about 390,000 rows, and its sum about 24 digits.
 
 If a group differs, both sides list that group's keys with their checksums, which leads to the exact rows.
 
 **Tried on 2026-12-29** with Postgres 17, and Spark 4.1.4 reading the Parquet files pg2lake wrote: 6 million rows of `lineitem`, all 16 columns. All 1,000 groups were
-the same. After one space was added to one comment in Postgres, only that row's group differed. It took 3 s in Postgres and 13 s in Spark, including its start.
+the same. After one space was added to one comment in Postgres, only that row's group differed. It took 3 s in Postgres and 13 s in Spark, including its start. That trial
+joined the values with a simpler separator. The exact rule above was tried afterwards on the same table, with only 10 groups of 600,000 rows each, and gave the same sums too.
 
 The text of a value has to be the same in both. That was shown for whole numbers, decimals, dates and text, which is all TPC-H has. Times, floats, JSON and arrays need
 rules of their own, and are not part of this test.
@@ -117,10 +120,13 @@ A failed comparison stops the test, and nothing is deleted until the differing r
 
 | Stage | Where | Continue if |
 |---|---|---|
-| A. 1 GB | This computer: Postgres, an S3 server and Spark in Docker, without Glue | Steps 1 to 7 pass |
+| A. 1 GB | This computer: Postgres, an S3 server and Spark in Docker, without Glue | Steps 1 to 7 pass, with the differences below |
 | B. 1 GB | The clouds, with Glue | All steps pass, and deleting leaves nothing |
 | C. 10 GB | The clouds | Memory, disk and cost multiplied by 10 fit the machines and the budget |
 | D. 100 GB | The clouds | |
+
+**Stage A without Glue:** in step 2, pg2lake's own catalog has to list the eight tables, and Spark opens each by the path of its metadata file. In step 7, the
+interruption of Glue is left out. Both are tested with Glue in stage B.
 
 ## Cost
 

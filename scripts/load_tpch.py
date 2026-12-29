@@ -43,6 +43,7 @@ from pg2lake.sources.postgres import source as postgres
 
 PASSWORD_VARIABLE = "TPCH_PASSWORD"
 CONNECT_SECONDS = 10
+INCOMPLETE = "The load is incomplete. Run it again with --replace."
 MONGO_BATCH = 10_000
 PART_SCALE = 1                  # how much is generated at once, as a scale factor
 
@@ -95,7 +96,7 @@ def copy_part(con, part: dict[str, str], place: str) -> None:
 class Postgres:
     """Loads through DuckDB, in one transaction: if anything fails, the database is as it was."""
 
-    partial = False
+    after_failure = "Nothing was changed: the load was rolled back."
 
     def __init__(self, a, password):
         """Work out the address. The first connection is made by existing()."""
@@ -136,6 +137,7 @@ class Postgres:
         for table, (key, _) in TABLES.items():
             con.execute("CALL postgres_execute('src', ?)", [f"ALTER TABLE {self.place}.{table} ADD PRIMARY KEY ({key})"]).fetchall()
         con.execute("COMMIT")
+        self.after_failure = "All rows are loaded and the new tables stay, but their statistics and row counts weren't finished."
         with psycopg.connect(self.dsn, autocommit=True) as conn:        # so row estimates are right at once
             for table in TABLES:
                 conn.execute(sql.SQL("ANALYZE {}").format(sql.Identifier(self.schema, table)))
@@ -149,7 +151,7 @@ class Postgres:
 class MySQL:
     """Loads MySQL or MariaDB through DuckDB. MySQL can't undo CREATE and DROP, so a failure leaves a partial load."""
 
-    partial = True
+    after_failure = INCOMPLETE
 
     def __init__(self, a, password):
         """Work out the address. The first connection is made by existing()."""
@@ -209,7 +211,7 @@ class MongoDB:
     """One collection per table and one flat document per row, with a unique index on the table's key. Decimals are
     stored as Decimal128 and dates as midnight UTC. A failure leaves a partial load."""
 
-    partial = True
+    after_failure = INCOMPLETE
 
     def __init__(self, a, password):
         """Work out the address. The first connection is made by existing()."""
@@ -342,8 +344,7 @@ def run(a, password: str) -> int:
     except (KeyboardInterrupt, Exception) as error:
         text = "Stopped." if isinstance(error, KeyboardInterrupt) else str(error).strip() or type(error).__name__
         if loading:
-            text += ("\nThe load is incomplete. Run it again with --replace." if target.partial
-                     else "\nNothing was changed: the load was rolled back.")
+            text += f"\n{target.after_failure}"
         print(f"Error: {target.redact(text) if target else text}", file=sys.stderr)
         return 2
     if wrong:
