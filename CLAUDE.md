@@ -182,7 +182,13 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `sources/logs.py` = contract, `logs.of(settings)` picks the module; `sources/changes.py` = neutral messages. `cdc/` never imports the
   folder of a source (`tests/test_cdc_logs.py`). Older entries here name the files' old places. The UI texts still say Postgres.
 
+- MySQL's binlog (2026-12-29): `sources/mysql/row_values.py` + `json_binary.py` read rows as the first copy's values; the extra `mysql`
+  pins `mysql-replication` exactly, because a private function of it is used. Not connected to `cdc/` yet. Tests: `tests/test_mysql_values.py`.
+- Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
+
 ## Gotchas learned
+- `mysql-replication` 1.0.17: negative `TIME`s with fractions are wrong, a JSON null equals SQL NULL, and it says utf8 for a collation it
+  doesn't know: use `collation_name`. MySQL before 9.6 doesn't log the child rows a cascading foreign key changes.
 - DuckDB's `con.get_table_names` binds the query and refuses `JOIN ... USING`: use `json_serialize_sql` to find a query's tables.
 - A Streamlit form with `clear_on_submit` keeps its values if the page calls `st.rerun()`: empty a secret in the button's `on_click`.
 - Tests connect to `127.0.0.1`, not `localhost`: that tries `::1` first, and on a port macOS also gives to outgoing connections (49152
