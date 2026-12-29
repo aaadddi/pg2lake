@@ -126,7 +126,21 @@ def test_quotes_within_quoted_names():
     ("INSERT INTO archive (orders) VALUES ('orders')", False), ("INSERT INTO archive SELECT * FROM orders", False),
     ("INSERT orders VALUES (1)", True), ("INSERT INTO shop.orders (id) VALUES (1)", True), ("REPLACE INTO orders SET id = 1", True),
     ("INSERT INTO archive VALUES (1) ON DUPLICATE KEY UPDATE orders = 1", False), ("LOAD DATA INFILE 'x' INTO TABLE orders", True),
-    ("INSERT INTO archive VALUE ('orders')", False), ("WITH x AS (SELECT 1) UPDATE orders SET v = 1", True), ("/* x */ /*!40000 DELETE */ FROM orders", True)])
+    ("INSERT INTO archive VALUE ('orders')", False),
+    # tables that are joined, but only read
+    ("DELETE a FROM orders_archive AS a JOIN orders AS o ON a.id = o.id WHERE a.private = 'secret'", False),
+    ("DELETE a.* FROM archive a, orders", False), ("DELETE QUICK shop.archive FROM archive JOIN orders USING (id)", False),
+    ("DELETE FROM a USING archive a JOIN orders USING (id) WHERE 1", False), ("DELETE FROM a.* USING archive a, orders o", False),
+    ("UPDATE archive a JOIN orders o ON a.id = o.id SET a.v = o.v, a.w = IF(o.v, o.id, 1) WHERE o.v = 1", False),
+    ("UPDATE archive JOIN orders SET shop.archive.v = orders.v", False),
+    # the same with tables that are changed, or where that isn't certain
+    ("DELETE o FROM archive a JOIN orders PARTITION (p0, p1) AS o", True), ("DELETE O FROM archive a JOIN orders o", True),
+    ("DELETE a, shop.orders.* FROM archive a JOIN orders", True), ("DELETE FROM o USING archive a JOIN (orders o) WHERE 1", True),
+    ("DELETE x FROM archive a JOIN orders", True), ("DELETE `o` FROM archive a LEFT JOIN shop.orders `o` ON 1", True),
+    ("UPDATE archive a JOIN orders o SET a.v = 1, o.v = 2", True), ("UPDATE archive a JOIN orders o SET a.v = 1, v = 2", True),
+    ("UPDATE archive a JOIN orders o SET a.v = (SELECT 1, 2), shop.o.v = 2", True), ("UPDATE orders SET orders.v = 1", True),
+    ("UPDATE archive a JOIN orders PARTITION (p0) o SET o.v = 1", True), ("UPDATE archive a, orders AS `a b` SET `a b`.v = 1", True),
+    ("WITH x AS (SELECT 1) UPDATE orders SET v = 1", True), ("/* x */ /*!40000 DELETE */ FROM orders", True)])
 def test_what_a_logged_statement_changes(sql, ours):
     """Only tables that it changes count, not columns, values, or tables that it reads."""
     assert statements.effect(sql, "shop", "shop", {"orders"}) == (("stop", ["orders"]) if ours else None)
@@ -140,6 +154,15 @@ def test_tables_named_like_a_keyword(table, sql):
     """MySQL allows these without quotes."""
     assert statements.effect(sql, "shop", "shop", {table}) == ("stop", [table])
     assert statements.effect(sql, "shop", "shop", {"orders"}) is None
+
+
+@pytest.mark.parametrize("sql", [
+    "INSERT INTO archive VALUE (1)", "REPLACE archive VALUE (1)", "INSERT IGNORE INTO other.value VALUE (1)", "INSERT archive (value) VALUE (1)",
+    "INSERT LOW_PRIORITY IGNORE INTO shop.archive PARTITION (p0) VALUE (1)"])
+def test_the_word_value_is_not_the_table(sql):
+    """In its place as a keyword, or as a table of another database."""
+    assert statements.effect(sql, "shop", "shop", {"value"}) is None
+    assert statements.effect(sql.replace("archive", "value").replace("other.", ""), "shop", "shop", {"value"}) == ("stop", ["value"])
 
 
 def test_a_statement_whose_mode_is_unknown():

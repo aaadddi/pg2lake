@@ -4,6 +4,7 @@ PyIceberg writes addresses: file:///folder/x or s3://bucket/folder/x. The rest o
 on this computer; an address in S3 stays as it is (`plain`).
 """
 
+import atexit
 import contextlib
 import math
 import threading
@@ -41,6 +42,7 @@ class NewFiles:
     def __init__(self, io):
         """Everything but new files goes straight to `io`."""
         self._io, self._begun, self._given_up, self._lock = io, {}, False, threading.Lock()
+        self._left = set()                           # files that give_up() still has to delete
 
     def __getattr__(self, name: str):
         """What isn't about new files."""
@@ -66,24 +68,33 @@ class NewFiles:
 
     def give_up(self) -> None:
         """Begin no more files, and delete each one as soon as it is no longer being written: before that, it could appear again. The
-        error isn't held back for longer than LONGEST_WAIT_S. What is still being written then is deleted later, in a thread of its own."""
+        error isn't held back for longer than LONGEST_WAIT_S. What is still being written then is deleted later, in a thread of its own,
+        or when this process ends normally."""
         with self._lock:
             self._given_up = True
-        left = set(self._begun)
-        self._delete(left, time.monotonic() + self.LONGEST_WAIT_S)
-        if left:
-            threading.Thread(target=self._delete, args=(left, math.inf), name="pg2lake-new-files", daemon=True).start()
+        self._left = set(self._begun)
+        self._delete(time.monotonic() + self.LONGEST_WAIT_S)
+        if self._left:
+            atexit.register(self._delete_at_exit)
+            threading.Thread(target=self._delete, args=(math.inf,), name="pg2lake-new-files", daemon=True).start()
 
-    def _delete(self, left: set[str], ends: float) -> None:
-        """Delete these files when their writing has ended, and take them out of `left`, until time.monotonic() is `ends`."""
+    def _delete_at_exit(self) -> None:
+        """Delete what is left. Python calls this after it has waited for the threads that PyIceberg writes in."""
+        for location in list(self._left):
+            with contextlib.suppress(Exception):
+                self._io.delete(location)
+
+    def _delete(self, ends: float) -> None:
+        """Delete the files that are left as soon as their writing has ended, until time.monotonic() is `ends`."""
         while True:
-            for location in list(left):
+            for location in list(self._left):
                 stream = self._begun[location]
                 if stream is not None and getattr(stream, "closed", True):
                     with contextlib.suppress(Exception):          # the error that led here is the one to show
                         self._io.delete(location)
-                    left.remove(location)
-            if not left or time.monotonic() > ends:
+                    self._left.discard(location)
+            if not self._left or time.monotonic() > ends:
+                atexit.unregister(self._delete_at_exit)
                 return
             time.sleep(0.02)
 

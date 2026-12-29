@@ -105,22 +105,87 @@ def _tokens(sql: str, mode: int) -> list[tuple[str, str]]:
     return out
 
 
-# Where the tables that a statement changes have been named: after that come only columns, values, and tables that are read.
-# VALUE isn't among them, because a table can have that name without quotes.
-_TABLES_END = {"UPDATE": {"SET"}, "DELETE": {"WHERE"}, "INSERT": {"(", "VALUES", "SELECT", "SET", "TABLE", "WITH"}}
-_TABLES_END["REPLACE"] = _TABLES_END["INSERT"]
+# What can stand before the one table of an INSERT or REPLACE. MySQL doesn't take these for a name without quotes.
+_BEFORE_TABLE = {"LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE", "INTO"}
 
 
 def _changed(tokens: list) -> list:
-    """The part of an UPDATE, DELETE, INSERT or REPLACE with the tables it changes. Any other statement as a whole. After a period,
-    MySQL takes every word for a name: shop.set."""
-    ends = _TABLES_END.get(tokens[0][1].upper(), set()) if tokens and tokens[0][0] == "word" else set()
+    """The part of an UPDATE, DELETE, INSERT or REPLACE with the tables it changes, without those that it only reads, if that is
+    certain. Any other statement as a whole."""
+    first = tokens[0][1].upper() if tokens and tokens[0][0] == "word" else ""
+    if first in ("INSERT", "REPLACE"):               # by its place, because a table can be called value: INSERT INTO value VALUE (1)
+        at = next((i for i, (kind, value) in enumerate(tokens[1:], 1) if kind != "word" or value.upper() not in _BEFORE_TABLE), 1)
+        return tokens[at:at + (3 if tokens[at + 1:at + 2] == [("sign", ".")] else 1)]
+    if first == "UPDATE":                            # UPDATE tables SET a.column = ..., b.column = ...
+        tables, rest = _split(tokens[1:], "SET")
+        return _without_read(tables, [_table_of(part) for part in _by_commas(_split(rest, "WHERE")[0])])
+    if first == "DELETE":
+        before, rest = _split(tokens[1:], "FROM")
+        named = [t for t in before if t[0] != "word" or t[1].upper() not in ("LOW_PRIORITY", "QUICK", "IGNORE")]
+        tables = _split(rest, "WHERE")[0]
+        if not named:                                # DELETE FROM table, or DELETE FROM a, b USING tables
+            named, using = _split(tables, "USING")
+            if not using:
+                return tables
+            tables = using
+        return _without_read(tables, [_last_name(part) for part in _by_commas(named)])
+    return tokens
+
+
+def _split(tokens: list, word: str) -> tuple[list, list]:
+    """What stands before and after a keyword that isn't within brackets. After a period, MySQL takes every word for a name: shop.set."""
     depth = 0
     for i, (kind, value) in enumerate(tokens):
-        if not depth and kind in ("word", "sign") and value.upper() in ends and tokens[i - 1] != ("sign", "."):
-            return tokens[:i]
+        if not depth and kind == "word" and value.upper() == word and tokens[i - 1:i] != [("sign", ".")]:
+            return tokens[:i], tokens[i + 1:]
         depth += {"(": 1, ")": -1}.get(value, 0) if kind == "sign" else 0
-    return tokens
+    return tokens, []
+
+
+def _by_commas(tokens: list) -> list[list]:
+    """The parts between the commas that aren't within brackets."""
+    parts, depth = [[]], 0
+    for token in tokens:
+        depth += {("sign", "("): 1, ("sign", ")"): -1}.get(token, 0)
+        if token == ("sign", ",") and not depth:
+            parts.append([])
+        else:
+            parts[-1].append(token)
+    return parts
+
+
+def _table_of(assignment: list) -> str | None:
+    """`a` of a.column = 1 and of shop.a.column = 1. None for a column alone, which can be of any table."""
+    until = next((i for i, token in enumerate(assignment) if token == ("sign", "=")), 0)
+    return assignment[until - 3][1] if until in (3, 5) and assignment[until - 2] == ("sign", ".") else None
+
+
+def _last_name(tokens: list) -> str | None:
+    """`a` of a, a.* and shop.a.*, None if it is something else."""
+    names = [value for kind, value in tokens if kind in ("name", "word")]
+    return names[-1] if names else None
+
+
+def _without_read(tables: list, changed: list[str | None]) -> list:
+    """The tokens of a statement's tables, without the tables that aren't among the `changed` ones, by their name or their alias. All
+    of them if one of `changed` isn't known or found."""
+    wanted, found, out, i = {name.casefold() if name else None for name in changed}, set(), [], 0
+    while i < len(tables):
+        if tables[i][0] not in ("name", "word"):
+            i += 1
+            continue
+        end = i + (3 if tables[i + 1:i + 2] == [("sign", ".")] else 1)
+        after = end
+        if tables[after:after + 1] and tables[after][0] == "word" and tables[after][1].upper() == "PARTITION":        # (p0, p1)
+            after = next((n for n in range(after, len(tables)) if tables[n] == ("sign", ")")), after) + 1
+        if tables[after:after + 1] and tables[after][0] == "word" and tables[after][1].upper() == "AS":
+            after += 1
+        names = {value.casefold() for kind, value in (*tables[end - 1:end], *tables[after:after + 1]) if kind in ("name", "word")}
+        if names & wanted:
+            found |= names & wanted
+            out += [*tables[i:end], ("sign", ",")]
+        i = end
+    return out if found == wanted else tables
 
 
 def _as_words(tokens: list) -> str:
@@ -155,11 +220,4 @@ def _parts(tokens: list) -> list[list]:
     """What an ALTER TABLE does, split at the commas that aren't within brackets."""
     head = _head(tokens)
     at = next((i for i, t in enumerate(tokens) if t[0] == "word" and t[1].upper() == "TABLE"), 0) + 1 + len(head)
-    parts, depth = [[]], 0
-    for token in tokens[at:]:
-        depth += {("sign", "("): 1, ("sign", ")"): -1}.get(token, 0)
-        if token == ("sign", ",") and not depth:
-            parts.append([])
-        elif token != ("sign", ";"):
-            parts[-1].append(token)
-    return parts
+    return _by_commas([token for token in tokens[at:] if token != ("sign", ";")])
