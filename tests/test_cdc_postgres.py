@@ -298,6 +298,15 @@ def test_a_key_that_is_still_the_same_goes_on(src, statements):
     src.check("t")
 
 
+def test_columns_a_key_only_includes_are_not_part_of_it(src):
+    src.sql("CREATE TABLE t (v text, b int, x int, a int, PRIMARY KEY (a, b) INCLUDE (v))",
+            "INSERT INTO t SELECT 'row ' || i, i, i, i % 3 FROM generate_series(1, 100) i")
+    src.cdc.init(["t"])
+    assert state.load(src.lake.settings.warehouse).keys == {"t": [1, 3]}
+    src.sql("DELETE FROM t WHERE b = 1", "UPDATE t SET v = 'new' WHERE b = 2", "UPDATE t SET b = 500 WHERE b = 3")
+    src.check("t")
+
+
 def test_doctor_and_register_know_about_replicated_tables(src):
     src.sql(SIMPLE, FILL)
     src.lake.convert("t")
