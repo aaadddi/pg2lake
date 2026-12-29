@@ -43,10 +43,26 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 - **Other pages** use the latest table version on the next click. Storage lists replicated tables.
 
 The schedule is a process of its own (`cdc/background.py`), so closing the page or the interface doesn't stop it. A
-restart of the computer does: start it again, or run `cdc run` as a service. It holds a lock file while it runs
+restart of the computer does: see below. It holds a lock file while it runs
 (`state.runner`), which is how the page knows, even if the process was killed.
 If snapshots take longer than the interval, they follow each other with a pause of a quarter of a second, so that a manual
 snapshot, a move or `doctor --apply` gets its turn.
+
+### After a restart of the computer
+
+Open pg2lake. The home page lists the replications that were running when the computer or pg2lake stopped, also those of archived
+connections. Those that you stopped, or that an error ended, aren't listed. Choose which ones go on:
+
+1. Passwords aren't saved, so one popup asks for those that are needed. A wrong one holds back only its own database.
+2. pg2lake checks that the database still has every change since the last read. If so, the replication goes on where it stopped.
+3. If changes were deleted meanwhile, it says so and starts nothing. A new copy reads the whole tables, so it is never made by itself.
+4. If S3 can't be used, such as after a login expired, the replication runs and the page asks for a new login.
+
+**Not now** hides the list until pg2lake is opened again. `cdc list` and `cdc status` say "interrupted" too, and `cdc run` goes on.
+Nothing starts before you open pg2lake ([#90](https://github.com/aaadddi/pg2lake/issues/90)). Until then, the database may delete changes.
+
+A file, `cdc-running`, tells the two apart (`state.interrupted`): it is made when `cdc run` starts, and removed when someone stops
+it or an error ends it, but not when the system ends it (SIGTERM, a crash, a power cut). So `kill` counts as an interruption.
 
 ### Several replications
 
@@ -279,7 +295,7 @@ What to know about it:
 
 - **`verify` can't compare a replicated table yet**: it says so and doesn't compare.
 - **The pages** Replication, Snapshots, History and Changes are for Postgres only.
-- **Starting again after a restart of the computer** ([K29](https://github.com/aaadddi/pg2lake/issues/42)).
+- **Starting by itself after a restart of the computer** ([#90](https://github.com/aaadddi/pg2lake/issues/90)): open pg2lake and choose what goes on.
 - The change log has no transaction ids for MySQL, and its original messages can't be shown again.
 
 Measured on a laptop with MySQL 8.0 in Docker: 1.2 million waiting changes applied in 11 s, 0.9 GB of memory at most.
@@ -383,6 +399,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
   `PG2LAKE_TEST_S3`. With `PG2LAKE_TEST_CDC_S3=1`, the Postgres, no-key and history tests keep their tables there too.
 - `tests/test_cdc_history.py`: snapshots and the change log against the statements the test ran: values, times,
   transaction ids, crashes at three points, merging and expiry, kept versions, the background process, the commands.
+- `tests/test_cdc_recovery.py`: the background process ended by the system and killed, then recovered, on Postgres and MySQL; a deleted
+  slot and binlog; a wrong password. `tests/test_app_recovery.py`: the list on the home page, without a server.
 - `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
 
 Not tested: Spark reading a replicated table, Postgres versions other than 17, and managed services.

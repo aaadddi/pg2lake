@@ -9,14 +9,16 @@ from ..sources import logs
 from ..sources.changes import LogStatus
 from . import history, out_of_date, state
 
-RUNNING, STOPPED, UNFINISHED, FAILED, LOST = "running", "not running", "first snapshot not finished", "last run failed", "log lost"
+RUNNING, STOPPED, INTERRUPTED = "running", "not running", "interrupted"
+UNFINISHED, FAILED, LOST = "first snapshot not finished", "last run failed", "log lost"
 
 
 @dataclass(frozen=True)
 class Replication:
     """One replication, for a list.
 
-    status       RUNNING, STOPPED, UNFINISHED, FAILED, or LOST: the source no longer has the changes, so it must be set up again
+    status       RUNNING, STOPPED, INTERRUPTED (it ended with the computer or by a crash, see recovery.py), UNFINISHED, FAILED,
+                 or LOST: the source no longer has the changes, so it must be set up again
     last_run     when it last read the log, in seconds since 1970; None if it never did
     error        why the last run failed
     held_bytes   log that is kept for it, on the source or on this computer; None if the source can't be asked
@@ -71,6 +73,8 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
             status = UNFINISHED
         elif not problem and log.lost:
             status = LOST
+        elif state.interrupted(found[name].warehouse):          # first: an error from while the computer shut down explains nothing
+            status = INTERRUPTED
         elif p.last_error:
             status = FAILED
         else:

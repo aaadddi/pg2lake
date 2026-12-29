@@ -6,7 +6,7 @@ import sys
 import time
 
 from .. import sources
-from ..cdc import CDC, change_log, history, move_record, replications
+from ..cdc import CDC, change_log, history, move_record, replications, state
 from ..connection import workspaces
 from ..connection.config import Settings
 from ..doctor.health import parse_duration, parse_size
@@ -90,6 +90,7 @@ def _init(settings: Settings, args) -> None:
     for table, count in rows.items():
         print(f"✓ {table}: {count:,} rows in the first snapshot")
     which = "" if cdc.name == workspaces.MAIN else f" --replication {cdc.name}"
+    print("After a restart of this computer, start `cdc run` again, or open `pg2lake ui`, which lists what was interrupted.")
     if logs.of(settings).SAVES_LOG:
         print(f"Now keep `pg2lake cdc run{which}` running. While it runs, every change is saved on this computer at once and applied "
               f"every {duration_label(cdc.status()['every_s'])}.\n{_source(settings)} deletes its own log after a time, applied or not: "
@@ -107,8 +108,8 @@ def _run(settings: Settings, args) -> None:
     if args.once:
         _print_run(cdc.run_once())
         return
-    for signal_number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signal_number, lambda *_: cdc.stop())
+    signal.signal(signal.SIGINT, lambda *_: cdc.stop())
+    signal.signal(signal.SIGTERM, lambda *_: cdc.stop(by_system=True))         # what a computer sends when it shuts down
     cdc.start(_print_run)
 
 
@@ -132,7 +133,8 @@ def _status(settings: Settings, args) -> None:
         f"; slot {now['slot']} ({now['slot_state']})" if now["slot"] else ""))
     saves, name = now["limit_bytes"] is not None, _source(settings)
     print("`cdc run` is running" if now["running"] else
-          f"`cdc run` is not running: nothing is {'saved or ' if saves else ''}applied until it is")
+          f"`cdc run` {'was interrupted' if state.interrupted(settings.warehouse) else 'is not running'}: "
+          f"nothing is {'saved or ' if saves else ''}applied until it runs")
     if now["move"]:
         print(f"moving to {now['move']['folder']}: {_progress(now['move'])}")
     if now["last_error"]:

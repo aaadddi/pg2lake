@@ -141,6 +141,39 @@ def active(warehouse: Path) -> bool:
     return state.is_held(folder(warehouse) / LOCK_FILE)
 
 
+def check_log(conn, plan, resume: int) -> None:
+    """Is this the same server, and does it still have the log from `resume`? LogLost if not."""
+    server = replication._rows(conn, "SELECT @@server_uuid")[0][0]
+    if server != plan.server:
+        raise LogLost("Another MySQL server answers now, such as after a failover or a restored backup. Positions in its log "
+                      "mean something else, so the tables have to be copied again")
+    number, offset = binlog.split(resume)
+    name = file_name(plan, number)
+    there = {row[0]: int(row[1]) for row in replication._rows(conn, "SHOW BINARY LOGS")}
+    if name not in there:
+        raise LogLost(f"MySQL deleted its log file {name} before all of it was saved. Changes are missing, so "
+                      "the tables have to be copied again")
+    if there[name] < offset:
+        raise LogLost("MySQL's log is shorter than what was already read from it, such as after a crash or RESET BINARY LOGS. "
+                      "The tables have to be copied again")
+
+
+def file_name(plan, number: int) -> str:
+    """A binlog file's full name."""
+    return f"{plan.log_name}.{number:06d}"
+
+
+def check_restart(settings, plan, conn) -> None:
+    """Could a collector go on from where the last one ended? LogLost if not. state.Busy if one is running."""
+    from ...cdc import state
+
+    folder(settings.warehouse).mkdir(parents=True, exist_ok=True)
+    with state.exclusive(folder(settings.warehouse) / LOCK_FILE, "The log is being saved already", 2):
+        saved = spool.Spool(folder(settings.warehouse), plan.position)
+        saved.close()
+        check_log(conn, plan, saved.resume)
+
+
 def end_all(warehouse: Path) -> None:
     """Make the collector end, in whichever process it is, and delete everything that was saved."""
     from ...cdc import state
@@ -324,7 +357,7 @@ class Collector:
         if self._room() <= 0:
             raise _Full(0, self._why_full())
         with replication.connect(self.settings, SILENCE_S) as conn:
-            self._check_log(conn)
+            check_log(conn, self.plan, self._spool.resume)
             self._look(conn)
             file, offset = binlog.split(self._spool.resume)
             reader = _Reader(self, self._spool, file, offset)
@@ -343,7 +376,7 @@ class Collector:
 
     def _name(self, number: int) -> str:
         """A binlog file's full name."""
-        return f"{self.plan.log_name}.{number:06d}"
+        return file_name(self.plan, number)
 
     def _identity(self) -> uuid.UUID:
         """What this replication calls itself. MySQL ends a connection when another comes with the same name: right for our own
@@ -352,21 +385,6 @@ class Collector:
         if not path.exists():
             path.write_text(str(uuid.uuid4()))
         return uuid.UUID(path.read_text().strip())
-
-    def _check_log(self, conn) -> None:
-        """Is this the same server, and does it still have the log from where we ended?"""
-        server = replication._rows(conn, "SELECT @@server_uuid")[0][0]
-        if server != self.plan.server:
-            raise LogLost("Another MySQL server answers now, such as after a failover or a restored backup. Positions in its log "
-                          "mean something else, so the tables have to be copied again")
-        number, offset = binlog.split(self._spool.resume)
-        there = {row[0]: int(row[1]) for row in replication._rows(conn, "SHOW BINARY LOGS")}
-        if self._name(number) not in there:
-            raise LogLost(f"MySQL deleted its log file {self._name(number)} before all of it was saved. Changes are missing, so "
-                          "the tables have to be copied again")
-        if there[self._name(number)] < offset:
-            raise LogLost("MySQL's log is shorter than what was already read from it, such as after a crash or RESET BINARY LOGS. "
-                          "The tables have to be copied again")
 
     def _look(self, conn) -> None:
         """Read again what an administrator can change at any time."""

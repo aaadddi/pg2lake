@@ -13,6 +13,7 @@ SCHEMA = "CREATE TABLE IF NOT EXISTS cdc (id INTEGER PRIMARY KEY CHECK (id = 1),
 
 
 STOP_FILE = "cdc-stop"
+RUNNING_FILE = "cdc-running"                 # there from when `cdc run` starts to repeat until someone stops it or an error ends it
 ORIGIN_FILE = "cdc-runner-origin"            # what ORIGIN_VARIABLE was in the process that repeats `cdc run`
 ORIGIN_VARIABLE = "PG2LAKE_RUN_ORIGIN"       # set by background.py for the processes it starts
 
@@ -100,6 +101,7 @@ def save(warehouse: Path, p: Pipeline) -> None:
 
 def delete(warehouse: Path) -> None:
     """Forget the pipeline."""
+    clear_running(warehouse)
     with _connect(warehouse) as con:
         con.execute("DELETE FROM cdc")
 
@@ -157,6 +159,21 @@ def runner(warehouse: Path):
 def runner_active(warehouse: Path) -> bool:
     """Is a repeating `cdc run` alive? Right even if one was killed: its lock died with it."""
     return is_held(warehouse / "cdc-runner.lock")
+
+
+def mark_running(warehouse: Path) -> None:
+    """Note that a repeating `cdc run` has begun. Unlike its lock, the note survives a restart of the computer."""
+    (warehouse / RUNNING_FILE).touch()
+
+
+def clear_running(warehouse: Path) -> None:
+    """It was ended on purpose, or by an error that is shown elsewhere."""
+    (warehouse / RUNNING_FILE).unlink(missing_ok=True)
+
+
+def interrupted(warehouse: Path) -> bool:
+    """Did a repeating `cdc run` end without anyone stopping it, such as with the computer?"""
+    return (warehouse / RUNNING_FILE).exists() and not stop_requested(warehouse) and not runner_active(warehouse)
 
 
 def request_stop(warehouse: Path) -> None:

@@ -104,6 +104,11 @@ def check_log(settings, conn, p) -> None:
                         "from the publication)")
 
 
+def check_restart(settings, conn, p) -> None:
+    """The slot has kept everything, or says that it hasn't."""
+    check_log(settings, conn, p)
+
+
 def check_table(conn, schema: str, p, table: str) -> None:
     """Does Postgres still log complete old rows for a table that is matched by them?"""
     if not p.keys[table] and describe_table(conn, schema, table).identity != "FULL":

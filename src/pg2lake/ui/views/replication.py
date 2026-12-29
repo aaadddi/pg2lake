@@ -26,7 +26,8 @@ from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, show_error, t
 from . import replication_move, replication_setup
 from .change_details import LABELS
 
-STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.FAILED: "✗ last run failed",
+STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.INTERRUPTED: "Interrupted",
+          replications.FAILED: "✗ last run failed",
           replications.UNFINISHED: "First snapshot not finished", replications.LOST: "✗ set it up again: log lost"}
 EVERY_CHOICES = list(replication_setup.INTERVALS)
 RETENTION_CHOICES = ["1h", "6h", "1d", "7d", "30d"]
@@ -168,7 +169,7 @@ def _start_or_stop(settings: Settings) -> None:
         else:
             with st.spinner("Starting…"):
                 background.start(settings)
-            st.session_state.cdc_message = "The schedule is running, also when this page is closed."
+            st.session_state.cdc_message = f"The schedule is running, also when this page is closed. {replication_setup.AFTER_A_RESTART}"
     except Exception as error:
         show_error(error, settings)
         return

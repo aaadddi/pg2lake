@@ -71,6 +71,7 @@ stay at the top.
 | `connection/workspaces.py` | The folder each replication works in, and the name of its copies (`iceberg@backup`). |
 | `cdc/out_of_date.py` | Which copies may be out of date because the source changed rows without logging it, when they may be copied again, and what the user is told. |
 | `cdc/replications.py` | Every replication of a connection, with its status. |
+| `cdc/recovery.py` | Which replications ended with the computer or by a crash, and going on with one if no change was lost. |
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
 | `sources/logs.py`, `sources/changes.py`, `sources/postgres/log.py` | What replication needs from a source's log, and Postgres's version of it. See [below](#one-interface-to-a-sources-log). |
 | `cli/main.py` | The `pg2lake` command: puts the commands together, runs one, turns errors into one line. |
@@ -81,6 +82,7 @@ stay at the top.
 | `ui/parts/state.py` | What the pages know about the open connection: its tables, the engines, and the copies they can read. |
 | `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
+| `ui/views/recovery.py` | On the home page: interrupted replications, their passwords, and what became of each. |
 | `ui/views/replication.py`, `replication_setup.py`, `replication_move.py` | Its Replication page: the list, and one replication's status, schedule and log; the setup steps; and moving to another folder. |
 | `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
 | `ui/parts/replication_picker.py` | The "Replication" field of the History, Snapshots and Changes pages. |

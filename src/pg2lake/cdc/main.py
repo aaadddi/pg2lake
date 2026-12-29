@@ -156,7 +156,7 @@ class CDC:
             old = state.load(s.warehouse)
             if old and old.state == "replicating":
                 raise CDCError(f"The replication {self.name} is already set up for {', '.join(old.tables)}. "
-                               f"Run `{self._command('drop')}` first to change the tables, or give the new one a name of its "
+                               f"Run `{self.command('drop')}` first to change the tables, or give the new one a name of its "
                                "own (--replication NAME).")
             if old:                                   # a first snapshot that was killed
                 self._undo(conn, old)
@@ -212,14 +212,14 @@ class CDC:
         slug = re.sub(r"[^a-z0-9_]+", "_", text)[:40]
         return f"pg2lake_{slug}_{hashlib.sha256(str(self.settings.warehouse).encode()).hexdigest()[:8]}"
 
-    def _command(self, action: str) -> str:
+    def command(self, action: str) -> str:
         """The command for an action on this replication."""
         return f"pg2lake cdc {action}" + ("" if self.name == workspaces.MAIN else f" --replication {self.name}")
 
     def _start_over(self) -> str:
         """What to do when a copy can't be continued."""
-        return (f"The copy stays at its last position. To start over, run `{self._command('drop')}`, then "
-                f"`{self._command('init')} ... --replace`.")
+        return (f"The copy stays at its last position. To start over, run `{self.command('drop')}`, then "
+                f"`{self.command('init')} ... --replace`.")
 
     def _other_plans(self) -> list[state.Pipeline]:
         """The plans of this connection's other replications."""
@@ -546,41 +546,54 @@ class CDC:
         other error ends it. `on_run` is called with each result, or with the error that will be retried.
 
         A log that has to be saved here is saved all the time. If applying fails with an error that a retry doesn't solve, saving
-        goes on until stop(), so that nothing is lost meanwhile; the error is raised after that."""
-        warehouse, name = self.settings.warehouse, LABELS[self.settings.kind]
+        goes on until stop(), so that nothing is lost meanwhile; the error is raised after that.
+
+        If it ends in any other way than by stop(), background.stop() or an error, state.interrupted() says so afterwards."""
+        warehouse = self.settings.warehouse
         p = self._pipeline()                              # not set up: say so before taking the lock
         self._stop.clear()
+        self._by_system = False
         with state.runner(warehouse):
             state.clear_stop_request(warehouse)
-            with self.source.collecting(self.settings, p, RUNNER_WAIT_S) as saving:
-                self.logger.info("CDC started")
-                self._told = set()
-                while not self._stopping():
-                    began, wait_s = time.monotonic(), None
-                    try:
-                        result = self.run_once()
-                    except (*self.source.CONNECTION_ERRORS, ConnectionError) as e:
-                        self.logger.warning("can't reach %s, will retry: %s", name, type(e).__name__)
-                        result = e
-                    except LogWaits as e:
-                        self.logger.warning("%s. Will retry", e)
-                        result = e
-                    except S3Unavailable as e:
-                        self.logger.warning("%s. Will retry; until then %s", e, "the changes are kept on this computer" if saving
-                                            else f"{name} keeps its log")
-                        result = e
-                    except state.Busy as e:                   # a manual snapshot, or doctor --apply
-                        self.logger.warning("%s", e)
-                        result, wait_s = e, BUSY_RETRY_S
-                    except Exception as e:
-                        if saving is None or not saving.alive or state.load(warehouse) is None:
-                            raise
-                        self._only_save(saving, e)
-                        raise
-                    if on_run:
-                        on_run(result)
-                    self._wait_for_next(began, wait_s, saving)
+            state.mark_running(warehouse)
+            try:
+                self._repeat(p, on_run)
+            finally:
+                if not self._by_system or state.stop_requested(warehouse):
+                    state.clear_running(warehouse)
         self.logger.info("CDC stopped")
+
+    def _repeat(self, p: state.Pipeline, on_run) -> None:
+        """start(), with the lock."""
+        warehouse, name = self.settings.warehouse, LABELS[self.settings.kind]
+        with self.source.collecting(self.settings, p, RUNNER_WAIT_S) as saving:
+            self.logger.info("CDC started")
+            self._told = set()
+            while not self._stopping():
+                began, wait_s = time.monotonic(), None
+                try:
+                    result = self.run_once()
+                except (*self.source.CONNECTION_ERRORS, ConnectionError) as e:
+                    self.logger.warning("can't reach %s, will retry: %s", name, type(e).__name__)
+                    result = e
+                except LogWaits as e:
+                    self.logger.warning("%s. Will retry", e)
+                    result = e
+                except S3Unavailable as e:
+                    self.logger.warning("%s. Will retry; until then %s", e, "the changes are kept on this computer" if saving
+                                        else f"{name} keeps its log")
+                    result = e
+                except state.Busy as e:                   # a manual snapshot, or doctor --apply
+                    self.logger.warning("%s", e)
+                    result, wait_s = e, BUSY_RETRY_S
+                except Exception as e:
+                    if saving is None or not saving.alive or state.load(warehouse) is None:
+                        raise
+                    self._only_save(saving, e)
+                    raise
+                if on_run:
+                    on_run(result)
+                self._wait_for_next(began, wait_s, saving)
 
     def _only_save(self, saving, error: Exception) -> None:
         """After applying failed: go on saving the source's log here until stop(), or until that fails too."""
@@ -623,8 +636,9 @@ class CDC:
                 return
             self._stop.wait(min(remaining, POLL_S))
 
-    def stop(self) -> None:
-        """End start() after the current run."""
+    def stop(self, by_system: bool = False) -> None:
+        """End start() after the current run. `by_system`: nobody decided it, the computer is probably shutting down."""
+        self._by_system = by_system
         self._stop.set()
 
     # ---- status and removal
@@ -633,7 +647,7 @@ class CDC:
         """The saved pipeline, or an error if there is none that finished its first snapshot."""
         p = state.load(self.settings.warehouse)
         if p is None or p.state != "replicating":
-            raise CDCError(f"CDC is not set up here. Run `{self._command('init')} TABLE ...` first.")
+            raise CDCError(f"CDC is not set up here. Run `{self.command('init')} TABLE ...` first.")
         return p
 
     def status(self, look_in_tables: bool = True) -> dict:

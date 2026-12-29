@@ -584,7 +584,9 @@ for development and testing. It is for x64 only, so Apple silicon has to emulate
 - **After a gap, never copy again without asking.** The user controls how much load the database gets. The warning must be tested in every
   place it is shown: the page, `cdc status` and `cdc run`.
 - **How often changes are applied is set by the user.** Defaults: 60 seconds on local disk, 5 minutes on S3.
-- **After a restart of the computer, replication starts again by itself** (K29), before MySQL is released. **High priority afterwards:** a
+- **After a restart of the computer, replication starts again by itself** (K29), before MySQL is released. Changed on 2026-12-29: the
+  home page lists what was interrupted and the user chooses what goes on, because passwords aren't saved; starting at boot is
+  designed separately (#90). **High priority afterwards:** a
   better solution than a schedule on the user's own computer.
 
 ## Sources

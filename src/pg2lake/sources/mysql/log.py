@@ -198,6 +198,14 @@ def check_log(settings, conn, p) -> None:
                         "mean something else")
 
 
+def check_restart(settings, conn, p) -> None:
+    """MySQL may have deleted its log meanwhile. Nothing can be saving it now."""
+    try:
+        collector.check_restart(settings, p, conn)
+    except collector.LogLost as error:
+        raise LogBroken(str(error)) from None
+
+
 def check_table(conn, schema: str, p, table: str) -> None:
     """Rows are found in the copy by the primary key it had at the first copy."""
     if describe_table(conn, schema, table).keys != p.keys[table]:
