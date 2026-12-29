@@ -36,7 +36,8 @@ class Pipeline:
     retention_s  how long past versions of the data can be opened
     history_s    how long snapshot records and the change log are kept
     state       "snapshot" while the first copy is being made, then "replicating"
-    position    log position confirmed to the source
+    position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
+                ahead of it if another copy of this folder has read on
     last_error  why the latest run failed ({at, message}); None after a run that worked
     """
     columns: dict[str, list]
