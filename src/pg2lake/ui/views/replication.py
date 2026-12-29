@@ -93,6 +93,7 @@ def _one(settings: Settings, tables: list[str]) -> None:
     st.warning("The first snapshot is still being taken, or was interrupted. If it was, set this replication up again: "
                "what is left of it is removed first.")
     replication_setup.start_button(tables, "Set it up again", name)
+    _stop_replicating(settings)
 
 
 def _status(settings: Settings, pipeline: state.Pipeline) -> None:

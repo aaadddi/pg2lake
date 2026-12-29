@@ -538,6 +538,8 @@ class CDC:
     def status(self, look_in_tables: bool = True) -> dict:
         """Tables, positions, the last run, and how much log the source is holding for this pipeline. Each table's own
         position is in its files, which can be in S3: without `look_in_tables` it is left empty."""
+        if (p := state.load(self.settings.warehouse)) and p.state != "replicating":
+            self.check_newest()                       # the better reason why there is nothing to show
         p = self._pipeline()
         with self.source.connect(self.settings) as conn:
             log = self.source.status(conn, p)

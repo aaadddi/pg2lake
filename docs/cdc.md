@@ -258,7 +258,8 @@ invalidated slot all stop replication with the reason. The copy stays at its las
 **A slot that is ahead of the project** stops it too. That happens when two copies of a project folder are used, such as on an
 old and a new computer, or when an older backup is put back: they share the slot, and what one of them confirms, the other
 can't read any more. It is checked after reading each round, before anything is written, and before anything that deletes files
-or the slot: tidying up after a move, `cdc move` and `cdc drop`. So a move needs Postgres to be reachable.
+or the slot: tidying up after a move, `cdc move` (before it starts, and before the old files go) and `cdc drop`. So a
+move needs Postgres to be reachable.
 
 - Use the newest copy, on one computer only. It isn't affected.
 - `cdc drop` refuses in the older copy, because it would remove the slot the newest one needs. If that no longer exists, use

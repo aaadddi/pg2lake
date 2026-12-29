@@ -67,8 +67,8 @@ class Pipeline:
 
     def is_behind(self, confirmed: int) -> bool:
         """Was the source told that everything up to `confirmed` is stored, although it isn't stored here? Then another copy of
-        this folder has read on. Before the slot exists there is no position to compare."""
-        return 0 < self.position < confirmed
+        this folder has read on. A copy from just before the first position was saved has 0: it can't know, so it counts too."""
+        return self.position < confirmed
 
 
 def _connect(warehouse: Path) -> sqlite3.Connection:
