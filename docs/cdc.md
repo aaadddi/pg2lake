@@ -255,6 +255,17 @@ after a crash two tables can be at different positions until the next run.
 A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
 invalidated slot all stop replication with the reason. The copy stays at its last good position.
 
+**A changed primary key** stops it too. The copy finds rows by the key the table had at setup, and Postgres sends only the key
+of a deleted row, so a delete logged under another key couldn't be applied. It is checked twice: in Postgres before each
+run, and in the log itself, which holds the state of the time each change was made. The second also notices a key or
+`REPLICA IDENTITY` that was changed and put back between two runs. Put back before a row of the table changed, replication
+continues; otherwise it needs a new first snapshot. Dropping a key and adding the same one again, or `REPLICA IDENTITY FULL`,
+changes nothing. Before 2026-12-30 such deletes were lost without an error: `verify` finds them. The same happened to every
+delete from a table whose key has `INCLUDE` columns; one set up before then stops, and needs a new first snapshot.
+
+One case isn't noticed: a key that is dropped with `REPLICA IDENTITY FULL` on, rows with the same key added, and the key put back,
+all between two runs ([issue 91](https://github.com/aaadddi/pg2lake/issues/91)).
+
 **A slot that is ahead of the project** stops it too. That happens when two copies of a project folder are used, such as on an
 old and a new computer, or when an older backup is put back: they share the slot, and what one of them confirms, the other
 can't read any more. It is checked after reading each round, before anything is written, and before anything that deletes files

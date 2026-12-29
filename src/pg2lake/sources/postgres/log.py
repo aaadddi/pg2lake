@@ -93,8 +93,14 @@ def _check_ours(conn, p) -> None:
 
 
 def check_table(conn, schema: str, p, table: str) -> None:
-    """Does Postgres still log complete old rows for a table that is matched by them?"""
-    if not p.keys[table] and describe_table(conn, schema, table).identity != "FULL":
+    """Does the table still have the primary key the copy is matched by or, if it is matched by complete rows, does Postgres
+    still log those? What was logged before now is checked too, while reading (Relation.identity)."""
+    now = describe_table(conn, schema, table)
+    if p.keys[table]:
+        if now.keys != p.keys[table]:
+            was, is_now = (", ".join(p.columns[table][i][0] for i in keys) or "none" for keys in (p.keys[table], now.keys))
+            raise LogBroken(f"The primary key of {table} changed: it was {was} and is now {is_now}")
+    elif now.identity != "FULL":
         raise LogBroken(f"The REPLICA IDENTITY of {table} is no longer FULL, so Postgres doesn't log complete old rows "
                         "and changes can't be matched")
 

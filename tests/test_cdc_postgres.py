@@ -15,6 +15,7 @@ import psycopg
 import pytest
 
 import pg2lake
+from pg2lake import sources
 from pg2lake.cdc import CDC, CDCError, iceberg, replications, state
 from pg2lake.copies import catalog
 from pg2lake.sources.postgres import replication as postgres
@@ -257,6 +258,55 @@ def test_schema_change_stops_with_the_reason(src, ddl, message):
     src.sql(ddl)
     with pytest.raises(CDCError, match=message):
         src.cdc.run_once()
+
+
+KEYED = "CREATE TABLE t (id int PRIMARY KEY, code int NOT NULL UNIQUE, v text)"
+FILL_KEYED = "INSERT INTO t SELECT i, i + 100000, 'x' FROM generate_series(1, 100) i"
+MOVE_KEY = "ALTER TABLE t DROP CONSTRAINT t_pkey, ADD PRIMARY KEY (code)"
+KEY_BACK = "ALTER TABLE t DROP CONSTRAINT t_pkey, ADD PRIMARY KEY (id)"
+OTHER_IDENTITY = "ALTER TABLE t REPLICA IDENTITY USING INDEX t_code_key"
+
+
+@pytest.mark.parametrize("statements, message", [
+    ([MOVE_KEY], "primary key of t changed: it was id and is now code"),
+    ([MOVE_KEY, "DELETE FROM t WHERE id = 7"], "primary key of t changed: it was id and is now code"),
+    (["ALTER TABLE t REPLICA IDENTITY FULL, DROP CONSTRAINT t_pkey"], "primary key of t changed: it was id and is now none"),
+    ([OTHER_IDENTITY, "DELETE FROM t WHERE id = 7"], "identifies the rows of t by code, not by id"),
+    # Back to normal by the time it is read, which only the log can tell.
+    ([MOVE_KEY, "DELETE FROM t WHERE id = 7", KEY_BACK], "identifies the rows of t by code, not by id"),
+    ([OTHER_IDENTITY, "DELETE FROM t WHERE id = 7", "ALTER TABLE t REPLICA IDENTITY DEFAULT"], "identifies the rows of t by code"),
+])
+def test_a_changed_key_stops_it_before_deletes_are_lost(src, statements, message):
+    src.sql(KEYED, FILL_KEYED)
+    src.cdc.init(["t"])
+    src.sql("DELETE FROM t WHERE id = 1")
+    src.check("t")
+    before = src.cdc.status()["position"]
+    src.sql(*statements)
+    for _ in range(2):                                 # and it stays stopped
+        with pytest.raises(CDCError, match=message):
+            src.cdc.run_once()
+    assert src.cdc.status()["position"] == before
+    assert [r["status"] for r in src.lake.verify("t", engines="duckdb")] == ["failed"]
+
+
+@pytest.mark.parametrize("statements", [
+    [MOVE_KEY, KEY_BACK], [KEY_BACK], ["ALTER TABLE t REPLICA IDENTITY FULL"], ["ALTER TABLE t REPLICA IDENTITY USING INDEX t_pkey"]])
+def test_a_key_that_is_still_the_same_goes_on(src, statements):
+    src.sql(KEYED, FILL_KEYED)
+    src.cdc.init(["t"])
+    src.sql(*statements, "DELETE FROM t WHERE id = 7", "UPDATE t SET id = 500 WHERE id = 8", "UPDATE t SET v = 'y' WHERE id = 9")
+    src.check("t")
+
+
+def test_columns_a_key_only_includes_are_not_part_of_it(src):
+    src.sql("CREATE TABLE t (v text, b int, x int, a int, PRIMARY KEY (a, b) INCLUDE (v))",
+            "INSERT INTO t SELECT 'row ' || i, i, i, i % 3 FROM generate_series(1, 100) i")
+    src.cdc.init(["t"])
+    assert state.load(src.lake.settings.warehouse).keys == {"t": [1, 3]}
+    assert [c.name for c in sources.table_schema(src.lake.settings, "t") if c.key] == ["b", "a"]      # the Tables page
+    src.sql("DELETE FROM t WHERE b = 1", "UPDATE t SET v = 'new' WHERE b = 2", "UPDATE t SET b = 500 WHERE b = 3")
+    src.check("t")
 
 
 def test_doctor_and_register_know_about_replicated_tables(src):
