@@ -1,7 +1,7 @@
 # Design: MySQL and SQL Server as sources
 
 Status, 2026-12-29: **the shared interface (section 3), reading values from MySQL's binlog, MySQL's setup checks
-(`sources/mysql/replication.py`) and its first copy (`sources/mysql/log.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
+(`sources/mysql/replication.py`), its first copy (`sources/mysql/log.py`) and saving its log (`sources/mysql/collector.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
 [issue 51](https://github.com/aaadddi/pg2lake/issues/51). Problems per version of MySQL: [issue 71](https://github.com/aaadddi/pg2lake/issues/71).
 
 Goal: copy tables from MySQL and SQL Server into open formats, keep Iceberg copies up to date from the databases' own change
@@ -100,7 +100,7 @@ Three details need care:
 - **`start` returns a connection, not a snapshot name.** Postgres can hand a snapshot to another session. MySQL and SQL Server can't, so
   the session that opens the snapshot must also do the copying. `verify` needs the same change in `rowcheck.py`, which today adopts a
   snapshot by name, also again after an error. For the new kinds, an error means taking a new moment.
-- **Positions stay whole numbers in Python**, so comparisons don't change. MySQL: `file number << 32 | offset` fits in 64 bits. SQL Server's
+- **Positions stay whole numbers in Python**, so comparisons don't change. MySQL: `file number << 40 | offset` fits in 64 bits. SQL Server's
   80 bits don't, and would overflow `cdc_change_files.end_position` (SQLite) and `commit_lsn`, `lsn` (Parquet). For SQL Server these hold
   fixed-width hexadecimal text, which sorts correctly. A project folder never mixes kinds, so existing logs need no migration.
 - **"Already applied" stays `commit position < applied position`.** For MySQL the commit position is where the commit event starts, and
@@ -186,7 +186,8 @@ DuckDB reads everything inside one transaction over one connection, so all table
   through DuckDB, so B turns autocommit off, and its next read begins the transaction.
 - **MySQL itself refuses changes** from session B (`transaction_read_only`), because DuckDB's connection can't be read-only here.
 - **`TRUNCATE` or `ALTER TABLE` during the copy** makes setup fail with the reason, and nothing is kept. MySQL can't show the old rows then.
-- **A position past 4 GB in one file**, which a single huge transaction can cause, is refused: it doesn't fit in the number.
+- **A position past 4 GB in one file**, which a single huge transaction can cause, is refused: MySQL can't be asked for the log from there.
+  MySQL begins a new file after such a transaction, so this lasts only a moment.
 
 Tested on 8.4 and 9.6, with both isolation levels: with four sessions writing, the copy plus the binlog after its position gave exactly
 MySQL's rows, in three tables, one of them without a key.
@@ -198,7 +199,7 @@ MySQL's rows, in three tables, one of them without a key.
 | `Write_rows`, `Update_rows`, `Delete_rows` | insert, update (complete old and new row), delete |
 | `Xid` | commit |
 | `Query: TRUNCATE` (tested: it arrives as text, not as rows) | truncate |
-| `Query: ALTER / DROP / RENAME` of a replicated table | stop with the reason, as for Postgres |
+| `Query: ALTER / DROP / RENAME` of a replicated table | stop with the reason and ask for a new snapshot, as for Postgres (decided 2026-12-29). Better: [issue 68](https://github.com/aaadddi/pg2lake/issues/68) |
 | `Query` with `INSERT`, `UPDATE`, `DELETE` | stop: someone wrote in statement format |
 
 Tables without a primary key work without changing anything, because the old row is always complete.
@@ -223,12 +224,37 @@ MySQL binlog ──► collector (always connected) ──► spool on our disk 
    file is deleted when every table has committed past it.
 3. **Retention covers the time pg2lake is off**, the one case the collector can't. `check` refuses less than 24 hours and warns below 7 days.
    MySQL's default is 30 days. RDS keeps almost nothing unless set, at most 7 days.
-4. **Time left** is shown and saved with every run: the age limit, minus the age of the file that holds our next event. The newest
-   file never expires. Below half of the retention: a warning. Below a quarter: an error on the page and in `cdc status`.
+4. **No promises about time** (decided 2026-12-29). Shown are only measured facts: until when changes are saved, the disk used, the limit, what the last
+   hour added, and MySQL's retention setting. After half of the retention without saving anything: a warning. After three quarters: a stronger one.
 5. **Every gap is found.** Before connecting, the file must still be in `SHOW BINARY LOGS` and `server_uuid` the same. While reading, file
    numbers must follow each other and each event must start where the last one ended. Otherwise replication stops.
 6. **After a gap, copy again.** The old copy stays readable at its last good position until the new first snapshot replaces it. pg2lake asks first,
    because a full copy loads the database; `--recopy-after-gap` can allow it beforehand.
+
+#### The collector, as built
+
+*2026-12-29, `sources/mysql/collector.py`, `binlog.py`, `spool.py`. `cdc run` doesn't start it yet: applying comes next.*
+
+- **MySQL's original bytes are saved**, so a value that was read wrongly can be read again. `mysql-replication` can't give them, and reconnects
+  without checking for gaps. So pg2lake asks for the log itself, and the library only reads the values.
+- **Where to go on after a crash** isn't a number saved elsewhere, but the end of the last complete transaction in the files. Every record has a checksum.
+  Anything after the first wrong or missing one is removed and read from MySQL again.
+- **MySQL reports once a second** when there is nothing new. After 30 seconds of silence, or a lost connection, pg2lake connects again, waiting 1 to 60
+  seconds between tries, and warns after 5 minutes. A wrong password or missing right isn't tried again: it could lock the account.
+- **`RESET BINARY LOGS`** starts the numbering again. The time MySQL began each file is saved, so another file with the same number is recognised.
+- **A disk limit the user chooses**, 2 GB by default, and 5 GB always stay free. When it is reached, collecting waits, and goes on by itself when there is
+  room. Nothing that wasn't applied is deleted.
+- **A transaction over 4 GB** isn't a reason to stop. MySQL's own numbers start again at 4 GB, so pg2lake counts itself. After a lost connection it reads that
+  transaction again.
+- **The files hold rows of the user's tables, unencrypted.** Only the user's own account can read them. Statements about users and passwords aren't saved.
+- **`SET sql_log_bin = 0`**: MySQL's statistics show that it was used, when, and in which open sessions, but not which tables were changed. Reading them needs `SELECT`
+  on `performance_schema`. Checked at setup and every 5 minutes; without the right, the user is told that it can't be checked.
+
+**Tested** on MySQL 8.4 and 9.6: four sessions writing while pg2lake was killed at random, its connection cut or silent, and the disk or limit full: the first copy plus
+the saved changes were always exactly MySQL's rows. MySQL itself killed twice and restarted once under load: 7,838 rows, the same 7,838 saved. A 4.4 GB transaction, cut
+off right after it: complete, with 175 MB of memory. Speed: 458,000 rows/s, 22,000 one-row transactions/s.
+
+**Not tested:** MySQL 8.0, RDS and Aurora, running for days, Windows, and real power cuts.
 
 #### Checking the retention, and the command to raise it
 

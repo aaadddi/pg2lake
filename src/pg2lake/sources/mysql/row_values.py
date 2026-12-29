@@ -9,8 +9,11 @@ pyproject.toml: run tests/test_mysql_values.py before raising it.
 import datetime as dt
 import re
 
+from pymysql.protocol import MysqlPacket
 from pymysqlreplication.constants import FIELD_TYPE
-from pymysqlreplication.row_event import DeleteRowsEvent, UpdateRowsEvent, WriteRowsEvent
+from pymysqlreplication.event import FormatDescriptionEvent
+from pymysqlreplication.packet import BinLogPacketWrapper
+from pymysqlreplication.row_event import DeleteRowsEvent, TableMapEvent, UpdateRowsEvent, WriteRowsEvent
 
 from . import json_binary
 
@@ -42,6 +45,36 @@ def problem(data_type: str, column_type: str, charset: str | None) -> str | None
             return None
         return f"{data_type} values with special letters in the character set {charset}, which can't be replicated exactly yet"
     return f"type {data_type}, which can't be replicated exactly yet"
+
+
+class _NoConnection:
+    """The library asks the connection only what kind of server it is."""
+    charset = "utf8mb4"
+
+    def _get_dbms(self) -> str:
+        """Not MariaDB."""
+        return "mysql"
+
+
+class Decoder:
+    """Turns saved events (collector.py) into the library's, for read_rows. One for each binlog file."""
+
+    def __init__(self, description: bytes):
+        """`description` is the event at the start of the binlog file."""
+        self._tables, self._version, self._lengths, self._checksums = {}, (0, 0, 0), None, True
+        found = self.event(description)
+        self._version, self._lengths, self._checksums = found.mysql_version, found.post_header_len, description[-5] == 1
+
+    def event(self, raw: bytes):
+        """The library's event, or None if it isn't about rows. The description of a table has to come before its rows."""
+        wrapper = BinLogPacketWrapper(
+            MysqlPacket(b"\0" + raw, "utf8"), self._tables, _NoConnection(), self._version, self._checksums,
+            {*ROW_EVENTS, TableMapEvent, FormatDescriptionEvent}, None, None, None, None, False, False, False, True, False, False,
+            self._lengths)
+        found = wrapper.event
+        if isinstance(found, TableMapEvent):
+            self._tables[found.table_id] = found.get_table()
+        return found
 
 
 def read_rows(event):
