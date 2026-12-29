@@ -121,6 +121,29 @@ def test_damage_is_found(tmp_path):
     assert spool.Spool(tmp_path, 100).position == 150
 
 
+def test_a_damaged_end_is_never_taken_for_an_empty_transaction(tmp_path):
+    """An END with another commit position would say that nothing about our tables is in it. One whose length is wrong would end the
+    reading early, before the place that was said to be saved."""
+    filled(tmp_path).close()
+    path = spool.files(tmp_path)[0]
+    whole = path.read_bytes()
+    with path.open("rb") as file:
+        stops = [at for kind, _, at in spool._records(file) if kind == spool.END]
+    size = spool._END.size
+    changed = bytearray(whole)
+    changed[stops[2] - size + 8:stops[2] - size + 16] = changed[stops[2] - size + 16:stops[2] - size + 24]
+    longer = bytearray(whole)
+    longer[stops[2] - size - spool._RECORD.size + 1 + 3] ^= 0x7F
+    for data in (changed, longer, whole[:stops[2]]):
+        path.write_bytes(data)
+        with pytest.raises(ValueError, match="damaged"):
+            for _, _, _ in spool.transactions(tmp_path, 0, 150):
+                pass
+    path.write_bytes(whole)
+    assert [end.end for _, end, _ in spool.transactions(tmp_path, 0, 150)] == [110, 120, 130, 140, 150]
+    assert [end.end for _, end, _ in spool.transactions(tmp_path, 0, 135)] == [110, 120, 130]
+
+
 def test_applied_files_are_deleted(tmp_path):
     """Only those that every copy is past, and never the newest."""
     s = filled(tmp_path)

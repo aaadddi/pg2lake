@@ -298,10 +298,14 @@ class CDC:
             self._check_source(conn, p)
             applied = {t: iceberg.position(s, t) for t in p.tables}
             recover(s, p.tables, applied)
+            before = self.source.unlogged(s, conn, p)[0] if p.cascades else []
             now, captured_at = self.source.current_position(conn)
             up_to_now = until is None
             until = now if up_to_now else until
-            rules = self._look_for_unlogged(conn, p)[0]      # after `now`, so that it knows all that the log up to there was written with
+            # After `now`, so that it knows all that the log up to there was written with. One that was removed since `before` may have
+            # acted after `now`, so the next run still needs it.
+            rules = self._look_for_unlogged(conn, p)[0]
+            rules += [r for r in before if r not in rules]
             if (ahead := max(applied.values())) > until:
                 raise CDCError(f"The copy is at log position {self.source.position_text(ahead)}, after {LABELS[s.kind]}'s own "
                                f"({self.source.position_text(until)}), so this isn't the server it was made from. "
@@ -380,7 +384,8 @@ class CDC:
                 iceberg.write_snapshots(s, tables, root, con, iceberg.target_bytes(s, tables[0]))
             for t in tables:                              # an ALTER TABLE meanwhile
                 self._same_columns(conn, t, p.columns[t])
-            rules, missed = self._look_for_unlogged(conn, p)
+            found, missed = self._look_for_unlogged(conn, p)
+            rules = rules + [r for r in found if r not in rules]        # one that was removed meanwhile may have acted after `position`
             # First the log up to that moment, for the change log. The new rows then replace what it made of an outdated copy.
             transactions = self._apply_until(conn, p, position, applied, recorder, done, None)
             recorder.moved_on(captured_at, position)
@@ -461,10 +466,9 @@ class CDC:
 
     def pending(self, limit: int = 200) -> list[tuple[str, LoggedChange]]:
         """(table, change) for changes waiting in the source's log, oldest first, without applying them."""
-        p = self._pipeline()
-        with (_s3_explained(), state.lock(self.settings.warehouse, wait_s=10), self.source.collecting(self.settings, p),
+        self._pipeline()                                  # not set up: say so before taking the lock
+        with (_s3_explained(), state.lock(self.settings.warehouse, wait_s=10), self.source.collecting(self.settings, p := self._pipeline()),
               self.source.connect(self.settings) as conn):
-            p = self._pipeline()
             until = self._readable(p, self.source.current_position(conn)[0])
             applied = {t: iceberg.position(self.settings, t) for t in p.tables}
             batch = Batch(self.settings.schema, p.columns, p.keys, applied)
@@ -554,6 +558,7 @@ class CDC:
         self._stop.clear()
         self._by_system = False
         with state.runner(warehouse):
+            p = self._pipeline()                          # it may have been set up anew before we had the lock
             state.clear_stop_request(warehouse)
             state.mark_running(warehouse)
             try:

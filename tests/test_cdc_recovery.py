@@ -157,9 +157,11 @@ def test_mysql_refuses_the_password(shop, processes):
     """The password isn't repeated, and it can be tried again."""
     from dataclasses import replace
 
+    from pg2lake.connection.config import build_dsn
+
     background.start(shop.settings)
     end(processes[-1], KILLED, shop.settings)
-    dsn = " ".join(p for p in shop.settings.dsn.split() if not p.startswith("password=")) + " password=wrong-secret"
+    dsn = build_dsn(shop.settings.dsn, "wrong-secret", "mysql")
     outcome = recovery.recover(replace(shop.settings, dsn=dsn))
     assert outcome.state == FAILED and "wrong-secret" not in outcome.message
     assert len(recovery.interrupted(shop.settings)) == 1 and recovery.recover(shop.settings).state == RUNNING
@@ -174,7 +176,20 @@ def test_s3_can_not_be_used(monkeypatch, tmp_path):
         """An expired login."""
         raise s3.S3Error("S3: the login has expired")
 
-    monkeypatch.setattr(s3, "files", refused)
+    monkeypatch.setattr(s3, "exists", refused)
     for kind, kept in (("postgres", "Postgres keeps its log"), ("mysql", "Changes are saved on this computer")):
         said = recovery._s3_trouble(make_settings(f"{kind if kind == 'mysql' else 'postgresql'}://me@localhost:1/x", schema="x", home=tmp_path, kind=kind), "s3://b/f")
         assert "the login has expired" in said and kept in said
+
+
+@pytest.mark.skipif(not os.environ.get("PG2LAKE_TEST_S3"), reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
+def test_a_real_s3_login_that_is_refused(monkeypatch, tmp_path):
+    """One question to S3 is enough to find it, and nothing is said when the login is right."""
+    from s3_server import s3_folder
+
+    from pg2lake.connection.config import make_settings
+
+    folder, settings = s3_folder(monkeypatch), make_settings("postgresql://me@localhost:1/x", home=tmp_path)
+    assert recovery._s3_trouble(settings, folder) == ""
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wrong")
+    assert "Postgres keeps its log" in recovery._s3_trouble(settings, folder)

@@ -63,8 +63,12 @@ def main(argv: list[str] | None = None) -> None:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
     except Exception as e:
-        s = get_settings()
-        if not isinstance(e, (psycopg.OperationalError, *(logs.of(s).CONNECTION_ERRORS if s.kind == "mysql" else ()))):
+        try:
+            s = get_settings()
+            unreachable = (psycopg.OperationalError, *(logs.of(s).CONNECTION_ERRORS if s.kind == "mysql" else ()))
+        except Exception:                                 # without a database, it isn't about reaching one
+            raise e from None
+        if not isinstance(e, unreachable):
             raise
         label = sources.LABELS.get(s.kind, s.kind)
         reason = str(e.args[-1] if s.kind == "mysql" and e.args else e).strip().splitlines()[0]

@@ -56,7 +56,7 @@ def tables(settings: Settings) -> list[str]:
 
 def listing(settings: Settings) -> tuple[list[Replication], str]:
     """(every active replication, why the source couldn't be asked about them, or ""). S3 isn't asked."""
-    found, source_logs, problem = active(settings), {}, ""
+    found, source_logs, problem, source = active(settings), {}, "", None
     plans = {name: state.load(s.warehouse) for name, s in found.items()}
     plans = {name: p for name, p in plans.items() if p}                 # one can be removed at this moment
     if plans:
@@ -82,6 +82,6 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
         out.append(Replication(name, p.tables, p.format, p.destination, p.folder or str(found[name].warehouse), p.every_s, status,
                                p.last_run["at"] if p.last_run else None, p.last_error["message"] if p.last_error else "",
                                log.held_bytes if log.saved_bytes is None else log.saved_bytes,
-                               [*logs.of(settings).warnings(found[name]).values(),
+                               [*(source.warnings(found[name]).values() if source else ()),
                                 *out_of_date.warnings(p, time.time(), bool(p.out_of_date) and state.locked(found[name].warehouse)).values()]))
     return out, problem

@@ -134,6 +134,17 @@ def database(event: Event) -> str:
     return raw[start:start + raw[27]].decode("utf-8", "replace")
 
 
+def sql_mode(event: Event) -> int | None:
+    """Of a QUERY event: the session's sql_mode as bits, which decides how its text is read. None if it isn't there.
+
+    The event has a list of variables, each with its number in front. MySQL writes them in order: 0 (flags, 4 bytes), 1 (this)."""
+    raw = event.raw
+    at, ends = 32, 32 + int.from_bytes(raw[30:32], "little")
+    if at < ends and raw[at] == 0:
+        at += 5
+    return int.from_bytes(raw[at + 1:at + 9], "little") if at + 9 <= ends and raw[at] == 1 else None
+
+
 def commit_time_us(event: Event) -> int | None:
     """Of the event that begins a transaction: when it was committed on this server, in microseconds since 1970."""
     if event.kind not in (33, 34) or event.size < 68:

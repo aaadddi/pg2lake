@@ -171,3 +171,31 @@ def test_the_list_says_interrupted(monkeypatch):
     state.save(warehouse, p)
     found, problem = replications.listing(c.settings())
     assert problem and [r.status for r in found] == [replications.INTERRUPTED]
+
+
+def test_the_list_without_the_mysql_packages(monkeypatch):
+    """It still shows the replications, and says what to install."""
+    from pg2lake.sources import logs
+
+    def missing(settings):
+        """They aren't installed."""
+        raise ImportError("pip install 'pg2lake[mysql]'")
+
+    c, _ = interrupted("shop", kind="mysql")
+    monkeypatch.setattr(logs, "of", missing)
+    found, problem = replications.listing(c.settings())
+    assert [r.name for r in found] == ["main"] and "pg2lake[mysql]" in problem
+
+
+def test_an_error_that_has_nothing_to_do_with_a_database(monkeypatch):
+    """`config --init` needs no database, so its own error is the one to see."""
+    from pg2lake.cli.main import main
+    from pg2lake.connection import config_file
+
+    def refused(folder):
+        """The folder can't be written to."""
+        raise PermissionError("not allowed here")
+
+    monkeypatch.setattr(config_file, "create", refused)
+    with pytest.raises(PermissionError, match="not allowed here"):
+        main(["config", "--init"])

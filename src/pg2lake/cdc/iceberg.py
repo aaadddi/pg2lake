@@ -6,6 +6,7 @@ primary key works the same way, except that complete rows are compared. The comm
 stores the log position (POSITION), so the data and how far it got can never disagree.
 """
 
+import contextlib
 import logging
 import shutil
 import time
@@ -195,8 +196,14 @@ def replace_rows(settings: Settings, table: str, folder: Path | str, position: i
     old, added = _data_files(tbl), []
     names = ", ".join(_quote(f.name) for f in tbl.schema().fields)
     with formats.storable(table, "Iceberg"), connect_duckdb() as con:
-        for path in formats.parquet_files(staging_folder(settings, folder, table)):       # one at a time, to bound memory
-            added += _write_files(con, tbl, f"SELECT {names} FROM {_files_sql([str(path)])}")
+        try:
+            for path in formats.parquet_files(staging_folder(settings, folder, table)):       # one at a time, to bound memory
+                added += _write_files(con, tbl, f"SELECT {names} FROM {_files_sql([str(path)])}")
+        except BaseException:                         # it is tried again later: don't leave a part of the table each time
+            for file in added:
+                with contextlib.suppress(Exception):  # the first error is the one to show
+                    tbl.io.delete(file.file_path)
+            raise
     _commit(tbl, list(old.values()), added, logs.of(settings).position_text(position))
     return sum(f.record_count for f in added)
 

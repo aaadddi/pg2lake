@@ -198,6 +198,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Recovery after a restart (2026-12-30): `state.interrupted` = the `cdc-running` file is there, no stop was requested, nothing runs. SIGTERM is
   the system (`CDC.stop(by_system=True)`), SIGINT and the stop file are the user. `cdc/recovery.py` + `ui/views/recovery.py` (home page). Each log
   module has `check_restart`. Never copy tables again there. Starting at boot is #90, design first.
+- Lessons from the review of 2026-12-30: a foreign key found missing is forgotten only one run later (it may have acted after the position that
+  run goes up to). `spool.transactions` raises if the saved log ends before `until`: never confirm more than was read. How quotes in a
+  statement are read depends on the session's `sql_mode` (`binlog.sql_mode`). Load the plan after taking the lock, not before.
 - Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values

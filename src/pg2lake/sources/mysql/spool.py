@@ -91,23 +91,27 @@ def _records(file):
         yield kind, content, file.tell()
 
 
-def _ends(file):
-    """(End, where the record ends) for each, without reading or checking the events."""
+def _ends(path: Path, file):
+    """(End, where the record ends) for each, without reading or checking the events. ValueError if an End is damaged."""
     total = os.fstat(file.fileno()).st_size
     while len(top := file.read(_RECORD.size)) == _RECORD.size:
-        kind, length, _ = _RECORD.unpack(top)
+        kind, length, checksum = _RECORD.unpack(top)
         if kind not in (HEAD, EVENT, END) or file.tell() + length > total:
             return
         if kind == END:
-            yield End(*_END.unpack(file.read(length))), file.tell()
+            content = file.read(length)
+            if zlib.crc32(content, zlib.crc32(kind)) != checksum:
+                raise ValueError(f"{path} is damaged")
+            yield End(*_END.unpack(content)), file.tell()
         else:
             file.seek(length, os.SEEK_CUR)
 
 
 def transactions(folder: Path, after: int = 0, until: int | None = None):
     """(Head, End, its events) for each complete one that ends after `after`, and not after `until`. The events are read while going
-    through them, so a large transaction is never in memory as a whole. ValueError if a file is damaged."""
-    found = files(folder)
+    through them, so a large transaction is never in memory as a whole. ValueError if a file is damaged, or if what is there ends
+    before `until`: the collector said that it had saved everything up to there."""
+    found, reached = files(folder), after
     for path, following in zip(found, [*found[1:], None]):
         if following and int(following.stem) <= after:
             continue
@@ -118,13 +122,16 @@ def transactions(folder: Path, after: int = 0, until: int | None = None):
             if content is None:
                 raise ValueError(f"{path} is damaged")
             head = Head(**json.loads(content))
-            for end, stop in _ends(places):
+            reached = max(reached, head.start)
+            for end, stop in _ends(path, places):
                 if until is not None and end.end > until:
                     return
                 if end.end > after:
                     file.seek(begin)
                     yield head, end, _events(path, file, stop)
-                begin = stop
+                begin, reached = stop, max(reached, end.end)
+    if until is not None and reached < until:
+        raise ValueError(f"The saved log in {folder} is damaged: a part at the end is missing")
 
 
 def _events(path: Path, file, stop: int):

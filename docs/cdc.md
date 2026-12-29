@@ -242,10 +242,13 @@ If you stop using CDC, run `cdc drop`.
 *Since 2026-12-29, from the command line and Python. Not finished: see [what is missing](#what-is-missing-for-mysql).*
 
 ```bash
-pg2lake cdc check orders customers --url mysql://me@db.example.com/shop -W
-pg2lake cdc init orders customers --log-limit 5GB
-pg2lake cdc run
+export PG2LAKE_KIND=mysql PG2LAKE_PG_DSN=mysql://me@db.example.com/shop      # every command needs them
+pg2lake cdc check orders customers -W
+pg2lake cdc init orders customers --log-limit 5GB -W
+pg2lake cdc run -W
 ```
+
+`-W` asks for the password. Instead of all this, the connection can be in [`pg2lake.toml`](configuration.md).
 
 It works as for Postgres, with one large difference: **MySQL deletes its log by age, whether or not it was read.** So `cdc run` saves the
 changes of the replicated tables on this computer as soon as MySQL logs them, in `warehouse/cdc-spool/`, and applies them from there

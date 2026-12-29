@@ -5,7 +5,6 @@ The tests with a server need a disposable MySQL, see test_mysql_first_copy.py.
 
 import os
 import random
-import re
 import signal
 import subprocess
 import sys
@@ -28,9 +27,9 @@ from test_mysql_first_copy import DB, TABLES, Writers, copied, database, needs_m
 from pg2lake.cdc import CDC, CDCError, change_log, iceberg, replications, state  # noqa: E402
 from pg2lake.cdc.main import S3Unavailable  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
-from pg2lake.connection.config import make_settings, to_environment  # noqa: E402
-from pg2lake.sources.changes import LogWaits  # noqa: E402
-from pg2lake.sources.mysql import binlog, collector, log, messages, spool, statements  # noqa: E402
+from pg2lake.connection.config import build_dsn, make_settings, to_environment  # noqa: E402
+from pg2lake.sources.changes import LogBroken, LogWaits  # noqa: E402
+from pg2lake.sources.mysql import binlog, cascades, collector, log, messages, spool, statements  # noqa: E402
 from pg2lake.verify.rowcheck import MATCHED, RowCheck  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -77,9 +76,58 @@ def event(kind, body, end):
     return binlog.Event(binlog.HEADER.pack(9, kind, 1, 19 + len(body), end, 0) + body)
 
 
-def query(sql, end):
+def query(sql, end, variables=b""):
     """A statement run in the database shop."""
-    return event(binlog.QUERY, bytes(8) + bytes([4]) + bytes(4) + b"shop\0" + sql, end)
+    return event(binlog.QUERY, bytes(8) + bytes([4]) + bytes(2) + len(variables).to_bytes(2, "little") + variables + b"shop\0" + sql, end)
+
+
+@pytest.mark.parametrize("sql, by_mode", [
+    # what each statement does with: no mode, ANSI_QUOTES, NO_BACKSLASH_ESCAPES, a mode that isn't known
+    (r"ALTER TABLE orders COMMENT='\', DROP COLUMN v, ADD COLUMN w VARCHAR(10) DEFAULT 'x'", (None, None, "stop", "stop")),
+    (r"ALTER TABLE orders COMMENT='it\'s', ADD INDEX (v)", (None, None, None, None)),
+    (r'ALTER TABLE orders ADD INDEX "a\" (v), DROP COLUMN v, ADD INDEX "b" (v)', (None, "stop", "stop", "stop")),
+    ("ALTER TABLE orders COMMENT='it''s, DROP v'", (None, None, None, None))])
+def test_backslashes_in_quotes(sql, by_mode):
+    """The session's sql_mode decides whether a backslash protects a quote. If it isn't known, any doubt stops replication."""
+    modes = (0, statements.ANSI_QUOTES, statements.NO_BACKSLASH_ESCAPES, None)
+    found = [statements.effect(sql, "shop", "shop", {"orders"}, mode) for mode in modes]
+    assert tuple(f and f[0] for f in found) == by_mode
+
+
+def test_the_sql_mode_of_a_statement():
+    """Where MySQL writes it, and events without it."""
+    mode = (1 << 20).to_bytes(8, "little")
+    assert binlog.sql_mode(query(b"x", 9, b"\0" + bytes(4) + b"\1" + mode + b"\6\3std\0")) == 1 << 20
+    assert binlog.sql_mode(query(b"x", 9, b"\1" + mode)) == 1 << 20
+    assert binlog.sql_mode(query(b"x", 9)) is None and binlog.sql_mode(query(b"x", 9, b"\6\3std\0")) is None
+
+
+def test_a_one_phase_xa_transaction(tmp_path, monkeypatch):
+    """Its changes are held until its end is known. Then they come out as in any other: marks once, and each at its own place."""
+    from pg2lake.sources.changes import Begin, Commit, OutOfDate
+
+    rules = [{"parent": ["shop", "a"], "child": ["shop", "orders"], "columns": ["id"], "delete": True, "update": False}]
+    plan = SimpleNamespace(tables=["orders"], cascades=rules, position=1 << 40 | 4, columns={"orders": []}, types={"orders": []})
+    monkeypatch.setattr(messages.row_values, "Decoder", lambda description: None)
+    found = []
+    for number, one_phase in enumerate((False, True)):
+        into, at = spool.Spool(tmp_path / str(number), 1 << 40 | 4), 4
+        into.new_file(spool.Head("server", "binlog", 1 << 40 | 4, 1 << 40 | 4, 1, "00"))
+        note = lambda end: cascades.note(event(32, bytes(30), end), ("shop", "a"), "delete", [])  # noqa: E731
+        makes = [note, note]
+        if one_phase:
+            makes = [lambda end: query(b"XA START X'31',X'',1", end), *makes, lambda end: event(binlog.XA_PREPARE, b"\1" + bytes(12), end)]
+        starts = []
+        for make in makes:
+            starts.append(1 << 40 | at)
+            at += make(0).size
+            into.add(make(at).raw)
+        end = 1 << 40 | at
+        into.commit(end - 1, end, end, 9), into.flush(), into.close()
+        got = list(messages.read(tmp_path / str(number), "shop", plan, end))
+        assert [type(m) for _, m, _ in got] == [Begin, OutOfDate, Commit]
+        found.append(got[1][0] == starts[one_phase])
+    assert found == [True, True]
 
 
 def test_a_logged_transaction_that_was_undone(tmp_path):
@@ -125,8 +173,20 @@ def same(db, tables=TABLES):
             assert check.check("iceberg")[0] == MATCHED, table
 
 
+RUNNING = []
+
+
+@pytest.fixture(autouse=True)
+def nothing_left_running():
+    """End what a test started with running(), also if the test failed before it could."""
+    yield
+    while RUNNING:
+        cdc, thread = RUNNING.pop()
+        cdc.stop(), thread.join(60)
+
+
 def running(cdc):
-    """start() in a thread; its `error` is what it ended with."""
+    """start() in a thread; its `error` is what it ended with. It is ended after the test at the latest."""
     def run():
         """Keep the error."""
         try:
@@ -135,6 +195,7 @@ def running(cdc):
             thread.error = error
     thread = threading.Thread(target=run, daemon=True)
     thread.results, thread.error = [], None
+    RUNNING.append((cdc, thread))
     thread.start()
     return thread
 
@@ -473,10 +534,65 @@ def test_the_command_line(db, capsys, monkeypatch):
 
 
 @needs_mysql
+def test_a_log_lost_during_the_first_copy(db, monkeypatch):
+    """The copy could never be continued, so setup fails, and can be repeated. Another problem of saving can be solved later."""
+    def lost(self):
+        """MySQL deleted its log."""
+        raise collector.LogLost("MySQL deleted its log file")
+
+    with monkeypatch.context() as m:
+        m.setattr(collector.Collector, "_collect", lost)
+        with pytest.raises(LogBroken, match="While the tables were copied: MySQL deleted its log file"):
+            db.cdc.init(TABLES)
+    assert state.load(db.settings.warehouse) is None and not replications.active(db.settings)
+    db.cdc.init(TABLES, replace=True)
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+def test_set_up_anew_while_a_run_begins(db, monkeypatch):
+    """Another process replaces the replication just before this one has its lock: the new one's tables are saved."""
+    db.cdc.init(["orders"], every_s=0.1)
+    runner = state.runner
+
+    def late(warehouse):
+        """The other process is faster."""
+        other = CDC(db.settings)
+        other.drop(), other.init(["orders", "items"], every_s=0.1, replace=True)
+        return runner(warehouse)
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "runner", late)
+        thread = running(db.cdc)
+        until(lambda: thread.results or thread.error)
+    db.execute("INSERT INTO items VALUES (1, 1)")
+    until(lambda: (1, 1) in copied(db.settings, "items") or thread.error)
+    assert thread.error is None
+    db.cdc.stop(), thread.join()
+    same(db, ["orders", "items"])
+
+
+@needs_mysql
+def test_a_session_without_backslash_escapes(db):
+    """What looks like a comment is a new column there."""
+    db.cdc.init(["orders"])
+    db.execute("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')")
+    try:
+        db.execute(r"ALTER TABLE orders COMMENT='\', DROP COLUMN v, ADD COLUMN w VARCHAR(10) DEFAULT 'x'")
+        db.execute(r"ALTER TABLE orders COMMENT='\', DROP COLUMN w, ADD COLUMN v INT DEFAULT '0'")
+    finally:
+        db.execute("SET SESSION sql_mode = DEFAULT")
+    with pytest.raises(CDCError, match="ALTER TABLE"):
+        db.cdc.run_once()
+
+
+@needs_mysql
 def test_a_wrong_password_ends_it(db, monkeypatch):
     """Trying again and again could lock the account."""
     db.cdc.init(TABLES, every_s=0.1)
-    db.cdc.settings = replace(db.settings, dsn=re.sub(r"password='?[^' ]*'?", "password=wrong-password", db.settings.dsn))
+    db.cdc.settings = replace(db.settings, dsn=build_dsn(db.settings.dsn, "wrong-password", "mysql"))
     assert db.cdc.settings.dsn != db.settings.dsn
     thread = running(db.cdc)
     thread.join(20)

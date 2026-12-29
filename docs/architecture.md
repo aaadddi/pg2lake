@@ -116,8 +116,8 @@ Iceberg copies goes through `lakehouse.every_version`, or it only sees the first
 
 Replication reaches the source only through the module that `sources/logs.py` picks for `Settings.kind`; its docstring lists what such
 a module provides. Changes arrive as the messages of `sources/changes.py`, and positions are whole numbers that only the module
-turns into text. Postgres is the only kind so far: `sources/postgres/log.py`, on top of `replication.py` (SQL) and `pgoutput.py`
-(message format). `tests/test_cdc_logs.py` fails if other code reaches into the folder of one source. The pages and messages still speak of Postgres.
+turns into text. There are two: `sources/postgres/log.py`, on top of `replication.py` (SQL) and `pgoutput.py` (message format), and
+`sources/mysql/log.py`, on top of `collector.py` (saves the log here) and `messages.py` (turns it into messages). `tests/test_cdc_logs.py` fails if other code reaches into the folder of one source. The pages and messages still speak of Postgres.
 
 ### Interface pattern
 

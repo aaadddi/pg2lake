@@ -44,32 +44,32 @@ def read(folder: Path, schema: str, p, until: int, limit: int | None = None):
                 if not binlog.one_phase(event):
                     raise LogBroken("A distributed transaction (XA) changed a replicated table, or one that a foreign key leads from to a "
                                     "replicated table. pg2lake can't follow that yet")
-                found = held
-                held = None
+                released, held = held or (), None
             elif event.kind == binlog.QUERY:
                 sql = binlog.statement(event).decode("utf-8", "replace")
                 if sql.startswith("XA START"):
                     held = []
-                found = _of_statement(sql, binlog.database(event), schema, p, ids)
+                found = _of_statement(sql, binlog.database(event), binlog.sql_mode(event), schema, p, ids)
             elif event.kind in binlog.ROWS or event.kind == binlog.TABLE_MAP:
                 found = _of_rows(decoder.event(raw), raw, p, ids, finder)
             elif event.kind == binlog.NOTE:
                 found = _out_of_date(cascades.read_note(raw), schema, ids, finder)
             else:
                 continue
-            for message, original in found or ():
-                if isinstance(message, OutOfDate):
-                    if message in warned:
+            if event.kind != binlog.XA_PREPARE:
+                released = ((place, message, original) for message, original in found)
+            if held is not None:
+                held += released
+                continue
+            for at, message, original in released:
+                if isinstance(message, (OutOfDate, Relation)):         # once is enough: in a transaction, and in a round
+                    seen = said if isinstance(message, Relation) else warned
+                    if message in seen:
                         continue
-                    warned.add(message)
-                if held is not None:
-                    held.append((message, original))
-                elif not isinstance(message, Relation):
-                    count += not isinstance(message, OutOfDate)
-                    yield place, message, original
-                elif message not in said:
-                    said.add(message)
-                    yield place, message, original
+                    seen.add(message)
+                else:
+                    count += 1
+                yield at, message, original
         yield end.end, Commit(end.end), b""
         if count >= (ROUND_CHANGES if limit is None else limit):
             return
@@ -124,7 +124,7 @@ def _columns(event, p) -> tuple:
     return tuple(out)
 
 
-def _of_statement(sql: str, database: str, schema: str, p, ids: dict[str, int]):
+def _of_statement(sql: str, database: str, mode: int | None, schema: str, p, ids: dict[str, int]):
     """What a statement does, if it is about our tables."""
     first = " ".join(sql.split(None, 2)[:2]).upper()
     if first.startswith("ROLLBACK TO"):
@@ -132,7 +132,7 @@ def _of_statement(sql: str, database: str, schema: str, p, ids: dict[str, int]):
                         "MySQL's log still has the undone changes, so they can't be told apart")
     if first in ("XA COMMIT", "XA ROLLBACK"):        # its XA PREPARE has stopped us, if it was about our tables
         return
-    if (found := statements.effect(sql, database, schema, set(ids))) is None:
+    if (found := statements.effect(sql, database, schema, set(ids), mode)) is None:
         return
     what, tables = found
     if what == statements.STOP:

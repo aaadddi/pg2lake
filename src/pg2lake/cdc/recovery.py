@@ -71,7 +71,7 @@ def recover(settings: Settings) -> Outcome:
 def _s3_trouble(settings: Settings, folder: str) -> str:
     """Why S3 can't be used, such as a login that ended while the computer was off. The schedule keeps trying meanwhile."""
     try:
-        s3.files(folder)
+        s3.exists(f"{folder.rstrip('/')}/.pg2lake-check")         # one question, however many files there are
         return ""
     except Exception as error:
         kept = "Changes are saved on this computer" if logs.of(settings).SAVES_LOG else f"{LABELS[settings.kind]} keeps its log"

@@ -5,18 +5,23 @@ Pure: no database. Only what surely leaves the rows and columns as they are is p
 because a copy that is quietly wrong is worse.
 """
 
+import functools
 import re
 
 TRUNCATE, STOP = "truncate", "stop"
+ANSI_QUOTES, NO_BACKSLASH_ESCAPES = 1 << 2, 1 << 20          # bits of MySQL's sql_mode
 
-_TOKEN = re.compile(r"""
+_TOKEN = r"""
     (?P<skip>\s+|--\s[^\n]*|\#[^\n]*|/\*(?![!M]).*?\*/)       # spaces and comments
   | (?P<version>/\*[!M]+\d*|\*/)                               # /*!40005 TEMPORARY */: MySQL reads what is inside
   | `(?P<name>(?:[^`]|``)*)`
-  | (?P<text>'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")
+  | (?P<text>SINGLE|DOUBLE)
   | (?P<word>[^\s`'"(),.;=/*\#]+)
   | (?P<sign>.)
-""", re.X | re.S)
+"""
+# Text in quotes. A backslash protects the next character, unless the session's sql_mode says otherwise.
+_WITH_BACKSLASH = {"SINGLE": r"'(?:[^'\\]|\\.|'')*'", "DOUBLE": r'"(?:[^"\\]|\\.|"")*"'}
+_WITHOUT = {"SINGLE": r"'(?:[^']|'')*'", "DOUBLE": r'"(?:[^"]|"")*"'}
 
 # Statements that don't touch rows or columns, by their first words. CREATE TABLE is harmless too: if the table is there,
 # nothing happens (IF NOT EXISTS), and if it isn't, then a DROP or RENAME came first.
@@ -34,10 +39,13 @@ _HARMLESS_PART = re.compile(
     r"|COLLATE|COMPRESSION|MAX_ROWS|MIN_ROWS|AVG_ROW_LENGTH|FORCE)\b|ENGINE =? ?INNODB\b|(WITH|WITHOUT) VALIDATION\b")
 
 
-def effect(sql: str, database: str, schema: str, tables: set[str]) -> tuple[str, list[str]] | None:
+def effect(sql: str, database: str, schema: str, tables: set[str], mode: int | None = 0) -> tuple[str, list[str]] | None:
     """(TRUNCATE, the tables it empties), (STOP, the tables it changes), or None if it leaves the replicated tables of `schema` as
-    they are. `database` is the one the statement was run in."""
-    tokens = _tokens(sql)
+    they are. `database` is the one the statement was run in, `mode` the session's sql_mode; None if that isn't known."""
+    if mode is None:                                 # then only what every mode agrees on
+        found = [effect(sql, database, schema, tables, m) for m in (0, ANSI_QUOTES, NO_BACKSLASH_ESCAPES)]
+        return found[0] if found.count(found[0]) == len(found) else (STOP, sorted({t for f in found if f for t in f[1]}))
+    tokens = _tokens(sql, mode)
     words = " ".join(value.upper() if kind == "word" else value for kind, value in tokens if kind in ("word", "sign"))
     if _HARMLESS.match(words):
         return None
@@ -62,10 +70,18 @@ def effect(sql: str, database: str, schema: str, tables: set[str]) -> tuple[str,
     return STOP, ours
 
 
-def _tokens(sql: str) -> list[tuple[str, str]]:
-    """(kind, value) without spaces and comments. A quoted name becomes a "name"."""
-    out = []
-    for found in _TOKEN.finditer(sql):
+@functools.lru_cache
+def _pattern(single_escapes: bool, double_escapes: bool) -> re.Pattern:
+    """What finds the tokens, for one way of reading quotes."""
+    quotes = (_WITH_BACKSLASH if single_escapes else _WITHOUT)["SINGLE"], (_WITH_BACKSLASH if double_escapes else _WITHOUT)["DOUBLE"]
+    return re.compile(_TOKEN.replace("SINGLE", quotes[0]).replace("DOUBLE", quotes[1]), re.X | re.S)
+
+
+def _tokens(sql: str, mode: int) -> list[tuple[str, str]]:
+    """(kind, value) without spaces and comments. A quoted name becomes a "name". With ANSI_QUOTES, "x" is a name too, in which a
+    backslash is only a character."""
+    out, escapes = [], not mode & NO_BACKSLASH_ESCAPES
+    for found in _pattern(escapes, escapes and not mode & ANSI_QUOTES).finditer(sql):
         kind = found.lastgroup
         if kind == "name":
             out.append((kind, found[kind].replace("``", "`")))

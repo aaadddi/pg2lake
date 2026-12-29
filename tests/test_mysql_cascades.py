@@ -7,6 +7,7 @@ The tests with a server need a disposable MySQL, see test_mysql_first_copy.py.
 import random
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -16,7 +17,7 @@ pytest.importorskip("pymysqlreplication")
 import test_mysql_values as values  # noqa: E402
 from s3_server import URL as S3_URL  # noqa: E402
 from s3_server import s3_folder  # noqa: E402
-from test_mysql_cdc import running  # noqa: E402
+from test_mysql_cdc import nothing_left_running, running  # noqa: E402, F401  (the first is a fixture)
 from test_mysql_collector import until  # noqa: E402
 from test_mysql_first_copy import DB, connection, database, login, needs_mysql  # noqa: E402
 
@@ -297,6 +298,71 @@ def test_changes_around_the_new_snapshot(db, monkeypatch):
     db.cdc.configure(copy_again_s=0)
     db.cdc.run_once()
     same(db, "b", "c")
+
+
+@needs_mysql
+@pytest.mark.parametrize("watched", [False, True], ids=["replicated parent", "other parent"])
+def test_a_foreign_key_removed_right_after_it_acted(db, monkeypatch, watched):
+    """The delete comes after the position that a run goes up to, and the key is gone when the run looks for it. The next run must
+    still know that the key was there."""
+    run_sql(db, "CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY, a INT, CONSTRAINT k FOREIGN KEY (a) "
+            "REFERENCES a (id) ON DELETE CASCADE)", "INSERT INTO a VALUES (1), (2)", "INSERT INTO b VALUES (1, 1), (2, 2)")
+    tables = ["b"] if watched else ["a", "b"]
+    db.cdc.init(tables, copy_again_s=0)
+    db.cdc.run_once()
+    ask, left = log.current_position, [1]
+
+    def then_change(conn):
+        """The position, and what another session does right after it."""
+        found = ask(conn)
+        if left:
+            left.pop()
+            run_sql(db, "DELETE FROM a WHERE id = 1", "ALTER TABLE b DROP FOREIGN KEY k")
+        return found
+
+    monkeypatch.setattr(log, "current_position", then_change)
+    db.cdc.run_once()
+    assert not left
+    db.cdc.run_once()
+    same(db, *tables)
+    db.cdc.run_once()
+    assert state.load(db.settings.warehouse).cascades == [] and not marks(db)
+
+
+@needs_mysql
+def test_a_one_phase_xa_transaction_marks_the_children(db):
+    """It is logged in another form than an ordinary one."""
+    run_sql(db, "CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY, a INT, FOREIGN KEY (a) REFERENCES a (id) "
+            "ON DELETE CASCADE)", "INSERT INTO a VALUES (1), (2)", "INSERT INTO b VALUES (1, 1), (2, 2)")
+    db.cdc.init(["a", "b"], copy_again_s=0)
+    run_sql(db, "XA START 'x'", "DELETE FROM a WHERE id = 1", "XA END 'x'", "XA COMMIT 'x' ONE PHASE")
+    assert ("b" in db.cdc.run_once()["copied"]) != db.logged
+    same(db, "a", "b")
+
+
+@needs_mysql
+def test_a_new_copy_that_fails_leaves_no_files(db, monkeypatch):
+    """It is tried again every ten minutes, and each time could leave most of a table behind."""
+    db.cdc.init(["orders"])
+    tbl = iceberg.get_catalog(db.settings).load_table((db.settings.namespace, "orders"))
+    folder = Path(tbl.location().removeprefix("file://")) / "data"
+    before = sorted(folder.rglob("*.parquet"))
+    write, calls = iceberg._write_files, []
+
+    def second_fails(*args):
+        """The disk is full."""
+        calls.append(1)
+        if len(calls) == 2:
+            assert sorted(folder.rglob("*.parquet")) != before
+            raise OSError("disk full")
+        return write(*args)
+
+    source = before[0]
+    monkeypatch.setattr(iceberg, "_write_files", second_fails)
+    monkeypatch.setattr(iceberg.formats, "parquet_files", lambda _: [source, source])
+    with pytest.raises(OSError, match="disk full"):
+        iceberg.replace_rows(db.settings, "orders", db.home, 1 << 40 | 4)
+    assert sorted(folder.rglob("*.parquet")) == before
 
 
 @needs_mysql

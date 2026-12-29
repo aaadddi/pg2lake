@@ -71,8 +71,11 @@ def undo(settings, conn, p) -> None:
 def first_snapshot(settings, conn, p):
     """Lock the tables for a moment, in which both the snapshot is opened and the position is read. Copying can take longer than
     MySQL keeps its log, so meanwhile the changes are saved already."""
-    with _snapshot(settings, conn, p.tables) as (start, clock, con), collecting(settings, replace(p, position=start)):
+    with _snapshot(settings, conn, p.tables) as (start, clock, con), collecting(settings, replace(p, position=start)) as saving:
         yield start, clock, con
+    # Anything else that ended it can still be solved, and `cdc run` says so. But then this copy could never be continued.
+    if saving and isinstance(saving.error, collector.LogLost):
+        raise LogBroken(f"While the tables were copied: {saving.error}")
 
 
 @contextmanager

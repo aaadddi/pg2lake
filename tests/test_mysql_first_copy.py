@@ -279,6 +279,7 @@ def test_the_reading_session_cannot_write(db):
     """DuckDB's connection isn't read-only here, so MySQL has to refuse."""
     with log.connect(db.settings) as conn:
         p = state.Pipeline(columns={t: [] for t in TABLES}, types={}, keys={})
+        log.plan(conn, DB, p, "", [])                # as in setup: which server it is
         with log.first_snapshot(db.settings, conn, p) as (_, clock, con):
             assert abs(clock - time.time()) < 60
             with pytest.raises(Exception, match="READ ONLY"):
