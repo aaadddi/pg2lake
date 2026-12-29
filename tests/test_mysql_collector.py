@@ -542,3 +542,4 @@ def test_logging_turned_off_for_a_session(ready):
     caught_up(ready)
     assert any("sql_log_bin" in w for w in collector.warnings(c.status, time.time()))
     assert json.loads((ready.folder / "status.json").read_text())["hidden_at"]
+    ready.execute("TRUNCATE performance_schema.events_statements_summary_by_digest")        # for the other tests
