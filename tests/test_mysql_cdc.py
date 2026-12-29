@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -125,10 +126,20 @@ def test_quotes_within_quoted_names():
     ("INSERT INTO archive (orders) VALUES ('orders')", False), ("INSERT INTO archive SELECT * FROM orders", False),
     ("INSERT orders VALUES (1)", True), ("INSERT INTO shop.orders (id) VALUES (1)", True), ("REPLACE INTO orders SET id = 1", True),
     ("INSERT INTO archive VALUES (1) ON DUPLICATE KEY UPDATE orders = 1", False), ("LOAD DATA INFILE 'x' INTO TABLE orders", True),
-    ("WITH x AS (SELECT 1) UPDATE orders SET v = 1", True), ("/* x */ /*!40000 DELETE */ FROM orders", True)])
+    ("INSERT INTO archive VALUE ('orders')", False), ("WITH x AS (SELECT 1) UPDATE orders SET v = 1", True), ("/* x */ /*!40000 DELETE */ FROM orders", True)])
 def test_what_a_logged_statement_changes(sql, ours):
     """Only tables that it changes count, not columns, values, or tables that it reads."""
     assert statements.effect(sql, "shop", "shop", {"orders"}) == (("stop", ["orders"]) if ours else None)
+
+
+@pytest.mark.parametrize("table, sql", [
+    ("set", "UPDATE shop.set SET v = 1"), ("set", "UPDATE archive a, shop . set SET v = 1"), ("where", "DELETE FROM shop.where WHERE id = 1"),
+    ("values", "INSERT INTO shop.values VALUES (1)"), ("select", "INSERT shop.select SELECT 1"), ("table", "REPLACE INTO shop.table SET id = 1"),
+    ("value", "INSERT INTO value VALUES (1)"), ("value", "INSERT value VALUE (1)"), ("value", "INSERT INTO value (id) VALUES (1)")])
+def test_tables_named_like_a_keyword(table, sql):
+    """MySQL allows these without quotes."""
+    assert statements.effect(sql, "shop", "shop", {table}) == ("stop", [table])
+    assert statements.effect(sql, "shop", "shop", {"orders"}) is None
 
 
 def test_a_statement_whose_mode_is_unknown():
@@ -273,11 +284,31 @@ def test_stopped_while_it_begins(tmp_path, monkeypatch):
         assert len(runs) == 1 and not state.interrupted(settings.warehouse)
 
 
+def test_stopped_while_an_earlier_request_is_forgotten(tmp_path, monkeypatch):
+    """Even in the moment before the file of the earlier request is deleted."""
+    settings = make_settings("mysql://me@localhost:1/shop", schema="shop", kind="mysql", home=tmp_path)
+    state.save(settings.warehouse, state.Pipeline(columns={"orders": []}, types={"orders": []}, keys={"orders": []}, state="replicating"))
+    cdc, unlink, asked = CDC(settings), Path.unlink, []
+
+    def asked_first(path, missing_ok=False):
+        """Someone stops it just before this."""
+        if path.name.startswith(state.STOP_FILE):
+            state.request_stop(settings.warehouse)
+            asked.append(path)
+        unlink(path, missing_ok)
+    monkeypatch.setattr(cdc.source, "collecting", lambda *_: contextlib.nullcontext())
+    monkeypatch.setattr(cdc, "run_once", lambda: cdc.stop() or pytest.fail("it wasn't stopped"))
+    state.request_stop(settings.warehouse)
+    monkeypatch.setattr(Path, "unlink", asked_first)
+    cdc.start()
+    assert asked and not state.interrupted(settings.warehouse)
+
+
 def test_saving_that_begins_too_late(tmp_path, monkeypatch):
     """By then the replication may have been set up anew, for other tables. So it doesn't begin at all."""
     settings = make_settings("mysql://me@localhost:1/shop", schema="shop", kind="mysql", home=tmp_path)
     plan = state.Pipeline(columns={"orders": []}, types={"orders": []}, keys={"orders": []}, state="replicating")
-    c, go_on, exclusive = collector.Collector(settings, plan), threading.Event(), state.exclusive
+    c, go_on, exclusive, collected = collector.Collector(settings, plan), threading.Event(), state.exclusive, []
 
     def slow(*args):
         """The computer is busy, just before the lock is taken."""
@@ -285,11 +316,14 @@ def test_saving_that_begins_too_late(tmp_path, monkeypatch):
         return exclusive(*args)
     monkeypatch.setattr(collector, "START_S", 0.1)
     monkeypatch.setattr(state, "exclusive", slow)
-    monkeypatch.setattr(c, "_collect", lambda: pytest.fail("it saves the log"))
+    monkeypatch.setattr(c, "_collect", lambda: collected.append(True))
     c.start(0)
     assert isinstance(c.error, state.Busy) and "didn't begin in time" in str(c.error)
-    go_on.set(), c.stop()
-    assert collector.status(settings.warehouse) is None and "didn't begin in time" in str(c.error)
+    go_on.set()
+    c._thread.join(10)                               # it ends by itself, not because of stop()
+    assert not c.alive and not collected and collector.status(settings.warehouse) is None
+    c.stop()
+    assert "didn't begin in time" in str(c.error)
 
 
 def test_a_lost_connection_without_a_message(tmp_path, monkeypatch, capsys):
@@ -532,6 +566,21 @@ def test_what_stops_replication(db, changes, message):
     db.cdc.run_once()
     with RowCheck(db.settings, "orders") as check:
         assert check.check("iceberg")[0] == MATCHED
+
+
+@needs_mysql
+@pytest.mark.parametrize("table, sql", [
+    ("set", "UPDATE {}.set SET v = 2"), ("values", "INSERT INTO {}.values VALUES (2, 2)"), ("value", "INSERT INTO value VALUES (2, 2)")])
+def test_a_logged_statement_on_a_table_named_like_a_keyword(db, table, sql):
+    """Such a change must not be missed: replication stops."""
+    db.execute(f"CREATE TABLE `{table}` (id INT PRIMARY KEY, v INT)")
+    db.execute(f"INSERT INTO `{table}` VALUES (1, 1)")
+    db.cdc.init([table])
+    db.execute("SET binlog_format = 'STATEMENT'")
+    db.execute(sql.format(db.settings.schema))
+    db.execute("SET binlog_format = 'ROW'")
+    with pytest.raises(CDCError, match="changed with"):
+        db.cdc.run_once()
 
 
 @needs_mysql

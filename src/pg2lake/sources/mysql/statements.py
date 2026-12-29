@@ -105,17 +105,19 @@ def _tokens(sql: str, mode: int) -> list[tuple[str, str]]:
     return out
 
 
-# Where the tables that a statement changes have been named: after that come only columns, values, and tables that are read
-_TABLES_END = {"UPDATE": {"SET"}, "DELETE": {"WHERE"}, "INSERT": {"(", "VALUES", "VALUE", "SELECT", "SET", "TABLE", "WITH"}}
+# Where the tables that a statement changes have been named: after that come only columns, values, and tables that are read.
+# VALUE isn't among them, because a table can have that name without quotes.
+_TABLES_END = {"UPDATE": {"SET"}, "DELETE": {"WHERE"}, "INSERT": {"(", "VALUES", "SELECT", "SET", "TABLE", "WITH"}}
 _TABLES_END["REPLACE"] = _TABLES_END["INSERT"]
 
 
 def _changed(tokens: list) -> list:
-    """The part of an UPDATE, DELETE, INSERT or REPLACE with the tables it changes. Any other statement as a whole."""
+    """The part of an UPDATE, DELETE, INSERT or REPLACE with the tables it changes. Any other statement as a whole. After a period,
+    MySQL takes every word for a name: shop.set."""
     ends = _TABLES_END.get(tokens[0][1].upper(), set()) if tokens and tokens[0][0] == "word" else set()
     depth = 0
     for i, (kind, value) in enumerate(tokens):
-        if not depth and kind in ("word", "sign") and value.upper() in ends:
+        if not depth and kind in ("word", "sign") and value.upper() in ends and tokens[i - 1] != ("sign", "."):
             return tokens[:i]
         depth += {"(": 1, ")": -1}.get(value, 0) if kind == "sign" else 0
     return tokens

@@ -202,6 +202,22 @@ def last_stop_request(warehouse: Path) -> int | None:
         return None
 
 
+def forget_stop_request(warehouse: Path, earlier: int | None) -> None:
+    """Forget the request that last_stop_request() gave as `earlier`, but never a newer one, whenever it is made: the file is moved
+    away before it is looked at, so that a request from now on makes a file of its own."""
+    if earlier is None:
+        return
+    asked, moved = warehouse / STOP_FILE, warehouse / f"{STOP_FILE}.old"
+    try:
+        asked.replace(moved)
+    except FileNotFoundError:
+        return
+    if moved.stat().st_mtime_ns == earlier:
+        moved.unlink()
+    else:
+        moved.replace(asked)
+
+
 def stop_requested(warehouse: Path) -> bool:
     """Has request_stop() been called since clear_stop_request()?"""
     return (warehouse / STOP_FILE).exists()
