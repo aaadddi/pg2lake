@@ -184,6 +184,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 
 - MySQL's binlog (2026-12-29): `sources/mysql/row_values.py` + `json_binary.py` read rows as the first copy's values; the extra `mysql`
   pins `mysql-replication` exactly, because a private function of it is used. Not connected to `cdc/` yet. Tests: `tests/test_mysql_values.py`.
+- MySQL's setup checks (2026-12-29): `sources/mysql/replication.py`, tests `tests/test_mysql_setup.py`. `Check.warning` = met, but the user should
+  know. Problems per MySQL version are in issue 71 (`REPORT`, linked from the warnings): keep it in step with what the checks find.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

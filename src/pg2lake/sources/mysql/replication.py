@@ -1,0 +1,315 @@
+"""The MySQL side of CDC: the connection, and what the server and the tables need before their changes can be followed.
+
+Nothing here changes the server: a missing setting is shown with the command an administrator can run.
+Every requirement was tried on MySQL 8.4 and 9.6, except those of Amazon RDS, which come from its documentation.
+"""
+
+import re
+import ssl
+import zlib
+from contextlib import contextmanager
+
+import pymysql
+
+from ..changes import Check, Table
+from . import row_values, source
+
+DAY_S = 86400
+# What can go wrong on each version of MySQL, with what was tested. Warnings about the version link to it.
+REPORT = "https://github.com/aaadddi/pg2lake/issues/71"
+REFUSE_RETENTION_S, WARN_RETENTION_S = 1 * DAY_S, 7 * DAY_S
+CONNECTION_ERRORS = (pymysql.err.OperationalError, pymysql.err.InterfaceError)
+
+# Setting -> the value it must have, and why
+_LOG_SETTINGS = {
+    "binlog_format": ("ROW", "so the log has the changed rows"),
+    "binlog_row_image": ("FULL", "so the log has complete rows"),
+    "binlog_row_metadata": ("FULL", "so the log has the columns' names and types"),
+    "binlog_row_value_options": ("", "so the log has complete JSON values"),
+    "binlog_transaction_compression": ("OFF", "because compressed changes can't be read yet"),
+}
+# A zero date is NULL in the copy, and floats can round: two different keys could become equal.
+_INEXACT_KEYS = {"float", "double", "date", "datetime", "timestamp"}
+_CASCADES = ("CASCADE", "SET NULL", "SET DEFAULT")
+
+
+# ---------------------------------------------------------------- connection
+
+@contextmanager
+def connect(settings):
+    """An autocommit connection with the login and TLS options of the settings."""
+    parts = source._parse(settings.dsn)
+    if unknown := {"ssl_crl", "ssl_crlpath"} & set(parts):
+        raise ValueError(f"Replication can't use {', '.join(sorted(unknown))} yet")
+    conn = pymysql.connect(
+        host=parts["host"], port=int(parts.get("port", source.DEFAULT_PORT)), user=parts.get("user"),
+        password=parts.get("password", ""), unix_socket=parts.get("socket"), charset="utf8mb4", autocommit=True,
+        connect_timeout=int(parts.get("connect_timeout", 10)), **_tls(parts))
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _tls(parts: dict[str, str]) -> dict:
+    """The TLS options for PyMySQL. Without any it encrypts if the server can, as DuckDB's reader does."""
+    mode = parts.get("ssl_mode", "preferred")
+    if mode == "disabled":
+        return {"ssl_disabled": True}
+    if mode == "preferred" and not any(k.startswith("ssl_") and k != "ssl_mode" for k in parts):
+        return {}
+    context = ssl.create_default_context(cafile=parts.get("ssl_ca"), capath=parts.get("ssl_capath"))
+    context.check_hostname = False                 # DuckDB's reader can't check it either: see source._check_tls
+    if mode != "verify_ca":
+        context.verify_mode = ssl.CERT_NONE
+    if "ssl_cert" in parts:
+        context.load_cert_chain(parts["ssl_cert"], parts.get("ssl_key"))
+    if "ssl_cipher" in parts:
+        context.set_ciphers(parts["ssl_cipher"])
+    return {"ssl": context}
+
+
+def _rows(conn, sql: str, *args) -> list[tuple]:
+    """The rows of one query."""
+    with conn.cursor() as cursor:
+        cursor.execute(sql, args or None)
+        return list(cursor.fetchall())
+
+
+# ---------------------------------------------------------------- the server
+
+def check(conn, schema: str, tables: list[str]) -> list[Check]:
+    """Everything CDC needs, each with what to do about it. Reads only."""
+    show = dict(_rows(conn, "SHOW GLOBAL VARIABLES"))
+    version = _check_version(show)
+    if not version.ok:
+        return [version]
+    on_rds = show["basedir"].startswith("/rdsdbbin/") or "aurora_version" in show
+    out = [version, _check_log_on(show, on_rds)]
+    out += [_check_setting(show, name, on_rds) for name in _LOG_SETTINGS if name in show]
+    out += _check_rights(conn, schema, show)
+    if out[1].ok:
+        out += _check_what_is_logged(conn, schema, show)
+        out.append(_check_retention(conn, show, on_rds))
+    logs_cascades = _logs_cascades(show)
+    return out + [_check_table(conn, schema, t, logs_cascades, show["version"]) for t in tables]
+
+
+def _version(show: dict) -> tuple[int, ...]:
+    """The server's version as numbers."""
+    return tuple(int(n) for n in re.findall(r"\d+", show["version"])[:3])
+
+
+def _check_version(show: dict) -> Check:
+    """MySQL 8.0 or later. MariaDB's log is different."""
+    if "mariadb" in f"{show['version']} {show.get('version_comment', '')}".lower():
+        return Check("MySQL version", False, f"this is MariaDB {show['version']}, which can't be replicated yet. See {REPORT}")
+    return Check("MySQL version", _version(show) >= (8,), f"{show['version']} (8.0 or later is needed)" + (
+        "" if _version(show) >= (8,) else f". See {REPORT}"))
+
+
+def _how_to_set(name: str, value: str, on_rds: bool) -> str:
+    """What an administrator does to change a setting."""
+    if on_rds:
+        return f"Set {name} to {value or 'an empty value'} in the parameter group"
+    return f"Run SET PERSIST {name} = '{value}';"
+
+
+def _check_log_on(show: dict, on_rds: bool) -> Check:
+    """Is there a binlog at all?"""
+    if show["log_bin"] == "ON":
+        return Check("binlog", True, "on")
+    return Check("binlog", False, "off. " + (
+        "Turn on automated backups: Amazon RDS then turns on the binlog" if on_rds else
+        "Remove skip-log-bin from the server's configuration, or add log_bin to it, and restart MySQL"))
+
+
+def _check_setting(show: dict, name: str, on_rds: bool) -> Check:
+    """Does a setting of the log have the value that is needed?"""
+    needed, why = _LOG_SETTINGS[name]
+    ok = show[name].upper() == needed
+    return Check(name, ok, (show[name] or "empty") + (
+        "" if ok else f"; needs {needed or 'to be empty'}, {why}. {_how_to_set(name, needed, on_rds)}"))
+
+
+def _check_what_is_logged(conn, schema: str, show: dict) -> list[Check]:
+    """Does the log have all changes to this database? Nothing if the user may not ask: that is a failed check already."""
+    old = _version(show) < (8, 2)
+    try:
+        log = _rows(conn, "SHOW MASTER STATUS" if old else "SHOW BINARY LOG STATUS")
+        replica = _rows(conn, "SHOW SLAVE STATUS" if _version(show) < (8, 0, 22) else "SHOW REPLICA STATUS")
+    except pymysql.err.OperationalError:
+        return []
+    only, never = ([name for name in value.split(",") if name] for value in log[0][2:4])
+    logged = schema not in never and (not only or schema in only)
+    out = [Check("database in the binlog", logged, f"changes to {schema} are logged" if logged else
+                 f"changes to {schema} aren't logged. Change binlog-do-db or binlog-ignore-db in the server's configuration "
+                 "and restart MySQL")]
+    if replica:
+        ok = show.get("log_replica_updates", show.get("log_slave_updates")) == "ON"
+        out.append(Check("log of a replica", ok, "it logs the changes it receives" if ok else
+                         "this server is a replica and doesn't log the changes it receives. Set log_replica_updates = ON in its "
+                         "configuration and restart it, or connect to the server it copies from"))
+    return out
+
+
+# ---------------------------------------------------------------- how long the log is kept
+
+def _check_retention(conn, show: dict, on_rds: bool) -> Check:
+    """Changes that MySQL deletes before they are read are lost: refuse under a day, warn under a week."""
+    try:
+        kept = _rds_retention_s(conn, "aurora_version" in show) if on_rds else _retention_s(show)
+    except pymysql.err.MySQLError as error:
+        return Check("log retention", False, f"can't be read: {error.args[-1]}. Run CALL mysql.rds_show_configuration; as an "
+                                             "administrator, and allow this user to run it")
+    if kept is None:
+        return Check("log retention", True, "the log is never deleted by itself")
+    command = ("CALL mysql.rds_set_configuration('binlog retention hours', 168);" if on_rds else
+               f"SET PERSIST binlog_expire_logs_seconds = {WARN_RETENTION_S};")
+    is_kept = (f"the log is kept for {_duration(kept)}" if kept else
+               "'binlog retention hours' isn't set, so the log is deleted as soon as possible")
+    advice = (f"If pg2lake can't read it for that long, changes are lost. To keep it for 7 days, an administrator can run "
+              f"{command} It takes more disk space on the server{_log_size(conn)}. See {REPORT}")
+    if kept < REFUSE_RETENTION_S:
+        return Check("log retention", False, f"{is_kept}; at least 24 hours are needed. {advice}")
+    return Check("log retention", True, is_kept, warning=f"{is_kept}. {advice}" if kept < WARN_RETENTION_S else "")
+
+
+def _retention_s(show: dict) -> int | None:
+    """Seconds after which MySQL deletes its log; None: never."""
+    if show.get("binlog_expire_logs_auto_purge") == "OFF":
+        return None
+    return int(show["binlog_expire_logs_seconds"]) or int(show.get("expire_logs_days", 0)) * DAY_S or None
+
+
+def _rds_retention_s(conn, aurora: bool) -> int:
+    """The same on Amazon RDS and Aurora, which have a setting of their own. Not set means as short as possible on RDS, and
+    24 hours on Aurora."""
+    found = {name: value for name, value, *_ in _rows(conn, "CALL mysql.rds_show_configuration")}
+    return int(found.get("binlog retention hours") or (24 if aurora else 0)) * 3600
+
+
+def _duration(seconds: int) -> str:
+    """A time in days, hours or minutes."""
+    size, unit = next(((s, u) for s, u in ((DAY_S, "day"), (3600, "hour")) if seconds >= s), (60, "minute"))
+    count = f"{seconds / size:.1f}".removesuffix(".0")
+    return f"{count} {unit}{'' if count == '1' else 's'}"
+
+
+def _log_size(conn) -> str:
+    """How much disk the log takes now, if the user may ask."""
+    try:
+        size = sum(int(row[1]) for row in _rows(conn, "SHOW BINARY LOGS"))
+    except pymysql.err.MySQLError:
+        return ""
+    return f": the log takes {size / 1e9:.1f} GB now" if size >= 1e8 else f": the log takes {size / 1e6:.0f} MB now"
+
+
+# ---------------------------------------------------------------- rights
+
+def _check_rights(conn, schema: str, show: dict) -> list[Check]:
+    """May this user follow the log, and lock the tables for the moment the first copy starts from?"""
+    user = _rows(conn, "SELECT CURRENT_USER()")[0][0]
+    grants = [row[0] for row in _rows(conn, "SHOW GRANTS")]           # with those of the roles that are turned on
+    name, host = user.rsplit("@", 1)
+    account = f"'{name}'@'{host}'"
+    out = []
+    for right, where in (("REPLICATION SLAVE", "*.*"), ("REPLICATION CLIENT", "*.*"), ("LOCK TABLES", f"`{schema}`.*")):
+        ok = _granted(grants, right, None if where == "*.*" else schema, exact_names=show.get("partial_revokes") == "ON")
+        out.append(Check(right, ok, f"{name} has this right" if ok else
+                         f"{name} doesn't have this right. An administrator can run GRANT {right} ON {where} TO {account};"))
+    return out
+
+
+def _granted(grants: list[str], right: str, schema: str | None, exact_names: bool) -> bool:
+    """Do the lines of SHOW GRANTS give a right on the whole server, or on this database? In them, _ and % in the name of a
+    database stand for any letters, unless the server has partial_revokes on."""
+    given = False
+    for line in grants:
+        found = re.match(r"(GRANT|REVOKE) (.+?) ON (?:(\*)|`((?:[^`]|``)+)`)\.\* (?:TO|FROM) ", line)
+        if not found or not {right, "ALL PRIVILEGES", "ALL"} & {r.strip() for r in found[2].split(",")}:
+            continue
+        everywhere, name = found[3], (found[4] or "").replace("``", "`")
+        if not everywhere and (schema is None or not _is_database(name, schema, exact_names or found[1] == "REVOKE")):
+            continue
+        if found[1] == "REVOKE":
+            return False
+        given = True
+    return given
+
+
+def _is_database(pattern: str, schema: str, exact: bool) -> bool:
+    """Is this the database that a grant means?"""
+    if exact:
+        return pattern == schema
+    parts = re.findall(r"\\[_%\\]|.", pattern, re.S)
+    return bool(re.fullmatch("".join({"_": ".", "%": ".*"}.get(p, re.escape(p[-1])) for p in parts), schema, re.S))
+
+
+# ---------------------------------------------------------------- tables
+
+def describe_table(conn, schema: str, table: str) -> Table:
+    """Read a table's columns and key, and why it can't be replicated, if so."""
+    found = _rows(conn, "SELECT table_type, engine FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
+                  schema, table)
+    if not found:
+        return Table(table, [], [], [], ["not found, or this user may not read it"])
+    kind, engine = found[0]
+    if kind != "BASE TABLE":
+        return Table(table, [], [], [], ["not an ordinary table"])
+    columns = _rows(conn, "SELECT column_name, data_type, column_type, character_set_name FROM information_schema.columns "
+                          "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position", schema, table)
+    names, types = [c[0] for c in columns], [c[1] for c in columns]
+    keys = sorted(names.index(name) for name, in _rows(
+        conn, "SELECT column_name FROM information_schema.statistics WHERE table_schema = %s AND table_name = %s "
+              "AND index_name = 'PRIMARY'", schema, table))
+    if any(types[i] in _INEXACT_KEYS for i in keys):
+        keys = []
+    problems = [] if engine == "InnoDB" else [f"its storage engine is {engine}, and only InnoDB can show one exact moment"]
+    if not keys and any(name.lower() == "file_row_number" for name in names):
+        problems.append("it has no usable primary key, and a column named file_row_number, which pg2lake needs itself")
+    problems += [f"column {name}: {why}" for name, *of in columns if (why := row_values.problem(*of))]
+    try:
+        _rows(conn, f"SELECT 1 FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
+    except pymysql.err.MySQLError as error:
+        problems.append(f"can't be read: {error.args[-1]}")
+    # Like Postgres's type numbers, these only have to differ when a column's type does.
+    return Table(table, [(name, zlib.crc32(f"{full} {charset}".encode()), 0) for name, _, full, charset in columns],
+                 types, keys, problems)
+
+
+def _quote(name: str) -> str:
+    """A name the way MySQL takes it."""
+    return f"`{name.replace('`', '``')}`"
+
+
+def _check_table(conn, schema: str, table: str, logs_cascades: bool, version: str) -> Check:
+    """Can this table be replicated, and is there something the user should know about it?"""
+    found = describe_table(conn, schema, table)
+    if found.problems:
+        return Check(f"table {table}", False, "; ".join(found.problems))
+    how = ("key: " + ", ".join(found.columns[i][0] for i in found.keys) if found.keys else
+           "no usable primary key, so complete rows are compared")
+    parents = [] if logs_cascades else _cascades(conn, schema, table)
+    return Check(f"table {table}", True, how, warning="" if not parents else (
+        f"a change in {' or '.join(parents)} can also change rows here through a foreign key, and MySQL {version} doesn't log "
+        f"that. This table may then be out of date until it is copied again. See {REPORT}"))
+
+
+def _logs_cascades(show: dict) -> bool:
+    """Does the log have the rows that a foreign key changes in other tables? Since 9.6, unless it is turned off."""
+    return _version(show) >= (9, 6) and show.get("innodb_native_foreign_keys") == "OFF"
+
+
+def _cascades(conn, schema: str, table: str) -> list[str]:
+    """The tables whose changes a foreign key carries over to this one."""
+    text = _rows(conn, f"SHOW CREATE TABLE {_quote(schema)}.{_quote(table)}")[0][1]
+    name = r"`((?:[^`]|``)+)`"
+    found = []
+    for line in text.splitlines():
+        key = re.match(rf"\s*CONSTRAINT {name} FOREIGN KEY \(.*\) REFERENCES (?:{name}\.)?{name} "
+                       rf"\((?:{name}(?:, )?)+\)(.*)", line)
+        if key and any(f"ON {event} {rule}" in key[5] for event in ("DELETE", "UPDATE") for rule in _CASCADES):
+            parent = key[3].replace("``", "`")
+            found.append(f"{key[2].replace('``', '`')}.{parent}" if key[2] else parent)
+    return sorted(set(found))

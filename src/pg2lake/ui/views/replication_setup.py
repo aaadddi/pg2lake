@@ -149,6 +149,8 @@ def _tables(settings: Settings, tables: list[str], plan: dict) -> bool:
     for c in server:
         if not c.ok:
             st.error(f"**{c.name}:** {c.detail}")
+        elif c.warning:
+            st.warning(f"**{c.name}:** {c.warning}")
     server_ready = all(c.ok for c in server)
     refused = {t: c for t, c in per_table.items() if not c.ok}
     if good:
@@ -161,6 +163,9 @@ def _tables(settings: Settings, tables: list[str], plan: dict) -> bool:
         st.info(f"Found {counted(len(refused), 'table')}, but none can be replicated yet. The reasons are below.")
     if refused:
         _refused_tables(refused)
+    for table in plan["tables"]:
+        if per_table[table].warning:
+            st.warning(f"**{table}:** {per_table[table].warning}")
     _explain_whole_rows(settings, plan["tables"])
     if (refused or not server_ready) and st.button("Check again"):
         _go(0)

@@ -36,6 +36,7 @@ stay at the top.
 | `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
 | `sources/mysql/query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
 | `sources/mysql/row_values.py`, `json_binary.py` | Rows from MySQL's binlog as the values the first copy has. Not used by replication yet. The extra `mysql` installs `mysql-replication`, which connects and splits the log; JSON, times, sets and text are read by our own code, because the library changes some of them. |
+| `sources/mysql/replication.py` | The connection to MySQL for replication, and what `check` needs there: the settings of the binlog, how long it is kept, rights, and per table its key, engine, types and cascading foreign keys. Changes nothing. Not in `sources/logs.py` yet, because the first copy isn't built. `REPORT` is the issue with the problems per version |
 | `storage/folders.py` | Checks for folders a user chooses. |
 | `storage/s3_login.py` | Which S3 login is used, and choosing another: shared by the interface and `pg2lake s3 login`. |
 | `storage/aws_logins.py` | The AWS logins in `~/.aws`, and signing in through the browser. |

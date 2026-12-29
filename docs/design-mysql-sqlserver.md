@@ -1,7 +1,8 @@
 # Design: MySQL and SQL Server as sources
 
-Status, 2026-12-29: **the shared interface (section 3) and reading values from MySQL's binlog are built. The rest is a proposal**, including
-all of SQL Server. Progress on MySQL: [issue 51](https://github.com/aaadddi/pg2lake/issues/51).
+Status, 2026-12-29: **the shared interface (section 3), reading values from MySQL's binlog, and MySQL's setup checks
+(`sources/mysql/replication.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
+[issue 51](https://github.com/aaadddi/pg2lake/issues/51). Problems per version of MySQL: [issue 71](https://github.com/aaadddi/pg2lake/issues/71).
 
 Goal: copy tables from MySQL and SQL Server into open formats, keep Iceberg copies up to date from the databases' own change
 records, and prove with `verify` that the copies are identical, as pg2lake does for Postgres.
@@ -160,7 +161,7 @@ updated rows/s.
 
 **Not tested:** MariaDB, TLS, reading for days, very large transactions.
 
-**To solve when connecting:** PyMySQL needs the extra package `cryptography` for MySQL's default sign-in when the connection isn't encrypted.
+**Solved with the extra `mysql`, which installs it:** PyMySQL needs the extra package `cryptography` for MySQL's default sign-in when the connection isn't encrypted.
 
 ### First snapshot
 
@@ -225,7 +226,7 @@ MySQL binlog ──► collector (always connected) ──► spool on our disk 
 |---|---|---|
 | No expiry (`0`, or `binlog_expire_logs_auto_purge = OFF`), or 7 days and more | Goes on | Nothing |
 | 24 hours to 7 days | Goes on, with a warning and the command | Warning if it was lowered |
-| Under 24 hours, or unset on RDS and Aurora | **Refused**, with the command | Error in `cdc status` and on the page; replication goes on |
+| Under 24 hours, or unset on RDS (Aurora keeps 24 hours then) | **Refused**, with the command | Error in `cdc status` and on the page; replication goes on |
 
 The command is shown for the server that was found, with a button to check again:
 
@@ -237,9 +238,9 @@ The command is shown for the server that was found, with a button to check again
 
 - **Tested** on MySQL 8.4 and MariaDB 11.8: a user with only the replication rights can read the setting, but not change it. The new value
   applies at once. After a restart MySQL kept it, and MariaDB, which has no `SET PERSIST`, was back at its old value. The RDS row is from the
-  documentation, including how to recognise RDS and which rights reading needs: to test.
+  documentation, which also says that Aurora keeps 24 hours when nothing is set, so there it is a warning (decided 2026-12-29). Also from there: how to recognise RDS and which rights reading needs: to test.
 - **pg2lake never runs the command itself.** It needs an administrator, and it makes the production server use more disk.
-- **So the disk space is shown with it:** the sizes in `SHOW BINARY LOGS` over the time they cover give the log per day, times 7.
+- **So the disk space is shown with it.** Built: how much the log takes now. Still to do: the sizes in `SHOW BINARY LOGS` over the time they cover give the log per day, times 7.
 - The setting is a promise, not proof. Files can still be purged by hand, so the gap checks stay.
 
 **Does an open connection protect files? Tested on 8.4** with a real replica that had stopped taking data:
@@ -266,7 +267,7 @@ data that isn't anywhere else once MySQL has deleted it, so it belongs on a disk
 
 1. **Foreign keys with `ON DELETE CASCADE`, `ON UPDATE CASCADE` or `SET NULL`. Tested on 8.4:** deleting a parent row removed two child rows,
    and the binlog held only the parent. The copy of the child table would keep them forever. MySQL 9.6 writes them to the binlog (tested), unless
-   `innodb_native_foreign_keys` is on. MariaDB: to test.
+   `innodb_native_foreign_keys` is on. MariaDB 11.8 doesn't write them either (tested).
    **Such child tables are not refused:** `check` warns, and a new snapshot repairs them. See
    [Cascading foreign keys](#cascading-foreign-keys).
 2. **`SET sql_log_bin = 0`** hides a session's writes. Nothing in the log shows it; only `verify` finds it.
@@ -302,7 +303,7 @@ The kinds: a chain of three tables, `SET NULL`, changed keys, a changed unique c
 **Later: repeat the cascade in the copy**, as described and tested below. It avoids most of the full copies.
 
 **The check.** Setup and every later run read the server's version and the foreign keys. If the version doesn't log cascades (MySQL before
-9.6, 9.6 or later with `innodb_native_foreign_keys` on, and MariaDB until tested), the user gets a warning that names the tables and keys.
+9.6, 9.6 or later with `innodb_native_foreign_keys` on, and MariaDB), the user gets a warning that names the tables and keys.
 
 **The later method: repeat the cascade in the copy.** When the binlog shows a parent row deleted, or its referenced key changed, pg2lake finds the
 child rows in the copy as it stands at that place in the log, and does what InnoDB did: delete them, empty the column, or set the new key.

@@ -67,6 +67,8 @@ def _check(settings: Settings, args) -> None:
     checks = CDC(settings).check(args.tables or sources.list_tables(settings))
     for check in checks:
         print(f"{'✓' if check.ok else '✗'} {check.name}: {check.detail}")
+        if check.warning:
+            print(f"  ⚠ {check.warning}")
     if not all(check.ok for check in checks):
         sys.exit(1)
 
