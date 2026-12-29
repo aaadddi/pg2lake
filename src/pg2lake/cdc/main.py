@@ -34,10 +34,11 @@ from ..connection.connections import connection_id
 from ..copies.catalog import is_s3
 from ..copies.lakehouse import list_tables
 from ..doctor.health import parse_size
+from ..formatting import duration_label, local_time
 from ..sources import LABELS, logs
-from ..sources.changes import Check, LogBroken
+from ..sources.changes import Check, LogBroken, LogWaits
 from ..storage import s3
-from . import change_log, history, iceberg, move_record, state, versions
+from . import change_log, history, iceberg, move_record, out_of_date, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
 from .destination import check_unused, prepare, resolve_folder, saved_folder
 from .recorder import Recorder, record_first_snapshot, recover
@@ -47,6 +48,7 @@ FORMATS = ("iceberg",)
 # its whole file, which in S3 also means downloading and uploading it: smaller files, less often.
 DESTINATIONS = {"local": (60, "64MB"), "s3": (300, "32MB")}
 HELD_WARNING = 1 << 30       # WAL held on the server that is worth a warning
+RUNNER_WAIT_S = 60           # for a manual snapshot of another process to end, so that start() can save the log itself
 BUSY_RETRY_S = 2             # when another process is working on the same tables
 POLL_S = 1                   # how often a waiting start() looks for a new schedule or a stop request
 TURN_S = 0.25                # start() always leaves the tables alone this long between captures. Whoever waits for
@@ -101,16 +103,20 @@ class CDC:
 
     def init(self, tables: list[str], format: str = "iceberg", destination: str = "", folder: str = "",
              every_s: float | None = None, retention_s: float = 3600, history_s: float = 30 * 86400,
-             target_file_size: str | None = None, replace: bool = False) -> dict[str, int]:
+             target_file_size: str | None = None, replace: bool = False, log_limit: int | None = None,
+             copy_again_s: float | None = None) -> dict[str, int]:
         """Prepare the source's log (in Postgres: a publication and a slot), then take the first snapshot at exactly
         one position in it. Returns rows per table. Undone completely if it fails.
 
         `folder` is where the tables are written, by default the project's warehouse folder. For S3, give
-        "s3://bucket/folder". The defaults of `every_s` and `target_file_size` depend on it (DESTINATIONS)."""
+        "s3://bucket/folder". The defaults of `every_s` and `target_file_size` depend on it (DESTINATIONS). `log_limit` is for MySQL:
+        the bytes that changes may take on this computer until they are applied, by default 2 GB. So is `copy_again_s`: the least
+        time between two new copies of a table that foreign keys changed without a trace in MySQL's log, by default an hour."""
         workspace = self.settings.warehouse
         new = self.name != workspaces.MAIN and not workspace.exists()
         try:
-            return self._init(tables, format, destination, folder, every_s, retention_s, history_s, target_file_size, replace)
+            return self._init(tables, format, destination, folder, every_s, retention_s, history_s, target_file_size, replace, log_limit,
+                              copy_again_s)
         except state.Busy:
             raise
         except BaseException:
@@ -119,7 +125,8 @@ class CDC:
             raise
 
     def _init(self, tables: list[str], format: str, destination: str, folder: str, every_s: float | None, retention_s: float,
-              history_s: float, target_file_size: str | None, replace: bool) -> dict[str, int]:
+              history_s: float, target_file_size: str | None, replace: bool, log_limit: int | None,
+              copy_again_s: float | None) -> dict[str, int]:
         """init, without removing a new workspace after a failure."""
         from ..copies import catalog
 
@@ -139,6 +146,7 @@ class CDC:
         if not tables:
             raise CDCError("Name at least one table")
         check_schedule(every_s, retention_s, history_s)
+        self._check_options(log_limit, copy_again_s)
         if bad := [t for t in tables if "/" in t or "\\" in t or '"' in t or t.startswith(".")]:
             raise CDCError(f"Can't replicate {bad[0]!r}: the table name becomes a folder name")
         target_bytes = parse_size(target_file_size)
@@ -169,10 +177,13 @@ class CDC:
                                types={t.name: t.types for t in found}, keys={t.name: t.keys for t in found},
                                format=format, destination=destination, folder=str(root), every_s=every_s, retention_s=retention_s,
                                history_s=history_s)
+            p.log_limit = log_limit or p.log_limit
+            p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
             try:
                 began = time.perf_counter()
                 with state.setup_lock(project.warehouse):
                     self.source.plan(conn, s.schema, p, self._name(), self._other_plans())
+                    p.cascades, _ = self.source.unlogged(s, conn, p)
                     state.save(s.warehouse, p)        # first, so a killed init can be cleaned up
                     self.source.prepare(conn, s.schema, p)
                 with self.source.first_snapshot(s, conn, p) as (position, captured_at, con):
@@ -219,7 +230,7 @@ class CDC:
         """Take back what was prepared in the source and forget the pipeline. The Iceberg tables
         stay, as ordinary ones."""
         with state.setup_lock(workspaces.project(self.settings).warehouse):
-            self.source.undo(conn, self.settings.schema, p)
+            self.source.undo(self.settings, conn, p)
         iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating")
         for t in p.tables:
             iceberg.release(self.settings, t)
@@ -283,35 +294,31 @@ class CDC:
     def _run(self, p: state.Pipeline, kind: str, name: str, until: int | None = None, deadline: float | None = None) -> dict:
         """Read the log in rounds until position `until`, by default the one it has now, applying each round."""
         s, start = self.settings, time.perf_counter()
-        with self.source.connect(s) as conn:
+        with self.source.collecting(s, p), self.source.connect(s) as conn:
             self._check_source(conn, p)
             applied = {t: iceberg.position(s, t) for t in p.tables}
             recover(s, p.tables, applied)
             now, captured_at = self.source.current_position(conn)
-            until = now if until is None else until
+            up_to_now = until is None
+            until = now if up_to_now else until
+            rules = self._look_for_unlogged(conn, p)[0]      # after `now`, so that it knows all that the log up to there was written with
             if (ahead := max(applied.values())) > until:
                 raise CDCError(f"The copy is at log position {self.source.position_text(ahead)}, after {LABELS[s.kind]}'s own "
                                f"({self.source.position_text(until)}), so this isn't the server it was made from. "
                                + self._start_over())
             recorder = Recorder(s, kind, name, captured_at, until)
-            transactions, done = 0, {}
-            while (batch := self._read_batch(conn, p, applied, until)).end_lsn is not None:
-                self._apply_batch(p, batch, applied, recorder, done)
-                # Only now may the source delete this part of its log.
-                self.source.confirm(conn, p, batch.end_lsn)
-                transactions += batch.transactions
-                p.position = batch.end_lsn
-                state.save(s.warehouse, p)
-                if deadline is not None and time.monotonic() > deadline and p.position < until:
-                    raise NotReady("there are too many changes to apply in that time; the copy is catching up")
-            # Everything up to `until` is applied, or belongs to other tables: let that part go too.
-            self.source.confirm(conn, p, until)
-            p.position = max(p.position, until)
+            done, copied = {}, {}
+            transactions = self._apply_until(conn, p, until, applied, recorder, done, deadline)
+            if up_to_now and (due := out_of_date.due(p, time.time())):
+                more, copied, rules = self._copy_again(conn, p, due, applied, recorder, done, rules)
+                transactions += more
+            if up_to_now:
+                p.cascades = rules                       # older ones no longer matter
             seconds = round(time.perf_counter() - start, 3)
             snapshot = recorder.finish(p.tables, seconds, transactions)
             self._clean_up(p, list(done))
-            held = self.source.status(conn, p).held_bytes or 0
-        p.last_run = {"at": time.time(), "seconds": seconds, "transactions": transactions, "tables": done,
+            held = self.source.status(s, conn, p).held_bytes or 0
+        p.last_run = {"at": time.time(), "seconds": seconds, "transactions": transactions, "tables": done, "copied": copied,
                       "held_bytes": held, "snapshot_id": snapshot.id if snapshot else None}
         p.last_error = None
         state.save(s.warehouse, p)
@@ -319,14 +326,101 @@ class CDC:
             self.logger.warning("%s is holding %.1f GB of its log for this replication", LABELS[s.kind], held / (1 << 30))
         return p.last_run
 
+    def _apply_until(self, conn, p: state.Pipeline, until: int, applied: dict[str, int], recorder: Recorder, done: dict[str, dict],
+                     deadline: float | None) -> int:
+        """Apply the log up to position `until`, round by round. Returns the number of transactions."""
+        s, transactions, readable = self.settings, 0, p.position
+        while readable < until:                          # more than once only if the log is still being saved here
+            readable = self._readable(p, until)
+            while (batch := self._read_batch(conn, p, applied, readable)).end_lsn is not None:
+                self._mark(p, batch.out_of_date)
+                self._apply_batch(p, batch, applied, recorder, done)
+                # Only now may the source, or we, delete this part of the log.
+                self.source.confirm(s, conn, p, batch.end_lsn)
+                transactions += batch.transactions
+                p.position = batch.end_lsn
+                state.save(s.warehouse, p)
+                if deadline is not None and time.monotonic() > deadline and p.position < until:
+                    raise NotReady("there are too many changes to apply in that time; the copy is catching up")
+            # Everything up to here is applied, or belongs to other tables: let that part go too.
+            self.source.confirm(s, conn, p, readable)
+            p.position = max(p.position, readable)
+        return transactions
+
+    # ---- changes that aren't in the log
+
+    def _look_for_unlogged(self, conn, p: state.Pipeline) -> tuple[list[dict], dict[str, str]]:
+        """Note in the plan what can change rows without being logged. What was there before stays until the log of that time is applied.
+        Returns what there is now, and the tables that may be out of date because of something new."""
+        rules, missed = self.source.unlogged(self.settings, conn, p)
+        if new := [r for r in rules if r not in p.cascades]:
+            p.cascades = p.cascades + new
+            if not self._mark(p, {t: (why, time.time()) for t, why in missed.items()}):
+                state.save(self.settings.warehouse, p)       # whoever saves the log follows it from there
+        return rules, missed
+
+    def _mark(self, p: state.Pipeline, tables: dict[str, tuple[str, float]]) -> bool:
+        """Note that these copies may be out of date, before anything else is done with what was read. Was that saved?"""
+        if new := out_of_date.mark(p, tables):
+            state.save(self.settings.warehouse, p)
+            self.logger.info("may be out of date: %s", ", ".join(new))
+        return bool(new)
+
+    def _copy_again(self, conn, p: state.Pipeline, tables: list[str], applied: dict[str, int], recorder: Recorder,
+                    done: dict[str, dict], rules: list[dict]) -> tuple[int, dict[str, dict], list[dict]]:
+        """Copy these tables again, all at one moment, and bring the others to it too. Returns (transactions applied, {table: what was
+        done}, what can change rows without being logged now). A failure is noted, and tried again later: until then, the rest goes on."""
+        s, root, began, transactions = self.settings, saved_folder(self.settings, p.folder), time.perf_counter(), 0
+        copied = {}
+        for t in tables:
+            self.logger.warning("%s may be out of date since %s: %s. Copying it again", t, local_time(p.out_of_date[t]["since"]),
+                                p.out_of_date[t]["why"])
+        try:
+            with self.source.new_snapshot(s, conn, p, tables) as (position, captured_at, con):
+                iceberg.write_snapshots(s, tables, root, con, iceberg.target_bytes(s, tables[0]))
+            for t in tables:                              # an ALTER TABLE meanwhile
+                self._same_columns(conn, t, p.columns[t])
+            rules, missed = self._look_for_unlogged(conn, p)
+            # First the log up to that moment, for the change log. The new rows then replace what it made of an outdated copy.
+            transactions = self._apply_until(conn, p, position, applied, recorder, done, None)
+            recorder.moved_on(captured_at, position)
+            for t in tables:
+                rows = iceberg.replace_rows(s, t, root, position)
+                applied[t] = position
+                recorder.copied(t)
+                p.copied_at[t] = time.time()
+                if t not in missed:
+                    del p.out_of_date[t]
+                state.save(s.warehouse, p)
+                copied[t] = {"rows": rows, "seconds": round(time.perf_counter() - began, 3)}
+        except Exception as e:
+            why = redact(str(e) or type(e).__name__, s.dsn, s.kind)
+            left = [t for t in tables if t not in copied and t in p.out_of_date]
+            out_of_date.failed(p, left, why, time.time())
+            state.save(s.warehouse, p)
+            if isinstance(e, (CDCError, LogWaits, ConnectionError, *self.source.CONNECTION_ERRORS)) or s3.explain(e):
+                raise                                     # not only about these tables
+            self.logger.warning("Copying %s again failed: %s. Will retry in %s", ", ".join(left), why.rstrip("."),
+                                duration_label(out_of_date.RETRY_S))
+        finally:
+            iceberg.clear_staging(s, tables, root, unfinished=False)
+        return transactions, copied, rules
+
     def _check_source(self, conn, p: state.Pipeline) -> None:
         """Stop with the reason if changes were lost or the tables are no longer the ones copied."""
         schema = self.settings.schema
         try:
-            self.source.check_log(conn, schema, p)
+            self.source.check_log(self.settings, conn, p)
             for t in p.tables:
                 self._same_columns(conn, t, p.columns[t])
                 self.source.check_table(conn, schema, p, t)
+        except LogBroken as e:
+            raise CDCError(f"{e}. " + self._start_over()) from None
+
+    def _readable(self, p: state.Pipeline, until: int) -> int:
+        """Up to where the log can be read now: `until`, or before it if saving it here takes long."""
+        try:
+            return self.source.readable(self.settings, p, until)
         except LogBroken as e:
             raise CDCError(f"{e}. " + self._start_over()) from None
 
@@ -334,9 +428,9 @@ class CDC:
         """The next round of whole transactions. Its end_lsn is None when there are no more."""
         batch = Batch(self.settings.schema, p.columns, p.keys, applied)
         try:
-            for lsn, message, raw in self.source.read_round(conn, p, until):
+            for lsn, message, raw in self.source.read_round(self.settings, conn, p, until):
                 batch.add(message, lsn, raw)
-        except SchemaChanged as e:
+        except (SchemaChanged, LogBroken) as e:
             raise CDCError(f"{e}. " + self._start_over()) from None
         return batch
 
@@ -346,7 +440,7 @@ class CDC:
         for table, changes in batch.tables.items():
             path = recorder.change_file(table, batch.end_lsn)
             result = iceberg.apply(self.settings, table, changes, p.columns[table], p.types[table], p.keys[table],
-                                   batch.end_lsn, recorder.snapshot.id, path)
+                                   batch.end_lsn, recorder.snapshot.id, path, table in p.out_of_date)
             recorder.applied(table, path, batch.end_lsn)
             applied[table] = batch.end_lsn
             totals = done.setdefault(table, dict.fromkeys(RESULT_COUNTS, 0))
@@ -367,17 +461,19 @@ class CDC:
 
     def pending(self, limit: int = 200) -> list[tuple[str, LoggedChange]]:
         """(table, change) for changes waiting in the source's log, oldest first, without applying them."""
-        with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10), self.source.connect(self.settings) as conn:
+        p = self._pipeline()
+        with (_s3_explained(), state.lock(self.settings.warehouse, wait_s=10), self.source.collecting(self.settings, p),
+              self.source.connect(self.settings) as conn):
             p = self._pipeline()
-            until, _ = self.source.current_position(conn)
+            until = self._readable(p, self.source.current_position(conn)[0])
             applied = {t: iceberg.position(self.settings, t) for t in p.tables}
             batch = Batch(self.settings.schema, p.columns, p.keys, applied)
             try:
-                for lsn, message, raw in self.source.read_round(conn, p, until, limit):
+                for lsn, message, raw in self.source.read_round(self.settings, conn, p, until, limit):
                     batch.add(message, lsn, raw)
                     if sum(t.changes for t in batch.tables.values()) >= limit:
                         break
-            except SchemaChanged as e:
+            except (SchemaChanged, LogBroken) as e:
                 raise CDCError(f"{e}. " + self._start_over()) from None
         found = [(table, change) for table, b in batch.tables.items() for change in b.log]
         return sorted(found, key=lambda item: (item[1].entry.commit_lsn, item[1].entry.number))
@@ -385,20 +481,34 @@ class CDC:
     # ---- schedule
 
     def configure(self, every_s: float | None = None, retention_s: float | None = None,
-                  history_s: float | None = None) -> state.Pipeline:
-        """Change the schedule or how long history is kept; None leaves a setting as it is. A running
+                  history_s: float | None = None, log_limit: int | None = None, copy_again_s: float | None = None) -> state.Pipeline:
+        """Change the schedule, how long history is kept, `log_limit` or `copy_again_s` (see init); None leaves a setting as it is. A running
         start(), in any process, picks the new schedule up within a second or two."""
+        self._check_options(log_limit, copy_again_s)
         with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10):
             self._repair_move()
             p = self._pipeline()
             p.every_s = p.every_s if every_s is None else every_s
             p.retention_s = p.retention_s if retention_s is None else retention_s
             p.history_s = p.history_s if history_s is None else history_s
+            p.log_limit = log_limit or p.log_limit
+            p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
             check_schedule(p.every_s, p.retention_s, p.history_s)
             for table in p.tables:
                 iceberg.set_kept_metadata(self.settings, table, metadata_to_keep(p.every_s, p.retention_s))
             state.save(self.settings.warehouse, p)
         return p
+
+    def _check_options(self, log_limit: int | None, copy_again_s: float | None) -> None:
+        """Refuse options where they mean nothing."""
+        if copy_again_s is not None and self.source.LOGS_ALL_CHANGES:
+            raise CDCError(f"Tables replicated from {LABELS[self.settings.kind]} never have to be copied again")
+        if copy_again_s is not None and copy_again_s < 0:
+            raise CDCError("The time between two new copies can't be negative")
+        if log_limit is not None and not self.source.SAVES_LOG:
+            raise CDCError(f"The limit for the saved log isn't for {LABELS[self.settings.kind]}, which keeps its log itself")
+        if log_limit is not None and log_limit <= 0:
+            raise CDCError("The limit for the saved log must be above 0")
 
     # ---- moving to another folder
 
@@ -433,39 +543,79 @@ class CDC:
     def start(self, on_run=None) -> None:
         """Run every `every_s` seconds until stop() is called (from another thread or a signal handler) or
         another process calls background.stop(). A lost connection to the source or S3 is retried at the next interval; any
-        other error ends it. `on_run` is called with each result, or with the connection error."""
-        warehouse = self.settings.warehouse
-        self._pipeline()                                  # not set up: say so before taking the lock
+        other error ends it. `on_run` is called with each result, or with the error that will be retried.
+
+        A log that has to be saved here is saved all the time. If applying fails with an error that a retry doesn't solve, saving
+        goes on until stop(), so that nothing is lost meanwhile; the error is raised after that."""
+        warehouse, name = self.settings.warehouse, LABELS[self.settings.kind]
+        p = self._pipeline()                              # not set up: say so before taking the lock
         self._stop.clear()
         with state.runner(warehouse):
             state.clear_stop_request(warehouse)
-            self.logger.info("CDC started")
-            while not self._stopping():
-                began, wait_s = time.monotonic(), None
-                try:
-                    result = self.run_once()
-                except (*self.source.CONNECTION_ERRORS, ConnectionError) as e:
-                    self.logger.warning("can't reach %s, will retry: %s", LABELS[self.settings.kind], type(e).__name__)
-                    result = e
-                except S3Unavailable as e:
-                    self.logger.warning("%s. Will retry; until then %s keeps its log", e, LABELS[self.settings.kind])
-                    result = e
-                except state.Busy as e:                   # a manual snapshot, or doctor --apply
-                    self.logger.warning("%s", e)
-                    result, wait_s = e, BUSY_RETRY_S
-                if on_run:
-                    on_run(result)
-                self._wait_for_next(began, wait_s)
+            with self.source.collecting(self.settings, p, RUNNER_WAIT_S) as saving:
+                self.logger.info("CDC started")
+                self._told = set()
+                while not self._stopping():
+                    began, wait_s = time.monotonic(), None
+                    try:
+                        result = self.run_once()
+                    except (*self.source.CONNECTION_ERRORS, ConnectionError) as e:
+                        self.logger.warning("can't reach %s, will retry: %s", name, type(e).__name__)
+                        result = e
+                    except LogWaits as e:
+                        self.logger.warning("%s. Will retry", e)
+                        result = e
+                    except S3Unavailable as e:
+                        self.logger.warning("%s. Will retry; until then %s", e, "the changes are kept on this computer" if saving
+                                            else f"{name} keeps its log")
+                        result = e
+                    except state.Busy as e:                   # a manual snapshot, or doctor --apply
+                        self.logger.warning("%s", e)
+                        result, wait_s = e, BUSY_RETRY_S
+                    except Exception as e:
+                        if saving is None or not saving.alive or state.load(warehouse) is None:
+                            raise
+                        self._only_save(saving, e)
+                        raise
+                    if on_run:
+                        on_run(result)
+                    self._wait_for_next(began, wait_s, saving)
         self.logger.info("CDC stopped")
+
+    def _only_save(self, saving, error: Exception) -> None:
+        """After applying failed: go on saving the source's log here until stop(), or until that fails too."""
+        self.logger.error("Applying changes stopped: %s\nNew changes are still saved on this computer. When the problem is solved, stop "
+                          "this and start it again.", redact(str(error) or type(error).__name__, self.settings.dsn, self.settings.kind))
+        while not self._stopping() and saving.alive:
+            self._tell_warnings()
+            self._stop.wait(POLL_S)
+
+    def _warnings(self, p: state.Pipeline | None) -> dict[str, str]:
+        """What the user should know about the source's log and the copies."""
+        found = self.source.warnings(self.settings)
+        if p and p.out_of_date:
+            found |= out_of_date.warnings(p, time.time(), state.locked(self.settings.warehouse))
+        return found
+
+    def _tell_warnings(self) -> None:
+        """Log what the user should know: once, and again if it comes back."""
+        found = self._warnings(state.load(self.settings.warehouse))
+        for kind in found.keys() - self._told:
+            self.logger.warning("%s", found[kind])
+        self._told = set(found)
 
     def _stopping(self) -> bool:
         """Has this process or another one asked start() to end?"""
         return self._stop.is_set() or state.stop_requested(self.settings.warehouse)
 
-    def _wait_for_next(self, began: float, wait_s: float | None) -> None:
-        """Wait until the next capture is due, counted from `began`, but at least TURN_S. Follows changes to the schedule."""
+    def _wait_for_next(self, began: float, wait_s: float | None, saving) -> None:
+        """Wait until the next capture is due, counted from `began`, but at least TURN_S. Follows changes to the schedule. An
+        error if the log is no longer saved here (`saving`), with nothing left to apply."""
         turn_ends = time.monotonic() + TURN_S
         while not self._stopping():
+            self._tell_warnings()
+            if saving and saving.error:
+                raise CDCError(f"{saving.error}. {self._start_over() if self.source.status(self.settings, None, self._pipeline()).lost else ''}".strip())
             p = state.load(self.settings.warehouse)
             every_s = wait_s if wait_s is not None or p is None else p.every_s
             remaining = max(began + (every_s or 0), turn_ends) - time.monotonic()
@@ -491,14 +641,17 @@ class CDC:
         position is in its files, which can be in S3: without `look_in_tables` it is left empty."""
         p = self._pipeline()
         with self.source.connect(self.settings) as conn:
-            log = self.source.status(conn, p)
+            log = self.source.status(self.settings, conn, p)
             now, _ = self.source.current_position(conn)
+            behind = self.source.behind(conn, p, now)
         text = self.source.position_text
         return {"name": self.name, "slot": p.slot, "publication": p.publication, "format": p.format, "destination": p.destination,
                 "folder": p.folder or str(self.settings.warehouse),
-                "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s,
-                "server_position": text(now), "position": text(p.position), "behind_bytes": max(0, now - p.position),
-                "slot_state": log.state, "held_bytes": log.held_bytes or 0, "last_run": p.last_run,
+                "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s, "copy_again_s": p.copy_again_s,
+                "out_of_date": sorted(p.out_of_date),
+                "server_position": text(now), "position": text(p.position), "behind_bytes": behind,
+                "slot_state": log.state, "held_bytes": log.held_bytes or 0, "saved_bytes": log.saved_bytes, "limit_bytes": log.limit_bytes,
+                "warnings": list(self._warnings(p).values()), "last_run": p.last_run,
                 "last_error": p.last_error, "move": self._move_under_way(), "running": state.runner_active(self.settings.warehouse),
                 "tables": {t: self._shown_position(t) if look_in_tables else "" for t in p.tables}}
 

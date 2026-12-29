@@ -1,0 +1,508 @@
+"""MySQL's changes reach the Iceberg copies exactly, whatever is interrupted (cdc/ with sources/mysql/log.py and messages.py).
+
+The tests with a server need a disposable MySQL, see test_mysql_first_copy.py.
+"""
+
+import os
+import random
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+pymysql = pytest.importorskip("pymysql")
+pytest.importorskip("pymysqlreplication")
+
+import test_mysql_values as values  # noqa: E402
+from s3_server import URL as S3_URL  # noqa: E402
+from s3_server import s3_folder  # noqa: E402
+from test_mysql_collector import until  # noqa: E402
+from test_mysql_first_copy import DB, TABLES, Writers, copied, database, needs_mysql, rows_of  # noqa: E402
+
+from pg2lake.cdc import CDC, CDCError, change_log, iceberg, replications, state  # noqa: E402
+from pg2lake.cdc.main import S3Unavailable  # noqa: E402
+from pg2lake.cli.main import main  # noqa: E402
+from pg2lake.connection.config import make_settings, to_environment  # noqa: E402
+from pg2lake.sources.changes import LogWaits  # noqa: E402
+from pg2lake.sources.mysql import binlog, collector, log, messages, spool, statements  # noqa: E402
+from pg2lake.verify.rowcheck import MATCHED, RowCheck  # noqa: E402
+
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
+
+# ---------------------------------------------------------------- without a server
+
+@pytest.mark.parametrize("sql, expected", [
+    ("TRUNCATE orders", ("truncate", ["orders"])), ("truncate table `shop`.`Orders` /* xid=9 */", ("truncate", ["orders"])),
+    ("TRUNCATE other.orders", None), ("TRUNCATE orders_old", None),
+    ("ALTER TABLE orders ADD c INT", "stop"), ("ALTER TABLE orders ADD COLUMN (c INT, d INT)", "stop"),
+    ("/* tool */ ALTER TABLE shop . orders DROP c", "stop"), ("ALTER TABLE orders ADD INDEX (v), MODIFY v BIGINT", "stop"),
+    ("ALTER TABLE orders ADD `index` INT", "stop"), ("ALTER TABLE orders ADD v2 INT COMMENT 'a, ADD INDEX (x)'", "stop"),
+    ("ALTER TABLE orders DROP PRIMARY KEY, ADD PRIMARY KEY (v)", "stop"), ("ALTER TABLE orders ADD CONSTRAINT p PRIMARY KEY (v)", "stop"),
+    ("ALTER TABLE orders RENAME TO gone", "stop"), ("ALTER TABLE new RENAME TO orders", "stop"), ("ALTER TABLE new RENAME AS shop.orders", "stop"),
+    ("ALTER TABLE orders ENGINE=MyISAM", "stop"), ("ALTER TABLE orders EXCHANGE PARTITION p WITH TABLE x", "stop"),
+    ("ALTER TABLE orders CONVERT TO CHARACTER SET latin1", "stop"), ("ALTER TABLE orders RENAME COLUMN v TO w", "stop"),
+    ("ALTER TABLE orders ADD INDEX i (v, id), ADD UNIQUE KEY (v), ALGORITHM=INPLACE, LOCK=NONE", None),
+    ("ALTER TABLE orders ADD CONSTRAINT `a b` FOREIGN KEY (v) REFERENCES items (id) ON DELETE CASCADE", None),
+    ("ALTER TABLE orders ENGINE = InnoDB", None), ("ALTER TABLE orders COMMENT = 'DROP v, x'", None), ("ALTER TABLE orders AUTO_INCREMENT=9", None),
+    ("ALTER TABLE orders ALTER COLUMN v SET DEFAULT 3", None), ("ALTER TABLE orders DROP INDEX i, RENAME INDEX a TO b", None),
+    ("ALTER TABLE items2 ADD orders INT", None), ("ALTER TABLE other.orders ADD c INT", None),
+    ("DROP TABLE IF EXISTS a, `orders`", "stop"), ("DROP TABLE `a``orders`", None), ("DROP /*!40005 TEMPORARY */ TABLE IF EXISTS `orders`", None),
+    ("RENAME TABLE orders TO _old, _new TO orders", "stop"), ("DROP DATABASE shop", "stop"), ("DROP DATABASE IF EXISTS `shop`", "stop"),
+    ("DROP DATABASE orders", None), ("CREATE TABLE IF NOT EXISTS orders (id INT)", None), ("CREATE INDEX i ON orders (v)", None),
+    ("DROP INDEX i ON orders", None), ("ANALYZE TABLE orders", None), ("CREATE DEFINER=`a`@`b` TRIGGER t AFTER INSERT ON orders FOR EACH ROW SET @a = 1", None),
+    ("CREATE ALGORITHM=UNDEFINED VIEW w AS SELECT * FROM orders", None), ("INSERT INTO orders VALUES (1)", "stop"),
+    ("UPDATE items SET v = 1", "stop"), ("LOAD DATA INFILE 'x' INTO TABLE orders", "stop"), ("BEGIN", None)])
+def test_what_a_statement_does(sql, expected):
+    """It empties a table, changes one in a way that can't be repeated, or leaves it alone."""
+    found = statements.effect(sql, "shop", "shop", {"orders", "items"})
+    assert (found and found[0]) == expected if expected in ("stop", None) else found == expected
+
+
+def test_a_place_beyond_4_gb():
+    """An event only has the last 32 bits of its place."""
+    event = SimpleNamespace(end=50, size=100)
+    assert messages._place((7 << 40) + (1 << 32) - 60, event) == (7 << 40) + (1 << 32) - 50
+    assert messages._place((7 << 40) + 4, SimpleNamespace(end=104, size=100)) == (7 << 40) + 4
+
+
+def event(kind, body, end):
+    """An event as MySQL sends it, without a checksum."""
+    return binlog.Event(binlog.HEADER.pack(9, kind, 1, 19 + len(body), end, 0) + body)
+
+
+def query(sql, end):
+    """A statement run in the database shop."""
+    return event(binlog.QUERY, bytes(8) + bytes([4]) + bytes(4) + b"shop\0" + sql, end)
+
+
+def test_a_logged_transaction_that_was_undone(tmp_path):
+    """MySQL can log one that ends with ROLLBACK. Its rows are not kept, and don't end up in the next transaction."""
+    into = spool.Spool(tmp_path, 1 << 40 | 4)
+    into.new_file(spool.Head("server", "binlog", 1 << 40 | 4, 1 << 40 | 4, 1, "00"))
+    owner = SimpleNamespace(settings=SimpleNamespace(schema="shop"), tables={"orders"}, tick=lambda *_: None, check_room=lambda *_: None)
+    reader, at = collector._Reader(owner, into, 1, 4), 4
+    named = bytes(8) + b"\x04shop\0\x06orders\0"
+    for number, last in ((1, b"ROLLBACK"), (2, b"COMMIT")):
+        for make in (lambda end: event(33, b"", end), lambda end: query(b"BEGIN", end), lambda end: event(binlog.TABLE_MAP, named, end),
+                     lambda end: event(30, bytes(8) + b"row %d" % number, end), lambda end: query(last, end)):
+            at += make(0).size
+            reader.take(make(at))
+    into.flush()
+    found = [[raw[19 + 8:] for raw in events if raw[4] == 30] for _, end, events in spool.transactions(tmp_path) if end.commit < end.end]
+    assert found == [[b"row 2"]] and into.position == 1 << 40 | at
+
+
+def test_a_limit_for_a_log_that_is_not_saved_here(tmp_path):
+    """Postgres keeps its log itself. Nothing is asked of the server."""
+    postgres = CDC(make_settings("postgresql://me@localhost:1/x", home=tmp_path))
+    with pytest.raises(CDCError, match="keeps its log itself"):
+        postgres.configure(log_limit=5)
+
+
+# ---------------------------------------------------------------- with a server
+
+@pytest.fixture
+def db(tmp_path):
+    """The test database and its replication, not set up yet."""
+    with database("REPEATABLE-READ", tmp_path) as cursor:
+        cursor.cdc = CDC(cursor.settings)
+        yield cursor
+
+
+def same(db, tables=TABLES):
+    """Every row of the copies is what MySQL has, compared in two ways."""
+    for table in tables:
+        if table in TABLES:
+            assert copied(db.settings, table) == rows_of(db, table), table
+        with RowCheck(db.settings, table) as check:
+            assert check.check("iceberg")[0] == MATCHED, table
+
+
+def running(cdc):
+    """start() in a thread; its `error` is what it ended with."""
+    def run():
+        """Keep the error."""
+        try:
+            cdc.start(lambda result: thread.results.append(result))
+        except Exception as error:
+            thread.error = error
+    thread = threading.Thread(target=run, daemon=True)
+    thread.results, thread.error = [], None
+    thread.start()
+    return thread
+
+
+@needs_mysql
+def test_changes_arrive_while_others_write(db, monkeypatch):
+    """Rounds of a few changes, over several files of ours and of MySQL."""
+    monkeypatch.setattr(messages, "ROUND_CHANGES", 1000), monkeypatch.setattr(spool, "FILE_BYTES", 20_000)
+    with Writers():
+        db.cdc.init(TABLES, every_s=0.2)
+        thread = running(db.cdc)
+        for _ in range(3):
+            time.sleep(0.8)
+            db.execute("FLUSH BINARY LOGS")
+    until(lambda: len(thread.results) > 2, 60)
+    db.cdc.stop(), thread.join()
+    assert thread.error is None and db.cdc.run_once()["held_bytes"] == 0
+    same(db)
+    assert len(spool.files(collector.folder(db.settings.warehouse))) <= 2           # what was applied is deleted
+
+
+@needs_mysql
+def test_killed_again_and_again(db):
+    """`cdc run` is killed at random moments."""
+    r = random.Random(3)
+    code = "import sys; from pg2lake.cli.main import main; main(['cdc', 'run'])"
+    environment = {**os.environ, **to_environment(db.settings), "PG2LAKE_HOME": str(db.home)}
+    with Writers():
+        db.cdc.init(TABLES, every_s=0.1)
+        position = lambda: state.load(db.settings.warehouse).position  # noqa: E731
+        before, moved = position(), 0
+        for number in range(6):
+            process = subprocess.Popen([sys.executable, "-c", code], env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            until(lambda: collector.active(db.settings.warehouse), 30)
+            if number % 2:                           # else it can be killed each time before it saved anything
+                until(lambda: position() > before, 60)
+            time.sleep(r.uniform(0, 3))
+            process.send_signal(signal.SIGKILL)
+            said = process.communicate()[0].decode()
+            now = position()
+            moved, before = moved + (now > before), now
+    assert moved >= 3, said
+    db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+@pytest.mark.parametrize("step", ["apply", "confirm", "save"])
+def test_an_error_between_the_steps(db, monkeypatch, step):
+    """One table is ahead of the others, or of the plan: nothing is applied twice."""
+    db.cdc.init(TABLES)
+    with Writers(2):
+        time.sleep(0.3)
+    calls = []
+
+    def fails(original):
+        """Once, at the second call."""
+        def wrapped(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("cut")
+            return original(*args, **kwargs)
+        return wrapped
+    where, name = {"apply": (iceberg, "apply"), "confirm": (log, "confirm"), "save": (state, "save")}[step]
+    monkeypatch.setattr(messages, "ROUND_CHANGES", 100)
+    monkeypatch.setattr(where, name, fails(getattr(where, name)))
+    with pytest.raises(RuntimeError, match="cut"):
+        db.cdc.run_once()
+    db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+def test_every_type_arrives(db):
+    """Random rows of every type, inserted, changed and deleted after the first copy, with a key and without one."""
+    names = [f"c{i}" for i in range(len(values.TYPES))]
+    columns = ", ".join(f"{n} {t}" for n, t in zip(names, values.TYPES))
+    db.execute("SET sql_mode = '', time_zone = '+00:00'")
+    for table, key in (("every", " PRIMARY KEY"), ("every2", "")):
+        db.execute(f"CREATE TABLE {table} (id INT{key}, {columns}, twice BIGINT AS (id * 2) VIRTUAL) CHARACTER SET utf8mb4")
+
+    def write(table, ids):
+        """New rows."""
+        for i in ids:
+            row = [None if values.R.random() < 0.05 else make() for make in values.TYPES.values()]
+            db.execute(f"INSERT INTO {table} (id, {', '.join(names)}) VALUES (%s{', %s' * len(names)})", [i, *row])
+
+    for table in ("every", "every2"):
+        write(table, range(100))
+    db.cdc.init(["every", "every2"])
+    for table in ("every", "every2"):
+        write(table, range(100, 250))
+        for i in range(0, 250, 3):
+            row = [None if values.R.random() < 0.05 else make() for make in values.TYPES.values()]
+            db.execute(f"UPDATE {table} SET {', '.join(f'{n} = %s' for n in names)} WHERE id = %s", [*row, i])
+        db.execute(f"DELETE FROM {table} WHERE id % 7 = 0")
+    done = db.cdc.run_once()["tables"]
+    assert done["every"]["changes"] == done["every2"]["changes"] > 250
+    same(db, ["every", "every2"])
+
+
+@needs_mysql
+def test_the_change_log(db):
+    """Before and after, the time to the microsecond, and TRUNCATE."""
+    db.cdc.init(TABLES)
+    db.execute("UPDATE orders SET v = 7 WHERE id = -3")
+    db.execute("DELETE FROM `no key` WHERE id = -4")
+    db.execute("SELECT UNIX_TIMESTAMP(SYSDATE(6))")
+    now = float(db.fetchone()[0])
+    db.execute("UPDATE orders SET id = 900 WHERE id = -5")
+    db.execute(f"TRUNCATE TABLE {DB}.items")
+    db.execute("INSERT INTO items VALUES (1, 2)")
+    db.cdc.run_once()
+    same(db)
+    newest, first = change_log.read(db.settings, "orders")
+    assert (first.operation, first.before["v"], first.after["v"]) == ("update", "3", "7") and first.raw_message
+    assert newest.old_key == {"id": "-5"} and newest.key == {"id": "900"} and abs(newest.committed_at.timestamp() - now) < 1
+    assert newest.committed_at.microsecond and first.lsn < first.commit_lsn < newest.lsn
+    assert [c.operation for c in change_log.read(db.settings, "items")] == ["insert", "truncate"]
+    assert change_log.read(db.settings, "no key")[0].before == {"id": "-4", "v": "4"}
+
+
+@needs_mysql
+def test_harmless_statements(db):
+    """What an administrator does every day doesn't stop replication."""
+    db.cdc.init(TABLES)
+    for sql in ("ALTER TABLE orders ADD INDEX i (v), COMMENT = 'x'", "CREATE INDEX j ON items (v)", "ANALYZE TABLE orders", "OPTIMIZE TABLE items",
+                "CREATE TABLE IF NOT EXISTS orders (id INT)", "CREATE TABLE orders_old (id INT)", "ALTER TABLE orders_old ADD c INT",
+                "CREATE TRIGGER t BEFORE INSERT ON orders FOR EACH ROW SET NEW.v = 5", "INSERT INTO orders VALUES (1, 1)",
+                "CREATE TEMPORARY TABLE items (x INT)", "DROP TEMPORARY TABLE items", "DROP TABLE orders_old"):
+        db.execute(sql)
+    db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+@pytest.mark.parametrize("changes, message", [
+    (["ALTER TABLE orders ADD c INT"], "added c"),
+    (["ALTER TABLE orders DROP v", "ALTER TABLE orders ADD v INT"], "changed with ALTER TABLE"),       # looks the same afterwards
+    (["RENAME TABLE orders TO gone", "CREATE TABLE orders LIKE gone"], "changed with RENAME TABLE"),
+    (["ALTER TABLE `no key` ADD PRIMARY KEY (id)"], "primary key"),
+    (["XA START 'a'", "INSERT INTO orders VALUES (1, 1)", "XA END 'a'", "XA PREPARE 'a'", "XA COMMIT 'a'"], "distributed"),
+    (["SET binlog_format = 'STATEMENT'", "INSERT INTO orders VALUES (1, 1)", "SET binlog_format = 'ROW'"], "changed with INSERT")])
+def test_what_stops_replication(db, changes, message):
+    """The copy stays as it was before, and the reason says what to do."""
+    db.cdc.init(TABLES)
+    db.execute("INSERT INTO items VALUES (1, 1)")
+    db.cdc.run_once()
+    before = copied(db.settings, "orders")
+    for sql in changes:
+        db.execute(sql)
+    for _ in range(2):
+        with pytest.raises(CDCError, match=message) as error:
+            db.cdc.run_once()
+    assert "cdc init" in str(error.value) and copied(db.settings, "orders") == before
+    assert message in db.cdc.status()["last_error"]["message"]
+    db.cdc.drop()
+    db.cdc.init(TABLES, replace=True)
+    db.execute("INSERT INTO items VALUES (2, 2)")
+    db.cdc.run_once()
+    with RowCheck(db.settings, "orders") as check:
+        assert check.check("iceberg")[0] == MATCHED
+
+
+@needs_mysql
+def test_transactions_that_do_not_count(db):
+    """Undone ones, also when a table that can't undo made MySQL log them; and an XA transaction in one step, which does count."""
+    db.execute("SELECT @@enforce_gtid_consistency")
+    mixed = db.fetchone()[0] == "OFF"                # else MySQL itself refuses such a transaction
+    db.execute("CREATE TABLE old (id INT) ENGINE = MyISAM")
+    db.cdc.init(TABLES)
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    if mixed:
+        for sql in ("BEGIN", "INSERT INTO orders VALUES (2, 2)", "INSERT INTO old SELECT id FROM orders", "ROLLBACK"):
+            db.execute(sql)
+    db.execute("BEGIN"), db.execute("INSERT INTO orders VALUES (3, 3)"), db.execute("ROLLBACK")
+    for sql in ("XA START 'b'", "INSERT INTO orders VALUES (4, 4)", "XA END 'b'", "XA COMMIT 'b' ONE PHASE"):
+        db.execute(sql)
+    db.cdc.run_once()
+    same(db)
+    assert (4, 4) in copied(db.settings, "orders") and (2, 2) not in copied(db.settings, "orders")
+
+
+@needs_mysql
+def test_a_savepoint(db):
+    """What was undone within a transaction doesn't arrive, also when it changed a table that can't undo."""
+    db.execute("SELECT @@enforce_gtid_consistency")
+    mixed = db.fetchone()[0] == "OFF"
+    db.execute("CREATE TABLE old (id INT) ENGINE = MyISAM")
+    db.cdc.init(TABLES)
+    for sql in ("BEGIN", "INSERT INTO orders VALUES (1, 1)", "SAVEPOINT orders", "INSERT INTO orders VALUES (2, 2)",
+                *(["INSERT INTO old SELECT id FROM orders"] if mixed else []), "ROLLBACK TO orders", "COMMIT"):
+        db.execute(sql)
+    db.cdc.run_once()
+    same(db)
+    assert (1, 1) in copied(db.settings, "orders")
+
+
+@needs_mysql
+def test_saving_goes_on_when_applying_fails(db, monkeypatch):
+    """Nothing is lost meanwhile, and after the problem is solved everything arrives."""
+    db.cdc.init(TABLES, every_s=0.2)
+    apply = iceberg.apply
+    monkeypatch.setattr(iceberg, "apply", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("broken")))
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    thread = running(db.cdc)
+    until(lambda: (state.load(db.settings.warehouse).last_error or {}).get("message") == "broken")
+    db.execute("INSERT INTO orders VALUES (2, 2)")
+    db.execute("FLUSH BINARY LOGS")                  # it has to see that the file has ended: later it couldn't know that nothing is missing
+    end = log.position(*log.replication.log_end(db.connection))
+    until(lambda: collector.status(db.settings.warehouse).position >= end)
+    time.sleep(1.1)
+    assert thread.is_alive() and replications.listing(db.settings)[0][0].status == replications.FAILED
+    db.cdc.stop(), thread.join()
+    assert str(thread.error) == "broken"
+    db.execute("PURGE BINARY LOGS BEFORE NOW()")     # MySQL no longer has them
+    db.execute("SHOW BINARY LOGS")
+    assert len(db.fetchall()) == 1
+    monkeypatch.setattr(iceberg, "apply", apply)
+    db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+def test_changes_during_a_long_first_copy(db, monkeypatch):
+    """MySQL deletes its log before the copying ends."""
+    write = iceberg.formats.write
+
+    def slow(*args, **kwargs):
+        """Meanwhile, others write and the log is deleted."""
+        db.execute("INSERT INTO orders VALUES (%s, 1)", [time.time_ns() % 10**9])
+        end = log.position(*log.replication.log_end(db.connection))
+        until(lambda: collector.status(db.settings.warehouse).position >= end)
+        db.execute("FLUSH BINARY LOGS"), db.execute("PURGE BINARY LOGS BEFORE NOW()")
+        return write(*args, **kwargs)
+    monkeypatch.setattr(iceberg.formats, "write", slow)
+    db.cdc.init(TABLES)
+    time.sleep(1.1)
+    db.cdc.run_once()
+    same(db)
+    assert len(copied(db.settings, "orders")) == 203
+
+
+@needs_mysql
+def test_a_log_that_was_deleted(db):
+    """Replication stops, says so in every place, and never copies again by itself."""
+    db.cdc.init(TABLES)
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    db.execute("FLUSH BINARY LOGS")
+    time.sleep(1.1)
+    db.execute("PURGE BINARY LOGS BEFORE NOW()")
+    db.execute("INSERT INTO orders VALUES (2, 2)")
+    for _ in range(2):
+        with pytest.raises(CDCError, match="Changes are missing.*cdc init"):
+            db.cdc.run_once()
+    thread = running(db.cdc)
+    thread.join(20)
+    assert "Changes are missing" in str(thread.error)
+    assert any("Changes are missing" in w for w in db.cdc.status()["warnings"])
+    assert replications.listing(db.settings)[0][0].status == replications.LOST and len(copied(db.settings, "orders")) == 200
+    db.cdc.drop(), db.cdc.init(TABLES, replace=True), db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+def test_a_full_disk_limit_is_freed_by_applying(db):
+    """One transaction takes nearly all of it. After it was applied there is room again, and nothing is missing."""
+    db.execute("CREATE TABLE big (id INT PRIMARY KEY, t LONGTEXT)")
+    db.cdc.init([*TABLES, "big"], log_limit=2_000_000, every_s=0.3)
+    db.execute("INSERT INTO big VALUES (1, REPEAT('x', 1900000))")
+    db.execute("INSERT INTO big VALUES (2, REPEAT('y', 1000000))")
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    db.cdc.run_once()
+    same(db, [*TABLES, "big"])
+    db.execute("INSERT INTO big VALUES (3, REPEAT('z', 12000000))")             # more than the limit
+    with pytest.raises(LogWaits, match="limit.*must be raised"):
+        db.cdc.run_once()
+    thread = running(db.cdc)
+    until(lambda: any("must be raised" in w for w in CDC(db.settings).status()["warnings"]))
+    db.cdc.configure(log_limit=20_000_000)                                      # while it runs
+    until(lambda: len(copied_ids(db)) == 3)
+    db.cdc.stop(), thread.join()
+    assert thread.error is None
+    same(db, [*TABLES, "big"])
+
+
+def copied_ids(db):
+    """The keys in the copy of `big`."""
+    with RowCheck(db.settings, "big", targets={"iceberg"}) as check:
+        return check.con.execute("SELECT id FROM iceberg.big").fetchall()
+
+
+@needs_mysql
+def test_a_manual_snapshot_while_it_runs(db):
+    """It uses what the running process saves. Removing the replication ends that process, and deletes the saved log."""
+    db.cdc.init(TABLES, every_s=60)
+    thread = running(db.cdc)
+    until(lambda: thread.results)
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    assert [change.after.values for _, change in CDC(db.settings).pending()] == [["1", "1"]]
+    assert CDC(db.settings).snapshot("x").changes == 1
+    same(db)
+    db.cdc.configure(every_s=0.5)
+    CDC(db.settings).drop()
+    thread.join(20)
+    assert "not set up" in str(thread.error) and not collector.folder(db.settings.warehouse).exists()
+
+
+@needs_mysql
+def test_the_command_line(db, capsys, monkeypatch):
+    """Every action says what it did, in words that fit MySQL."""
+    for name, value in {**to_environment(db.settings), "PG2LAKE_HOME": str(db.home)}.items():
+        monkeypatch.setenv(name, value)
+
+    def run(*arguments):
+        """What it prints."""
+        main(["cdc", *arguments])
+        return capsys.readouterr().out
+    assert "✓ binlog: on" in run("check", *TABLES)
+    out = run("init", *TABLES, "--log-limit", "3GB")
+    assert "Now keep `pg2lake cdc run` running" in out and "Postgres" not in out
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    out = run("status")
+    assert "3.0 GB they may" in out and "nothing is saved or applied" in out and "slot" not in out and "Postgres" not in out
+    assert "✓ orders: 1 change" in run("run", "--once")
+    assert "4.0 GB" in run("set", "--log-limit", "4GB") and state.load(db.settings.warehouse).log_limit == 4 << 30
+    assert "insert" in run("changes", "orders") and "transaction" not in run("changes", "orders")
+    assert "main" in run("list")
+    db.execute("SET sql_log_bin = 0"), db.execute("SET sql_log_bin = 1")
+    try:
+        run("run", "--once")
+        assert "⚠ Someone turned logging off" in run("status")
+    finally:
+        db.execute("TRUNCATE performance_schema.events_statements_summary_by_digest")
+    assert "Deleted the changes" in run("drop")
+
+
+@needs_mysql
+def test_a_wrong_password_ends_it(db, monkeypatch):
+    """Trying again and again could lock the account."""
+    db.cdc.init(TABLES, every_s=0.1)
+    db.cdc.settings = replace(db.settings, dsn=re.sub(r"password='?[^' ]*'?", "password=wrong-password", db.settings.dsn))
+    assert db.cdc.settings.dsn != db.settings.dsn
+    thread = running(db.cdc)
+    thread.join(20)
+    assert "doesn't let pg2lake in" in str(thread.error)
+
+
+@needs_mysql
+@pytest.mark.skipif(not S3_URL, reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
+def test_to_s3(db, monkeypatch):
+    """While S3 is away, the changes are saved on this computer, and MySQL can delete its own."""
+    db.cdc.init(TABLES, folder=s3_folder(monkeypatch), every_s=0.3)
+    apply = iceberg.apply
+    away = []
+    monkeypatch.setattr(iceberg, "apply", lambda *a, **k: (_ for _ in ()).throw(S3Unavailable("S3 is away")) if away else apply(*a, **k))
+    thread = running(db.cdc)
+    with Writers(2):
+        until(lambda: thread.results)
+        away.append(1)
+        until(lambda: isinstance(thread.results[-1], S3Unavailable))
+        time.sleep(1.2)
+        db.execute("FLUSH BINARY LOGS")
+    end = log.position(*log.replication.log_end(db.connection))
+    until(lambda: collector.status(db.settings.warehouse).position >= end)
+    db.execute("FLUSH BINARY LOGS"), db.execute("PURGE BINARY LOGS BEFORE NOW()")
+    away.clear()
+    until(lambda: state.load(db.settings.warehouse).position >= end)
+    db.cdc.stop(), thread.join()
+    assert thread.error is None
+    same(db)

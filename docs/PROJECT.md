@@ -39,7 +39,7 @@ Plain Postgres → Iceberg export is a crowded space. Three things are meant to 
 | Python API, CLI, Streamlit UI | Working |
 | MySQL / MariaDB source | Convert, register, verify and storage; no live queries or benchmarks |
 | PyPI release | Not published; no licence chosen |
-| CDC | Postgres → Iceberg, on local disk or in S3, works from the UI, CLI and Python, several per connection ([cdc.md](cdc.md)); no MySQL |
+| CDC | Postgres → Iceberg, on local disk or in S3, works from the UI, CLI and Python, several per connection ([cdc.md](cdc.md)). MySQL → Iceberg from the CLI and Python, not finished: see [cdc.md](cdc.md#mysql) |
 
 Every copy today is a **full copy**. There is no incremental refresh: `sync` reads the whole table again.
 
@@ -315,6 +315,8 @@ These need a server, and are skipped without one:
 | `test_mysql_first_copy.py` (the first copy plus the binlog after it is what MySQL has, while others write; both isolation levels) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
 | `test_mysql_collector.py` (saving MySQL's log: killed and cut off at random, silent connections, a deleted, reset or shortened log, a full disk, large transactions) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
+| `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
+| `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
@@ -395,14 +397,15 @@ names looked the same). The note now also holds the connection's id.
 ## 16. Not built yet
 
 - **Release:** publish to PyPI.
-- **CDC** to Google Cloud Storage, from MySQL, and for formats other than Iceberg; see section 17.
+- **CDC** to Google Cloud Storage, and for formats other than Iceberg; see section 17.
 - **More of S3:** Delta tables there, Iceberg from a converted copy, reading with ClickHouse and Spark, and Vortex. Then Google Cloud Storage and
   Snowflake.
 - **Benchmarks on object storage:** needed to show whether the doctor's fixes make queries faster.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
-  values from MySQL's binlog, the checks before setup, the first copy at one exact moment, and saving the log on this computer.
+  replication from MySQL on the command line and in Python. Missing: the pages, `verify`, and
+  starting again after a restart (K29).
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
 - **Doctor for Delta**, and automatic or scheduled maintenance.
 - A full type-mapping report.

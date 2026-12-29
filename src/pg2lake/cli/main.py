@@ -11,6 +11,7 @@ import sys
 
 from .. import sources
 from ..connection.config import describe
+from ..sources import logs
 from . import bench, cdc, config, convert, doctor, overview, query, s3, ui, verify
 from .common import CONNECTION, get_settings
 
@@ -61,10 +62,13 @@ def main(argv: list[str] | None = None) -> None:
     except (ValueError, FileNotFoundError, ConnectionError, ImportError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
-    except psycopg.OperationalError as e:
+    except Exception as e:
         s = get_settings()
+        if not isinstance(e, (psycopg.OperationalError, *(logs.of(s).CONNECTION_ERRORS if s.kind == "mysql" else ()))):
+            raise
         label = sources.LABELS.get(s.kind, s.kind)
-        print(f"error: can't reach {label} at {describe(s)}: {str(e).strip().splitlines()[0]}\n"
+        reason = str(e.args[-1] if s.kind == "mysql" and e.args else e).strip().splitlines()[0]
+        print(f"error: can't reach {label} at {describe(s)}: {reason}\n"
               "Pass --url postgresql://user@host:5432/dbname (and -W to type the password).", file=sys.stderr)
         sys.exit(2)
     finally:

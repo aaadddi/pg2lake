@@ -34,8 +34,7 @@ from test_mysql_first_copy import (  # noqa: E402
 )
 
 from pg2lake.cdc import CDC, state  # noqa: E402
-from pg2lake.sources import logs  # noqa: E402
-from pg2lake.sources.mysql import binlog, collector, log, replication, row_values, spool  # noqa: E402
+from pg2lake.sources.mysql import binlog, collector, replication, row_values, spool  # noqa: E402
 from pg2lake.sources.mysql.collector import COLLECTING, CONNECTING, FULL, STOPPED, Collector, LogLost, NeedsHelp  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -57,9 +56,16 @@ def filled(folder, count=5):
     return s
 
 
+def read(folder, after=0):
+    """(Head, event) for each saved event, and (Head, End) after each transaction."""
+    for head, end, events in spool.transactions(folder, after):
+        yield from ((head, raw) for raw in events)
+        yield head, end
+
+
 def ends(folder, after=0):
     """Where the transactions that can be read end."""
-    return [item.end for _, item in spool.read(folder, after) if isinstance(item, spool.End)]
+    return [item.end for _, item in read(folder, after) if isinstance(item, spool.End)]
 
 
 def test_every_place_a_crash_can_cut_the_file(tmp_path):
@@ -86,7 +92,7 @@ def test_reading_from_a_place(tmp_path):
     s = filled(tmp_path)
     s.add(b"not complete"), s._file.flush()
     assert ends(tmp_path) == [110, 120, 130, 140, 150] and ends(tmp_path, 130) == [140, 150] and ends(tmp_path, 150) == []
-    assert [i for _, i in spool.read(tmp_path, 140) if isinstance(i, bytes)] == [b"first 5", b"second 5"]
+    assert [i for _, i in read(tmp_path, 140) if isinstance(i, bytes)] == [b"first 5", b"second 5"]
     s.discard()
     s.skip(170, 170), s.flush(9)
     assert ends(tmp_path, 150) == [170] and s.saved == 170
@@ -107,7 +113,7 @@ def test_damage_is_found(tmp_path):
     changed[changed.index(b"second 3")] ^= 1
     first.write_bytes(changed)
     with pytest.raises(ValueError, match="damaged"):
-        list(spool.read(tmp_path))
+        list(read(tmp_path))
     assert spool.Spool(tmp_path, 100).position == 120 and spool.files(tmp_path) == [first]
     for path, data in kept.items():
         path.write_bytes(data)
@@ -157,11 +163,11 @@ NOW = 1_800_000_000
     ({"state": FULL, "message": "The disk is full", "bytes": 100}, ["The disk is full", "goes on by itself"]),
     ({"current_at": NOW - 4 * 86400}, ["may be lost soon", "4 days"]), ({"current_at": NOW - 6 * 86400}, ["very soon"]),
     ({"state": STOPPED, "message": "MySQL deleted its log", "lost": True}, ["MySQL deleted its log"]),
-    ({"hidden_at": NOW - 5}, ["sql_log_bin", "Run verify"]), ({"settings": "binlog_format is MIXED"}, ["binlog_format is MIXED"])])
+    ({"hidden_at": NOW - 5}, ["sql_log_bin", "copy the tables again"]), ({"settings": "binlog_format is MIXED"}, ["binlog_format is MIXED"])])
 def test_warnings(change, expected):
     """What is wrong, and nothing when all is well. No forecast of when it will be full."""
     s = collector.Status(COLLECTING, NOW - 9999, NOW, 1, 100, current_at=NOW - 1, retention_s=7 * 86400)
-    found = " ".join(collector.warnings(replace(s, **change), NOW))
+    found = " ".join(collector.warnings(replace(s, **change), NOW).values())
     assert all(text in found for text in expected) and bool(found) == bool(expected) and "full in" not in found
 
 
@@ -177,9 +183,8 @@ def until(condition, seconds=20):
 
 
 @pytest.fixture
-def ready(tmp_path, monkeypatch):
+def ready(tmp_path):
     """The test database with the first copy made. `plan` is the replication, `end()` the end of MySQL's log."""
-    monkeypatch.setitem(logs.LOGS, "mysql", log)
     with database("REPEATABLE-READ", tmp_path) as db:
         yield from _ready(db)
 
@@ -190,6 +195,7 @@ def _ready(db):
     db.plan = state.load(db.settings.warehouse)
     db.end = lambda: binlog.position(*replication.log_end(db.connection))
     db.folder = collector.folder(db.settings.warehouse)
+    spool.delete(db.folder)                          # what was saved during the copy: here every test begins with nothing
     db.running = []
 
     def collect(settings=db.settings, **options):
@@ -206,7 +212,7 @@ def _ready(db):
 def caught_up(db):
     """Wait until everything that is in MySQL's log now is saved."""
     end = db.end()
-    until(lambda: (s := collector.status(db.settings.warehouse)) and s.position >= end)
+    until(lambda: (s := collector.status(db.settings.warehouse)) and s.state == COLLECTING and s.position >= end)
 
 
 def replayed(db):
@@ -214,7 +220,7 @@ def replayed(db):
     copies = {t: Counter(copied(db.settings, t)) for t in TABLES}
     decoder = description = None
     changes, last = [], db.plan.position
-    for head, item in spool.read(db.folder, db.plan.position):
+    for head, item in read(db.folder, db.plan.position):
         if head.description != description:
             description, decoder = head.description, row_values.Decoder(bytes.fromhex(head.description))
         if isinstance(item, spool.End):
@@ -339,7 +345,11 @@ def test_lost_connections(ready):
             until(lambda: getattr(c, "status", None) and c.status.state == COLLECTING)
             ready.execute("SELECT id FROM information_schema.processlist WHERE command LIKE 'Binlog Dump%'")
             for number, in ready.fetchall():
-                ready.execute(f"KILL {number}")
+                try:
+                    ready.execute(f"KILL {number}")
+                except pymysql.err.OperationalError as error:          # an earlier one that ended just now
+                    if error.args[0] != pymysql.constants.ER.NO_SUCH_THREAD:
+                        raise
             until(lambda: c.status.state == CONNECTING)
     same(ready)
     assert c.error is None
@@ -508,8 +518,8 @@ def test_what_is_kept(ready):
     caught_up(ready)
     data = b"".join(p.read_bytes() for p in spool.files(ready.folder))
     assert b"not for the spool" not in data and b"secret" not in data and b"orders@h" not in data and b"`orders`@`h`" not in data
-    kinds = [item[4] for _, item in spool.read(ready.folder) if isinstance(item, bytes)]
-    text = [bytes(item) for _, item in spool.read(ready.folder) if isinstance(item, bytes) and item[4] == binlog.QUERY]
+    kinds = [item[4] for _, item in read(ready.folder) if isinstance(item, bytes)]
+    text = [bytes(item) for _, item in read(ready.folder) if isinstance(item, bytes) and item[4] == binlog.QUERY]
     assert binlog.XA_PREPARE in kinds and sum(b"XA COMMIT" in t for t in text) == 1
     assert sum(b"ADD INDEX by_v" in t for t in text) == 1 and sum(b"TRUNCATE TABLE items" in t for t in text) == 1
 
@@ -519,8 +529,9 @@ def test_only_one_at_a_time(ready):
     """Two would write to the same files."""
     first = ready.collect()
     caught_up(ready)
-    with pytest.raises(state.Busy):
-        Collector(ready.settings, ready.plan).run()
+    second = Collector(ready.settings, ready.plan)
+    second.run(0)
+    assert isinstance(second.error, state.Busy)
     assert first.status.state == COLLECTING
 
 
@@ -540,6 +551,6 @@ def test_logging_turned_off_for_a_session(ready):
     assert "Someone has turned logging off" in hidden().warning
     c = ready.collect()
     caught_up(ready)
-    assert any("sql_log_bin" in w for w in collector.warnings(c.status, time.time()))
+    assert any("sql_log_bin" in w for w in collector.warnings(c.status, time.time()).values())
     assert json.loads((ready.folder / "status.json").read_text())["hidden_at"]
     ready.execute("TRUNCATE performance_schema.events_statements_summary_by_digest")        # for the other tests

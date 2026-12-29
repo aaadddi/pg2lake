@@ -43,6 +43,15 @@ class Recorder:
         _adopt(self.settings, self.snapshot, table, path, end_position)
         self._save()
 
+    def copied(self, table: str) -> None:
+        """The table was copied again as a whole."""
+        self.snapshot.tables.setdefault(table, TableState()).copied = True
+        self._save()
+
+    def moved_on(self, captured_at: float, position: int) -> None:
+        """The capture goes on to a later moment."""
+        self.snapshot.captured_at, self.snapshot.position = captured_at, position
+
     def finish(self, tables: list[str], seconds: float, transactions: int) -> Snapshot | None:
         """Complete the record with every table's version. Returns None if there was nothing to record."""
         if self.snapshot.id is None:
@@ -80,7 +89,7 @@ def recover(settings: Settings, tables: list[str], positions: dict[str, int]) ->
             else:
                 path.unlink()
     for snapshot in unfinished.values():
-        if snapshot.changes:
+        if snapshot.changes or any(t.copied for t in snapshot.tables.values()):
             _complete(settings, snapshot, tables, INTERRUPTED)
         else:
             history.delete_snapshot(settings.warehouse, snapshot.id)

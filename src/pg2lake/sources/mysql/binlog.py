@@ -12,6 +12,7 @@ import zlib
 HEADER = struct.Struct("<IBIIIH")            # time, kind, server, size, where the event ends (its last 32 bits), flags
 QUERY, STOP, ROTATE, FORMAT, XID = 2, 3, 4, 15, 16
 TABLE_MAP, INCIDENT, PREVIOUS_GTIDS, XA_PREPARE, COMPRESSED = 19, 26, 35, 38, 40
+NOTE = 250                                   # not MySQL's: see cascades.py
 HEARTBEATS = {27, 41}
 GTIDS = {33, 34, 42}                         # each transaction begins with one, also if GTIDs are off
 ROWS = {23, 24, 25, 30, 31, 32, 39}
@@ -126,9 +127,28 @@ def table_name(event: Event) -> tuple[str, str]:
     return names[0], names[1]
 
 
-def statement(event: Event) -> bytes:
-    """Of a QUERY event: the SQL, possibly with a checksum after it."""
+def database(event: Event) -> str:
+    """Of a QUERY event: the database it was run in."""
     raw = event.raw
+    start = 32 + int.from_bytes(raw[30:32], "little")
+    return raw[start:start + raw[27]].decode("utf-8", "replace")
+
+
+def commit_time_us(event: Event) -> int | None:
+    """Of the event that begins a transaction: when it was committed on this server, in microseconds since 1970."""
+    if event.kind not in (33, 34) or event.size < 68:
+        return None
+    return int.from_bytes(event.raw[61:68], "little") & (1 << 55) - 1 or None
+
+
+def one_phase(event: Event) -> bool:
+    """Of an XA_PREPARE event: was the transaction committed with it?"""
+    return event.raw[HEADER.size] == 1
+
+
+def statement(event: Event) -> bytes:
+    """Of a QUERY event: the SQL."""
+    raw = event.raw[:-4] if _has_checksum(event.raw) else event.raw
     database, variables = raw[27], int.from_bytes(raw[30:32], "little")
     return raw[32 + variables + database + 1:]
 
@@ -139,7 +159,7 @@ def concerns(sql: bytes, schema: str, tables: set[str]) -> bool:
     if _USERS.match(sql):
         return False
     text = sql.decode("utf-8", "replace").casefold()
-    if not all(name.isascii() for name in tables) and "\ufffd" in sql[:-4].decode("utf-8", "replace"):
+    if not all(name.isascii() for name in tables) and "\ufffd" in sql.decode("utf-8", "replace"):
         return True                                  # another character set: the name can't be found
     if any(name.replace("`", "``").casefold() in text or name.casefold() in text for name in tables):
         return True

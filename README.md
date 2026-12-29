@@ -36,7 +36,7 @@ only with DuckDB for now.
 - [ ] Delta tables in S3
 - [ ] Copy into another database: Postgres, MySQL or MongoDB
 - [ ] Google Cloud Storage and Snowflake
-- [ ] Replication from MySQL
+- [ ] Replication from MySQL: [works from the command line](docs/cdc.md#mysql), not finished
 
 Known problems are listed in [docs/PROJECT.md](docs/PROJECT.md#15-known-issues).
 

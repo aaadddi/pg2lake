@@ -56,8 +56,8 @@ def test_each_log_module_provides_what_logs_py_lists(kind):
 
 def test_unknown_kind():
     """The error names the kinds there are."""
-    with pytest.raises(ValueError, match="mysql.*postgres"):
-        logs.get("mysql")
+    with pytest.raises(ValueError, match="oracle.*postgres"):
+        logs.get("oracle")
 
 
 def test_position_text_goes_both_ways():

@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import pymysql
 
 from ..changes import Check, Table
-from . import row_values, source
+from . import cascades, row_values, source
 
 DAY_S = 86400
 # What can go wrong on each version of MySQL, with what was tested. Warnings about the version link to it.
@@ -30,7 +30,6 @@ _LOG_SETTINGS = {
 }
 # A zero date is NULL in the copy, and floats can round: two different keys could become equal.
 _INEXACT_KEYS = {"float", "double", "date", "datetime", "timestamp"}
-_CASCADES = ("CASCADE", "SET NULL", "SET DEFAULT")
 
 
 # ---------------------------------------------------------------- connection
@@ -92,8 +91,8 @@ def check(conn, schema: str, tables: list[str]) -> list[Check]:
     if out[1].ok:
         out += _check_what_is_logged(conn, schema, show)
         out += [_check_retention(conn, show, on_rds), _check_hidden(conn)]
-    logs_cascades = _logs_cascades(show)
-    return out + [_check_table(conn, schema, t, logs_cascades, show["version"]) for t in tables]
+    logged = _logs_cascades(show)
+    return out + [_check_table(conn, schema, t, logged, show["version"]) for t in tables]
 
 
 def _on_rds(show: dict) -> bool:
@@ -257,8 +256,8 @@ def _check_hidden(conn) -> Check:
         "1 open session has logging turned off now")
     return Check(name, True, now if off else "logging was turned off or on for a session before", warning=(
         (now if off else "Someone has turned logging off or on for a session since MySQL started")
-        + " (sql_log_bin). Changes made with logging off don't reach the copy. If that happens after the first copy, run "
-          "verify and copy the tables that differ again"))
+        + " (sql_log_bin). Changes made with logging off don't reach the copy. If that happens after the first copy, copy "
+          "the tables again"))
 
 
 # ---------------------------------------------------------------- rights
@@ -339,33 +338,30 @@ def _quote(name: str) -> str:
     return f"`{name.replace('`', '``')}`"
 
 
-def _check_table(conn, schema: str, table: str, logs_cascades: bool, version: str) -> Check:
+def _check_table(conn, schema: str, table: str, logged: bool, version: str) -> Check:
     """Can this table be replicated, and is there something the user should know about it?"""
     found = describe_table(conn, schema, table)
     if found.problems:
         return Check(f"table {table}", False, "; ".join(found.problems))
     how = ("key: " + ", ".join(found.columns[i][0] for i in found.keys) if found.keys else
            "no usable primary key, so complete rows are compared")
-    parents = [] if logs_cascades else _cascades(conn, schema, table)
-    return Check(f"table {table}", True, how, warning="" if not parents else (
-        f"a change in {' or '.join(parents)} can also change rows here through a foreign key, and MySQL {version} doesn't log "
-        f"that. This table may then be out of date until it is copied again. See {REPORT}"))
+    rules, hidden = ([], []) if logged else cascades.read(conn, schema, [table])
+    warning = ""
+    if rules:
+        parents = sorted({cascades.name_of(rule["parent"], schema) for rule in rules})
+        warning = (f"a change in {' or '.join(parents)} can also change rows here through a foreign key, and MySQL {version} doesn't log "
+                   f"that. pg2lake then copies this table again by itself, by default at most once an hour. See {REPORT}")
+    if hidden:
+        warning += (f". This login may not look at {', '.join(hidden)}, so foreign keys that lead there from other tables aren't noticed. "
+                    "An administrator can GRANT SELECT on it")
+    return Check(f"table {table}", True, how, warning=warning)
+
+
+def logs_cascades(conn) -> bool:
+    """_logs_cascades, asking the server."""
+    return _logs_cascades(dict(_rows(conn, "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'innodb_native_foreign_keys')")))
 
 
 def _logs_cascades(show: dict) -> bool:
     """Does the log have the rows that a foreign key changes in other tables? Since 9.6, unless it is turned off."""
     return _version(show) >= (9, 6) and show.get("innodb_native_foreign_keys") == "OFF"
-
-
-def _cascades(conn, schema: str, table: str) -> list[str]:
-    """The tables whose changes a foreign key carries over to this one."""
-    text = _rows(conn, f"SHOW CREATE TABLE {_quote(schema)}.{_quote(table)}")[0][1]
-    name = r"`((?:[^`]|``)+)`"
-    found = []
-    for line in text.splitlines():
-        key = re.match(rf"\s*CONSTRAINT {name} FOREIGN KEY \(.*\) REFERENCES (?:{name}\.)?{name} "
-                       rf"\((?:{name}(?:, )?)+\)(.*)", line)
-        if key and any(f"ON {event} {rule}" in key[5] for event in ("DELETE", "UPDATE") for rule in _CASCADES):
-            parent = key[3].replace("``", "`")
-            found.append(f"{key[2].replace('``', '`')}.{parent}" if key[2] else parent)
-    return sorted(set(found))

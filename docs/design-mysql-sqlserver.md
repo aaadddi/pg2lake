@@ -1,7 +1,7 @@
 # Design: MySQL and SQL Server as sources
 
 Status, 2026-12-29: **the shared interface (section 3), reading values from MySQL's binlog, MySQL's setup checks
-(`sources/mysql/replication.py`), its first copy (`sources/mysql/log.py`) and saving its log (`sources/mysql/collector.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
+(`sources/mysql/replication.py`), its first copy (`sources/mysql/log.py`) saving its log (`sources/mysql/collector.py`) and applying it (`sources/mysql/messages.py`) are built. The rest is a proposal**, including all of SQL Server. Progress on MySQL:
 [issue 51](https://github.com/aaadddi/pg2lake/issues/51). Problems per version of MySQL: [issue 71](https://github.com/aaadddi/pg2lake/issues/71).
 
 Goal: copy tables from MySQL and SQL Server into open formats, keep Iceberg copies up to date from the databases' own change
@@ -233,7 +233,7 @@ MySQL binlog ──► collector (always connected) ──► spool on our disk 
 
 #### The collector, as built
 
-*2026-12-29, `sources/mysql/collector.py`, `binlog.py`, `spool.py`. `cdc run` doesn't start it yet: applying comes next.*
+*2026-12-29, `sources/mysql/collector.py`, `binlog.py`, `spool.py`. Applying: `messages.py` and `statements.py`, since the same day.*
 
 - **MySQL's original bytes are saved**, so a value that was read wrongly can be read again. `mysql-replication` can't give them, and reconnects
   without checking for gaps. So pg2lake asks for the log itself, and the library only reads the values.
@@ -315,7 +315,7 @@ data that isn't anywhere else once MySQL has deleted it, so it belongs on a disk
 
 ### Cascading foreign keys
 
-*Decided by the user on 2026-12-29. Not built yet.*
+*Decided by the user on 2026-12-29. The first version is built (`sources/mysql/cascades.py`, `cdc/out_of_date.py`), except for the Replication page.*
 
 **First version: warn, and copy again.** If the server's version doesn't log cascades:
 
@@ -326,7 +326,20 @@ data that isn't anywhere else once MySQL has deleted it, so it belongs on a disk
    of date and since when, which parent change caused it, when the next snapshot starts, that it is running, and that it is done or failed.
    After a failure the mark stays, and it is tried again.
 
-At once the first time, then at most once an hour per table. The user can change that.
+At once the first time, then at most once an hour per table. The user can change that. After a failure it is tried again after 10 minutes.
+
+**As built**, with three more decisions of the user from 2026-12-29:
+
+- **A parent that isn't replicated** is watched by the collector, which saves only a note: which table, deleted or which key column changed, and the
+  place in the log. No values.
+- **The change log** doesn't list the rows that differ. The snapshot's record says that the table was copied again.
+- **Order:** the snapshot is opened, the log is applied to all tables up to its place, and then each marked table gets the new rows in one Iceberg commit. So
+  the change log misses no logged change, and earlier versions stay.
+- The marks come from the log, not from what was applied. So a table that is ahead of its child tables hides nothing from them, and it doesn't
+  matter in which order the tables are saved.
+
+**Tested** on 8.0, 8.4 and 9.6: 75 stops after random writes to a chain of four tables, for each version, with every row compared, and no wrong row; and
+pg2lake cut off at 10 places.
 
 If the version logs cascades, the child rows arrive as normal changes and nothing special is done. **Tested on MySQL 9.6.0 on 2026-12-29:**
 

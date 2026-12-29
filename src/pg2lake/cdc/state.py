@@ -35,6 +35,11 @@ class Pipeline:
     every_s      seconds between scheduled snapshots
     retention_s  how long past versions of the data can be opened
     history_s    how long snapshot records and the change log are kept
+    log_limit    bytes the log may take on this computer, for a source whose log is saved here (MySQL)
+    cascades    what can change rows without being logged, as the source's log module describes it (MySQL: foreign keys)
+    out_of_date  table -> why its copy may be wrong until it is copied again (see out_of_date.py)
+    copied_at   table -> when it was last copied again
+    copy_again_s  the least time between two such copies of a table
     state       "snapshot" while the first copy is being made, then "replicating"
     position    log position confirmed to the source
     last_error  why the latest run failed ({at, message}); None after a run that worked
@@ -53,6 +58,11 @@ class Pipeline:
     every_s: float = 60
     retention_s: float = 3600
     history_s: float = 30 * 86400
+    log_limit: int = 2 << 30
+    cascades: list[dict] = field(default_factory=list)
+    out_of_date: dict[str, dict] = field(default_factory=dict)
+    copied_at: dict[str, float] = field(default_factory=dict)
+    copy_again_s: float = 3600
     state: str = "snapshot"
     position: int = 0
     created_at: float = field(default_factory=time.time)
@@ -102,6 +112,11 @@ def lock(warehouse: Path, wait_s: float = 0):
     with exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
                                             f"{warehouse}; try again when it has finished", wait_s):
         yield
+
+
+def locked(warehouse: Path) -> bool:
+    """Is a process changing the replicated tables right now?"""
+    return is_held(warehouse / "cdc.lock")
 
 
 @contextmanager

@@ -1,12 +1,13 @@
 """All replications of a connection: which there are, and how each is doing."""
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 
 from ..connection import workspaces
 from ..connection.config import Settings, redact
 from ..sources import logs
 from ..sources.changes import LogStatus
-from . import history, state
+from . import history, out_of_date, state
 
 RUNNING, STOPPED, UNFINISHED, FAILED, LOST = "running", "not running", "first snapshot not finished", "last run failed", "log lost"
 
@@ -18,7 +19,8 @@ class Replication:
     status       RUNNING, STOPPED, UNFINISHED, FAILED, or LOST: the source no longer has the changes, so it must be set up again
     last_run     when it last read the log, in seconds since 1970; None if it never did
     error        why the last run failed
-    held_bytes   log the source keeps for it, which it hasn't read; None if the source can't be asked
+    held_bytes   log that is kept for it, on the source or on this computer; None if the source can't be asked
+    warnings     what the user should know about the log, and do about it
     """
     name: str
     tables: list[str]
@@ -30,6 +32,7 @@ class Replication:
     last_run: float | None
     error: str
     held_bytes: int | None
+    warnings: list[str] = field(default_factory=list)
 
 
 def active(settings: Settings) -> dict[str, Settings]:
@@ -58,7 +61,7 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
         try:
             source = logs.of(settings)
             with source.connect(settings) as conn:
-                source_logs = {name: source.status(conn, p) for name, p in plans.items()}
+                source_logs = {name: source.status(found[name], conn, p) for name, p in plans.items()}
         except Exception as e:
             problem = redact(str(e), settings.dsn, settings.kind)
     out = []
@@ -74,5 +77,7 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
             status = RUNNING if state.runner_active(found[name].warehouse) else STOPPED
         out.append(Replication(name, p.tables, p.format, p.destination, p.folder or str(found[name].warehouse), p.every_s, status,
                                p.last_run["at"] if p.last_run else None, p.last_error["message"] if p.last_error else "",
-                               log.held_bytes))
+                               log.held_bytes if log.saved_bytes is None else log.saved_bytes,
+                               [*logs.of(settings).warnings(found[name]).values(),
+                                *out_of_date.warnings(p, time.time(), bool(p.out_of_date) and state.locked(found[name].warehouse)).values()]))
     return out, problem

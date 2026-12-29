@@ -72,6 +72,14 @@ class Truncate:
     relations: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class OutOfDate:
+    """The transaction may have changed more rows of these tables than the source has logged, so they must be copied again. Comes within
+    the transaction."""
+    tables: tuple[str, ...]
+    why: str              # what happened, to continue "since 14:02: ..."
+
+
 # ---------------------------------------------------------------- the source
 
 @dataclass
@@ -107,10 +115,15 @@ class LogStatus:
     """How the source's log is doing for one replication.
 
     state        the source's own word for it; MISSING or LOST if changes were deleted before they were read
-    held_bytes   log the source keeps because this replication hasn't read it; None if it is MISSING
+    held_bytes   log the source keeps because this replication hasn't read it; None if it is MISSING, or if the source keeps its
+                 log for a time of its own
+    saved_bytes  for a source whose log is saved on this computer: how much that takes now, and
+    limit_bytes  how much it may take
     """
     state: str
     held_bytes: int | None
+    saved_bytes: int | None = None
+    limit_bytes: int | None = None
 
     MISSING = "missing"
     LOST = "lost"
@@ -123,6 +136,11 @@ class LogStatus:
 
 class LogBroken(Exception):
     """Replication can't continue from its position. The message says why, without a full stop."""
+
+
+class LogWaits(Exception):
+    """The log can't be read up to now yet, or there is no room to save it. Nothing is lost, and a later try can work. The
+    message says why, without a full stop."""
 
 
 class TooSlow(Exception):

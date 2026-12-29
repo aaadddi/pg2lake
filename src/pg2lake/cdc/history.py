@@ -42,6 +42,7 @@ class TableState:
     """One table in one snapshot.
 
     version   id of the Iceberg version that holds the data; None for a table that was always empty
+    copied    the table was copied again as a whole, so rows can differ that aren't among the changes
     moved     if that version stayed behind when the replication moved to another folder: LEFT or DELETED
     """
     version: int | None = None
@@ -51,6 +52,7 @@ class TableState:
     deletes: int = 0
     truncates: int = 0
     moved: str = ""
+    copied: bool = False
 
     @property
     def changes(self) -> int:

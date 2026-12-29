@@ -2,7 +2,8 @@
 
 MySQL deletes its log by age, read or not, so collector.py saves the changes of the replicated tables here at once.
 
-A file has records: a kind, a length, a checksum, and the content. The first is a HEAD, then come EVENTs as MySQL sent them, and
+A file has records: a kind, a length, a checksum, and the content. The first is a HEAD, then come EVENTs as MySQL sent them (or a
+note instead, see cascades.py), and
 after each transaction an END with its places in the binlog. So where to go on is always known from the data itself: at the
 last END. Whatever follows it was cut short, and is read from MySQL again.
 """
@@ -103,32 +104,36 @@ def _ends(file):
             file.seek(length, os.SEEK_CUR)
 
 
-def read(folder: Path, after: int = 0):
-    """(Head, raw event) for each saved event that ends after this position, and (Head, End) after each transaction. Only
-    complete transactions, and never a whole one in memory. ValueError if a file is damaged."""
-    for path in files(folder):
-        with path.open("rb") as file:
-            begin = stop = None
-            for end, at in _ends(file):
-                if end.end <= after:
-                    begin = at
-                else:
-                    stop = at
-            if stop is None:
-                continue
-            file.seek(0)
-            _, content, at = next(_records(file), (None, None, None))
+def transactions(folder: Path, after: int = 0, until: int | None = None):
+    """(Head, End, its events) for each complete one that ends after `after`, and not after `until`. The events are read while going
+    through them, so a large transaction is never in memory as a whole. ValueError if a file is damaged."""
+    found = files(folder)
+    for path, following in zip(found, [*found[1:], None]):
+        if following and int(following.stem) <= after:
+            continue
+        if until is not None and int(path.stem) >= until:
+            return
+        with path.open("rb") as places, path.open("rb") as file:
+            _, content, begin = next(_records(file), (None, None, None))
             if content is None:
                 raise ValueError(f"{path} is damaged")
             head = Head(**json.loads(content))
-            if begin is not None:
-                file.seek(begin)
-            for kind, content, at in _records(file):
-                yield head, content if kind == EVENT else End(*_END.unpack(content))
-                if at == stop:
-                    break
-            else:
-                raise ValueError(f"{path} is damaged")
+            for end, stop in _ends(places):
+                if until is not None and end.end > until:
+                    return
+                if end.end > after:
+                    file.seek(begin)
+                    yield head, end, _events(path, file, stop)
+                begin = stop
+
+
+def _events(path: Path, file, stop: int):
+    """The events up to the END that ends at `stop`."""
+    for kind, content, at in _records(file):
+        if at == stop:
+            return
+        yield content
+    raise ValueError(f"{path} is damaged")
 
 
 # ---------------------------------------------------------------- writing

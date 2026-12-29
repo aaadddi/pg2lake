@@ -190,8 +190,15 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   changes can be read). A MySQL server may be set to `READ COMMITTED`: any session that needs one moment must set `REPEATABLE READ` itself.
 - MySQL's collector (2026-12-29): `sources/mysql/collector.py` + `binlog.py` + `spool.py`, tests `tests/test_mysql_collector.py`. It asks for the
   binlog itself: the library hides reconnects and doesn't give the original bytes. Where to go on is always the end of the last complete
-  transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Not started by `cdc/` yet: reading the spool as
-  `changes.py` messages and applying it is next. Its messages never forecast when the disk is full or the log deleted (user's decision).
+  transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Its messages never forecast when the disk is full or the log deleted (user's decision).
+- MySQL replication (2026-12-29): `logs.LOGS["mysql"]`, `cdc init|run|...` from the CLI and Python. `messages.py` turns the spool into `changes.py` messages,
+  `statements.py` says what an SQL statement does (unknown → stop). `CDC.start` holds `source.collecting()` all the time, `_run` starts one itself if
+  none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. Not built: the pages,
+  `present_moment` (verify), K29. The UI still hides replication for MySQL (`LIVE_QUERY_KINDS`).
+- Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
+  gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
+  versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values
+  (user's decision). Tests: `tests/test_mysql_cascades.py`; compare after every stop, because a later copy hides a missed mark.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned
