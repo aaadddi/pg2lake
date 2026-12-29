@@ -3,6 +3,7 @@ with the newest one, so what that has confirmed can't be read here any more: rep
 
 import shutil
 
+import psycopg
 import pytest
 from test_app_cdc import app, click
 from test_cdc_postgres import FILL, S3, SIMPLE, pytestmark, src  # noqa: F401  (src is a fixture)
@@ -164,28 +165,80 @@ def test_a_copy_from_the_middle_of_a_move_deletes_nothing(src, tmp_path, monkeyp
 
 
 @on_disk
-def test_a_copy_from_the_first_snapshot_does_not_remove_the_slot(src, tmp_path, monkeypatch):  # noqa: F811
+def test_another_copy_goes_on_during_a_move(src, tmp_path, monkeypatch):  # noqa: F811
+    """The old files are still needed there."""
+    src.sql(SIMPLE, FILL)
+    old = tmp_path / "old disk"
+    src.cdc.init(["t"], folder=str(old))
+    s, switch, before = src.lake.settings, move._switch, set(iceberg_files.listing(str(old)))
+
+    def after_the_other_one(*a):
+        """The slot moves while the files are copied."""
+        with postgres.connect(s) as other:
+            src.sql("DELETE FROM t WHERE id < 20")
+            postgres.confirm(other, state.load(s.warehouse).slot, postgres.current_position(other)[0])
+        return switch(*a)
+
+    with monkeypatch.context() as m:
+        m.setattr(move, "_switch", after_the_other_one)
+        with pytest.raises(UsedElsewhere, match="Another copy of this project"):
+            src.cdc.move(str(tmp_path / "new disk"), delete_old=True)
+    assert before and set(iceberg_files.listing(str(old))) >= before
+    src.cdc.drop(force=True)
+
+
+@on_disk
+def test_postgres_is_away_when_the_old_files_would_be_deleted(src, tmp_path, monkeypatch):  # noqa: F811
+    """The move is done. The next run deletes them."""
+    src.sql(SIMPLE, FILL)
+    old = tmp_path / "old disk"
+    src.cdc.init(["t"], folder=str(old))
+    check, calls = CDC.check_newest, []
+
+    def away(self, conn=None):
+        """The second time, after the copying, there is no connection."""
+        calls.append(1)
+        if len(calls) == 2:
+            raise psycopg.OperationalError("no connection")
+        return check(self, conn)
+
+    with monkeypatch.context() as m:
+        m.setattr(CDC, "check_newest", away)
+        src.cdc.move(str(tmp_path / "new disk"), delete_old=True)
+    assert iceberg_files.listing(str(old))
+    src.check("t")
+    assert not iceberg_files.listing(str(old))
+
+
+@on_disk
+@pytest.mark.parametrize("when", ["before the slot", "while copying"])
+def test_a_copy_from_the_first_snapshot_does_not_remove_the_slot(src, tmp_path, monkeypatch, press, when):  # noqa: F811
     s = src.lake.settings
     src.lake.close()
     src.lake = pg2lake.connect(s.dsn, schema=s.schema, home=tmp_path / "project")
     src.cdc = src.lake.cdc()
     src.sql(SIMPLE, FILL)
-    copies, write = Copies(src), iceberg.write_snapshots
+    copies = Copies(src)
+    module, name = (postgres, "create_slot") if when == "before the slot" else (iceberg, "write_snapshots")
+    real = getattr(module, name)
 
     def keep_a_copy(*a):
-        """The slot exists, but the tables aren't copied yet."""
+        """The plan is saved, but not much more."""
         copies.keep("older")
-        return write(*a)
+        return real(*a)
 
     with monkeypatch.context() as m:
-        m.setattr(iceberg, "write_snapshots", keep_a_copy)
+        m.setattr(module, name, keep_a_copy)
         src.cdc.init(["t"])
     src.sql("DELETE FROM t WHERE id < 20")
     src.cdc.run_once()
     copies.use("older", instead="newest")
-    for action in (src.cdc.drop, lambda: src.cdc.init(["t"], replace=True)):
+    for action in (src.cdc.drop, src.cdc.status, lambda: src.cdc.init(["t"], replace=True)):
         with pytest.raises(UsedElsewhere, match="Another copy of this project"):
             action()
+    at = app(src.lake.settings)
+    press(at)
+    assert "Stop replicating" in [b.label for b in at.button]
     assert src.slots() == 1
     copies.use("newest", instead="older")
     src.check("t")

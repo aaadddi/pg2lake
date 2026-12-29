@@ -155,7 +155,7 @@ def move(settings: Settings, folder: str, every_s: float | None = None, delete_o
                 raise
         if m.leftovers:
             with state.lock(warehouse, LOCK_WAIT_S):
-                _delete_leftovers(settings, m)
+                _delete_if_newest(settings, m)
         if is_s3(m.folder) and not is_s3(m.source):
             background.restart(settings)              # so that it has the S3 login of whoever moved it
     return m
@@ -440,6 +440,18 @@ def _delete_leftovers(settings: Settings, m: Move) -> None:
             logger.warning("can't delete %s yet: %s", folder, error)
     m.leftovers = left
     move_record.save(settings.warehouse, m)
+
+
+def _delete_if_newest(settings: Settings, m: Move) -> None:
+    """_delete_leftovers after a move, which can have taken hours: another copy of the project may have gone on since, and need
+    the old files. If the source can't be asked now, the next run deletes them."""
+    cdc = CDC(settings)
+    try:
+        cdc.check_newest()
+    except cdc.source.CONNECTION_ERRORS as error:
+        logger.warning("the old files are deleted by the next run: %s", redact(str(error), settings.dsn, settings.kind))
+        return
+    _delete_leftovers(settings, m)
 
 
 def _delete_table(folder: str) -> None:
