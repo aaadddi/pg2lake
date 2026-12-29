@@ -25,7 +25,11 @@ START_SECONDS = 120
 
 
 class DockerError(Exception):
-    """A problem to show the user as one line, without a traceback."""
+    """A problem to show the user as one line, without a traceback. `code` is load_tpch.py's exit code, if it failed."""
+
+    def __init__(self, text: str, code: int = 2):
+        super().__init__(text)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -132,8 +136,8 @@ def up(kind: str, port: int | None, scale: float) -> None:
         found = wait_until_ready(kind, port)
         if not found:
             os.environ[load_tpch.PASSWORD_VARIABLE] = PASSWORD
-            if load_tpch.main(options(kind, port, "--scale", str(scale))):
-                raise DockerError("The test data couldn't be loaded.")
+            if code := load_tpch.main(options(kind, port, "--scale", str(scale))):
+                raise DockerError("The test data couldn't be loaded.", code)
         else:
             load_tpch.say("It already has its test data. For a fresh start, use `down` and then `up`.")
     except BaseException:

@@ -29,9 +29,11 @@ from types import SimpleNamespace
 import load_tpch
 import test_database
 from load_tpch import LoadError, say
+from psycopg.conninfo import conninfo_to_dict
 
 from pg2lake import sources
 from pg2lake.connection import config, config_file, connections
+from pg2lake.sources.mysql import source as mysql
 
 LABELS = {"postgres": "Postgres", "mysql": "MySQL or MariaDB"}
 PORTS = {"postgres": 5432, "mysql": 3306}
@@ -104,6 +106,11 @@ def ask_password(again: bool) -> str:
     return read("Password (not shown, Enter for none): ", secret=True)
 
 
+def has_password(kind: str, dsn: str) -> bool:
+    """Whether the address holds the database's password. The passphrase of a TLS key is something else."""
+    return bool((conninfo_to_dict(dsn) if kind == "postgres" else mysql._parse(dsn)).get("password"))
+
+
 # ---------------------------------------------------------------- where
 
 def port_number(text) -> int:
@@ -120,6 +127,8 @@ def ask_kind(a) -> None:
         a.kind = "mysql" if scheme.split("+")[0] in ("mysql", "mariadb") else "postgres"
     if not a.kind:
         a.kind = list(LABELS)[choose("Which kind?", list(LABELS.values()), "--kind")]
+    if a.kind == "mysql":
+        refuse_unused(a, ("schema",), "it is for Postgres; use --database")
 
 
 def refuse_unused(a, names: tuple[str, ...], why: str) -> None:
@@ -148,7 +157,7 @@ def ask_server(a, again: bool) -> SimpleNamespace:
     if "://" in a.host:
         refuse_unused(a, ("port", "user") + (("database",) if a.kind == "postgres" else ()), "the URL says it already")
         dsn = config.build_dsn(a.host, None, a.kind)
-        if sources.get(a.kind).without_password(dsn) == dsn:
+        if not has_password(a.kind, dsn):
             dsn = config.build_dsn(a.host, ask_password(again), a.kind)
         ask_place(a, again, sources.get(a.kind).schema_in(a.host) or NAME)
         return place(a, dsn)
@@ -186,12 +195,12 @@ def from_file(name: str) -> tuple[str, str]:
     return kind, config.build_dsn(source["url"], source.get("password"), kind)
 
 
-def from_connection(connection, again: bool) -> tuple[str, str]:
-    """(kind, dsn) of a connection saved in the interface, which keeps no passwords."""
-    dsn = connection.dsn
-    if connection.needs_password:
-        dsn = config.build_dsn(dsn, ask_password(again), connection.kind)
-    return connection.kind, dsn
+def saved_connections() -> tuple[list, str]:
+    """The connections saved in the interface, or none and why they can't be read."""
+    try:
+        return [c for c in connections.load() if not c.archived], ""
+    except ValueError as error:
+        return [], str(error)
 
 
 def in_use() -> tuple[tuple[str, str] | None, str]:
@@ -206,37 +215,52 @@ def in_use() -> tuple[tuple[str, str] | None, str]:
     return (s.kind, s.dsn), f"{sources.LABELS[s.kind]} {config.describe(s)}, from {where}"
 
 
-def ask_settings(a, again: bool) -> SimpleNamespace:
-    """A database pg2lake already knows."""
-    saved = [c for c in connections.load() if not c.archived]
+def choose_settings(a) -> tuple[str, str]:
+    """(kind, dsn) of the database in use, a saved connection, or one in another settings file."""
     current, text = in_use()
+    if current and not in_terminal():
+        return current
+    if text and not current:
+        say(f"\nThe current settings can't be used: {text}")
+    saved, problem = saved_connections()
+    if problem:
+        say(f"\nThe saved connections can't be used: {problem}")
+    answers = [(text, current)] if current else []
+    answers += [(f"{c.name} ({sources.LABELS[c.kind]}, saved in the interface)", (c.kind, c.dsn)) for c in saved]
+    choice = choose("Which one?", [t for t, _ in answers] + ["Another settings file"], "--settings-file or --connection")
+    if choice < len(answers):
+        return answers[choice][1]
+    ask(a, "settings_file", "Path of the settings file")
+    return from_file(a.settings_file)
+
+
+def named_connection(name: str) -> tuple[str, str]:
+    """(kind, dsn) of the saved connection with this name."""
+    saved, problem = saved_connections()
+    if problem:
+        raise LoadError(problem)
+    named = [c for c in saved if c.name == name]
+    if len(named) != 1:
+        raise LoadError(f"There {'is no' if not named else 'is more than one'} saved connection called {name!r}. "
+                        f"Saved: {', '.join(c.name for c in saved) or 'none'}")
+    return named[0].kind, named[0].dsn
+
+
+def ask_settings(a, again: bool) -> SimpleNamespace:
+    """A database pg2lake already knows. Its password is asked if it has none, or if this one was tried already."""
     if again:
         a.settings_file = a.connection = None
-    if not a.settings_file and not a.connection:
-        if current and not in_terminal():
-            found = current
-        else:
-            if text and not current:
-                say(f"\nThe current settings can't be used: {text}")
-            answers = ([(text, lambda: current)] if current else []) + [
-                (f"{c.name} ({sources.LABELS[c.kind]}, saved in the interface)", lambda c=c: from_connection(c, again))
-                for c in saved] + [("Another settings file", None)]
-            action = answers[choose("Which one?", [t for t, _ in answers], "--settings-file or --connection")][1]
-            if action:
-                found = action()
-            else:
-                ask(a, "settings_file", "Path of the settings file")
-                found = from_file(a.settings_file)
-    elif a.settings_file:
-        found = from_file(a.settings_file)
+    if a.settings_file:
+        a.kind, dsn = from_file(a.settings_file)
+    elif a.connection:
+        a.kind, dsn = named_connection(a.connection)
     else:
-        named = [c for c in saved if c.name == a.connection]
-        if len(named) != 1:
-            raise LoadError(f"There {'is no' if not named else 'is more than one'} saved connection called {a.connection!r}. "
-                            f"Saved: {', '.join(c.name for c in saved) or 'none'}")
-        found = from_connection(named[0], again)
-    a.kind, dsn = found
-    refuse_unused(a, ("database",) if a.kind == "postgres" else ("schema",), f"use --{'schema' if a.kind == 'postgres' else 'database'}")
+        a.kind, dsn = choose_settings(a)
+    refuse_unused(a, ("database",) if a.kind == "postgres" else ("schema",),
+                  f"use --{'schema' if a.kind == 'postgres' else 'database'}")
+    tried, a.tried = a.tried == dsn, dsn
+    if tried or not has_password(a.kind, dsn):
+        dsn = config.build_dsn(dsn, ask_password(tried), a.kind)
     ask_place(a, again)
     return place(a, dsn)
 
@@ -374,7 +398,7 @@ def to_server(a) -> int:
         bare = sources.get(where.kind).without_password(target.dsn)
         schema = where.schema if where.kind == "postgres" else where.database
         say(f"\nTo see the tables in pg2lake:\n\n    uv run pg2lake tables --kind {where.kind} --schema {shlex.quote(schema)} "
-            f"--url {shlex.quote(bare)}{' -W' if bare != target.dsn else ''}")
+            f"--url {shlex.quote(bare)}{' -W' if has_password(where.kind, target.dsn) else ''}")
     return code
 
 
@@ -400,6 +424,7 @@ def main(argv=None) -> int:
     """Ask, load, and turn problems into one line. Returns the exit code."""
     p = parser()
     a = p.parse_args(argv)
+    a.tried = None                  # the address from the settings that was tried last
     from_settings = a.settings_file or a.connection
     if a.settings_file and a.connection:
         p.error("use either --settings-file or --connection")
@@ -423,7 +448,7 @@ def main(argv=None) -> int:
         return 2
     except (LoadError, test_database.DockerError, ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
-        return 2
+        return getattr(error, "code", 2)
 
 
 if __name__ == "__main__":

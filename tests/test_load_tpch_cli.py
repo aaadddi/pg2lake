@@ -3,6 +3,7 @@
 The real loads need the servers of test_load_tpch.py, and make and delete a schema or database of their own there.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -145,6 +146,7 @@ def test_tables_that_exist(type_in, server, answers, schema, replace):
     (["--to", "settings"], "--settings-file"), (["--connection", "nope"], "no saved connection"),
     (["--kind", "mysql", "--host", "h", "--database", "full", "--yes"], "--replace"),
     (["--host", "mysql://h", "--user", "me", "--yes"], "--user can't be used"),
+    (["--host", "mysql://h", "--schema", "s", "--yes"], "--schema can't be used"),
     (["--kind", "mysql", "--host", "me:pw@h", "--yes"], "can't have a login")])
 def test_without_a_terminal(server, monkeypatch, capsys, options, says):
     """Every missing answer names its option, and nothing waits for input."""
@@ -202,9 +204,45 @@ def test_another_settings_file(server, monkeypatch, tmp_path):
 def test_a_saved_connection(server, type_in):
     """Its password isn't saved, so it is asked."""
     connections.add(config.make_settings(f"postgresql://me:{SECRET}@h/db"), "Shop")
-    left = type_in(["y"], [SECRET])
+    left = type_in(["y"], [SECRET])          # its password isn't saved
     assert script.main(["--connection", "Shop", "--schema", "s", "--scale", "1"]) == 0 and left == ([], [])
     assert server.tried == [SECRET]
+
+
+def test_settings_without_a_password(server, monkeypatch, tmp_path, type_in):
+    """It comes from the variable or is typed; a wrong one is asked again when the same database is chosen."""
+    file = tmp_path / "bare.toml"
+    file.write_text('[source]\nkind = "mysql"\nurl = "mysql://me@h"\n')
+    monkeypatch.setenv(load_tpch.PASSWORD_VARIABLE, SECRET)
+    assert script.main(["--settings-file", str(file), "--yes"]) == 0
+    assert script.has_password("mysql", server.loads[0].dsn)
+    monkeypatch.delenv(load_tpch.PASSWORD_VARIABLE)
+    server.password = SECRET
+    monkeypatch.setenv("PG2LAKE_CONFIG", str(tmp_path / "wrong.toml"))
+    (tmp_path / "wrong.toml").write_text('[source]\nurl = "postgresql://me@h/db"\npassword = "old-wrong"\n')
+    left = type_in(["1", "", "1", "", "y"], [SECRET])
+    assert script.main(["--to", "settings", "--scale", "1"]) == 0 and left == ([], [])
+    assert server.tried[-2:] == ["old-wrong", SECRET]
+
+
+def test_a_key_passphrase_is_not_the_password(server, type_in):
+    """The password is still asked."""
+    left = type_in(["", "y"], [SECRET])
+    assert script.main(["--host", "postgresql://me@h/db?sslpassword=other", "--scale", "1"]) == 0 and left == ([], [])
+    assert server.tried == [SECRET]
+
+
+def test_a_damaged_list_of_connections(server, monkeypatch, tmp_path, type_in, capsys):
+    """Doesn't get in the way of a settings file, and is said once in the menu, not over and over."""
+    (tmp_path / "pg2lake-data").mkdir()
+    (tmp_path / "pg2lake-data" / "connections.json").write_text("{damaged")
+    write_settings(tmp_path / "other.toml")
+    assert script.main(["--settings-file", str(tmp_path / "other.toml"), "--yes"]) == 0
+    assert script.main(["--connection", "Shop", "--yes"]) == 2
+    assert "connections.json" in capsys.readouterr().err
+    left = type_in(["1", str(tmp_path / "other.toml"), "", "y"])
+    assert script.main(["--connection", "Shop", "--scale", "1"]) == 0 and left == ([], [])
+    assert capsys.readouterr().out.count("saved connections can't be used") == 1
 
 
 @pytest.fixture
@@ -224,6 +262,18 @@ def test_a_new_docker_database(type_in, docker):
     left = type_in(["1", "2", "2", "y"])
     assert script.main([]) == 0 and left == ([], [])
     assert docker.calls == [("up", "mysql", None, 0.1)]
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_a_failed_docker_load_keeps_its_exit_code(monkeypatch, code):
+    """1 when the counts differ. The new container is deleted either way."""
+    calls = []
+    monkeypatch.setattr(test_database, "state", lambda kind: "")
+    monkeypatch.setattr(test_database, "docker", lambda *args: calls.append(args[0]) or "127.0.0.1:5433")
+    monkeypatch.setattr(test_database, "wait_until_ready", lambda kind, port: [])
+    monkeypatch.setattr(load_tpch, "main", lambda options: code)
+    monkeypatch.setenv(load_tpch.PASSWORD_VARIABLE, "")
+    assert script.main(["--to", "docker", "--kind", "postgres", "--yes"]) == code and calls[-1] == "rm"
 
 
 def test_the_docker_database_that_is_there(type_in, docker, server):
@@ -246,7 +296,7 @@ def test_real_postgres(type_in, capsys):
         try:
             assert script.main(["--host", dsn, "--schema", NAME, "--scale", "0.01", "--yes"]) == 0, capsys.readouterr().err
             conn.execute(f"DELETE FROM {NAME}.region")
-            type_in(["2", "y"])
+            type_in(["2", "y"], [] if script.has_password("postgres", dsn) else [""])
             assert script.main(["--host", dsn, "--schema", NAME, "--scale", "0.01"]) == 0
             assert conn.execute(f"SELECT count(*) FROM {NAME}.region").fetchone() == (5,)
         finally:
@@ -258,10 +308,11 @@ def test_real_mysql(tmp_path, capsys):
     """Load through a settings file, whose address becomes a complete one for load_tpch.py."""
     from pg2lake.sources.mysql import source as mysql
 
-    parts = mysql._parse(os.environ["PG2LAKE_TEST_MYSQL"])
-    (tmp_path / "my.toml").write_text(f'[source]\nkind = "mysql"\nurl = "mysql://{parts["user"]}@{parts["host"]}:{parts["port"]}"\n'
-                                      f'password = "{parts["password"]}"\n')
-    target = load_tpch.MySQL(SimpleNamespace(kind="mysql", dsn=mysql.build_dsn(os.environ["PG2LAKE_TEST_MYSQL"]), database=NAME), "")
+    dsn = mysql.build_dsn(os.environ["PG2LAKE_TEST_MYSQL"])
+    source = {"kind": "mysql", "url": mysql.without_password(dsn), "password": mysql._parse(dsn).get("password", "")}
+    (tmp_path / "my.toml").write_text("[source]\n" + "".join(
+        f"{name} = {json.dumps(value, ensure_ascii=False)}\n" for name, value in source.items()), encoding="utf-8")
+    target = load_tpch.MySQL(SimpleNamespace(kind="mysql", dsn=dsn, database=NAME), "")
     try:
         options = ["--settings-file", str(tmp_path / "my.toml"), "--database", NAME, "--scale", "0.01", "--yes"]
         assert script.main(options) == 0, capsys.readouterr().err
