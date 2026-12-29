@@ -125,8 +125,11 @@ A failed comparison stops the test, and nothing is deleted until the differing r
 | C. 10 GB | The clouds | Memory, disk and cost multiplied by 10 fit the machines and the budget |
 | D. 100 GB | The clouds | |
 
-**Stage A without Glue:** in step 2, pg2lake's own catalog has to list the eight tables, and Spark opens each by the path of its metadata file. In step 7, the
-interruption of Glue is left out. Both are tested with Glue in stage B.
+**Stage A has no Glue, no VM and no cloud logins**, so three things differ. Stage B tests them as described above.
+
+- **Step 2:** pg2lake's own catalog has to list the eight tables, and Spark opens each by the path of its metadata file.
+- **Step 7, the VM restarted:** pg2lake is killed and the Postgres container restarted, both while changes are waiting. Then `cdc run` is started again.
+- **Step 7, S3 and Glue refused:** the local S3 server is stopped for 10 minutes. The interruption of Glue is left out.
 
 ## Cost
 
