@@ -9,7 +9,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from ...connection.duck import connect_with_source
-from ..changes import LogBroken, LogStatus
+from ..changes import LogBroken, LogStatus, ReadElsewhere
 from . import replication
 from .pgoutput import decode, lsn_to_int, lsn_to_str
 from .replication import check, connect, converter, current_position, describe_table
@@ -77,7 +77,7 @@ def collecting(settings, p, wait_s: float = 2):
     yield None
 
 
-def readable(settings, p, until: int) -> int:
+def readable(settings, p, until: int, deadline: float | None = None) -> int:
     """The slot has everything."""
     return until
 
@@ -99,6 +99,7 @@ def check_log(settings, conn, p) -> None:
         raise LogBroken(f"The replication slot {p.slot} is gone, so changes were lost")
     if now.lost:
         raise LogBroken("Postgres removed WAL that was not read yet (max_slot_wal_keep_size)")
+    _check_ours(conn, p)
     if gone := set(p.tables) - replication.published(conn, p.publication, settings.schema):
         raise LogBroken(f"No longer published: {', '.join(sorted(gone))} (dropped, renamed, or removed "
                         "from the publication)")
@@ -109,19 +110,37 @@ def check_restart(settings, conn, p) -> None:
     check_log(settings, conn, p)
 
 
+def _check_ours(conn, p) -> None:
+    """The slot is only moved to positions that `p` was saved with before. If it is ahead of `p`, another copy of the project
+    folder moved it, and the changes in between were never read here."""
+    slot = replication.slot_status(conn, p.slot)
+    if slot and p.is_behind(slot["confirmed"]):
+        raise ReadElsewhere(f"Postgres's log was already read up to {lsn_to_str(slot['confirmed'])}, but this project only got to "
+                            f"{lsn_to_str(p.position)}. Another copy of it has probably gone on from there, on another "
+                            "computer or before a backup was put back. The changes in between can't be read here any more")
+
+
 def check_table(conn, schema: str, p, table: str) -> None:
-    """Does Postgres still log complete old rows for a table that is matched by them?"""
-    if not p.keys[table] and describe_table(conn, schema, table).identity != "FULL":
+    """Does the table still have the primary key the copy is matched by or, if it is matched by complete rows, does Postgres
+    still log those? What was logged before now is checked too, while reading (Relation.identity)."""
+    now = describe_table(conn, schema, table)
+    if p.keys[table]:
+        if now.keys != p.keys[table]:
+            was, is_now = (", ".join(p.columns[table][i][0] for i in keys) or "none" for keys in (p.keys[table], now.keys))
+            raise LogBroken(f"The primary key of {table} changed: it was {was} and is now {is_now}")
+    elif now.identity != "FULL":
         raise LogBroken(f"The REPLICA IDENTITY of {table} is no longer FULL, so Postgres doesn't log complete old rows "
                         "and changes can't be matched")
 
 
 def read_round(settings, conn, p, until: int, limit: int | None = None):
-    """Peek at the slot: reading doesn't move it, confirm() does."""
+    """Peek at the slot: reading doesn't move it, confirm() does. Whether another copy of the project moved it is checked
+    afterwards, because that could happen just before the reading."""
     size = () if limit is None else (limit,)
     for lsn, raw in replication.read_round(conn, p.slot, p.publication, until, *size):
         if (message := decode(raw)) is not None:
             yield lsn, message, raw
+    _check_ours(conn, p)
 
 
 def confirm(settings, conn, p, position: int) -> None:
@@ -132,7 +151,7 @@ def confirm(settings, conn, p, position: int) -> None:
 def status(settings, conn, p) -> LogStatus:
     """The slot's state and the WAL kept for it."""
     slot = replication.slot_status(conn, p.slot)
-    return LogStatus(slot["wal_status"], slot["held_bytes"]) if slot else LogStatus(LogStatus.MISSING, None)
+    return LogStatus(slot["wal_status"], slot["held_bytes"], slot["confirmed"] or 0) if slot else LogStatus(LogStatus.MISSING, None)
 
 
 def behind(conn, p, now: int) -> int:

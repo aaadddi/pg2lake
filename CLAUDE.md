@@ -204,6 +204,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   Names in statements are compared the way the server does (`p.any_case`), but DuckDB can't tell `Orders` from `orders` when it copies (issue 95).
   Every session of ours sets its own `sql_mode` and `sql_quote_show_create`, or foreign keys aren't found. `nan` passes `< 0`: check times with
   `0 <= x < math.inf`. `TableState.replacing` tells `recover` whether a table was copied again before a crash.
+  Every saved file and END must continue where the last one ended, also when only reading. A position is saved before it is confirmed
+  (`CDC._confirm`), and an older copy of the project (`ReadElsewhere`) must never be told to copy its tables again.
 - Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values

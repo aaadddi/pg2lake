@@ -42,5 +42,7 @@ def add_commands(sub) -> None:
     p.add_argument("--delete-old", action="store_true", help="move: delete the old files afterwards. Rows of earlier "
                                                              "snapshots are then gone for good")
     p.add_argument("--dry-run", action="store_true", help="move: only show what would be copied")
+    p.add_argument("--force", action="store_true", help="drop: also if another copy of this project has gone on with the "
+                                                        "replication. It ends there too")
     p.add_argument("--once", action="store_true", help="run: catch up once and exit")
     p.set_defaults(func=cmd_cdc)

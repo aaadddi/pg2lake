@@ -42,7 +42,7 @@ def _chosen(settings: Settings, args) -> Settings:
 
 
 def _list(settings: Settings, args) -> None:
-    """Every replication, one line each. Exit code 1 if one has lost its log."""
+    """Every replication, one line each. Exit code 1 if one has lost its log or another copy of the project uses it."""
     found, problem = replications.listing(settings)
     if not found:
         print("No replications yet. Set one up with `pg2lake cdc init TABLE ...`.")
@@ -60,7 +60,7 @@ def _list(settings: Settings, args) -> None:
             print(f"⚠ {r.name}: {warning}")
     if problem:
         print(f"✗ {_source(settings)} can't be asked: {problem}")
-    if any(r.status == replications.LOST for r in found):
+    if any(r.status in (replications.LOST, replications.ELSEWHERE) for r in found):
         sys.exit(1)
 
 
@@ -127,7 +127,7 @@ def _print_run(result: dict | Exception) -> None:
 
 
 def _status(settings: Settings, args) -> None:
-    """Position, log kept, warnings and the last error. Exit code 1 if changes were lost."""
+    """Position, log kept, warnings and the last error. Exit code 1 if changes were lost or another copy of the project uses it."""
     now = CDC(settings).status()
     print(f"{now['format']} in {now['folder']}, every {now['every_s']:g} s" + (
         f"; slot {now['slot']} ({now['slot_state']})" if now["slot"] else ""))
@@ -148,7 +148,9 @@ def _status(settings: Settings, args) -> None:
         f"{name} holds {human(now['held_bytes'])} for this slot"))
     for table, position in now["tables"].items():
         print(f"  {table}: last change at {position}")
-    if now["slot_state"] in ("missing", "lost"):
+    if now["read_elsewhere"]:
+        print("✗ another copy of this project has gone on with this replication: use that one")
+    if now["read_elsewhere"] or now["slot_state"] in ("missing", "lost"):
         sys.exit(1)
 
 
@@ -232,7 +234,7 @@ def _progress(move: dict) -> str:
 
 def _drop(settings: Settings, args) -> None:
     """Leave the source as it was; the copies stay."""
-    for table in CDC(settings).drop():
+    for table in CDC(settings).drop(args.force):
         print(f"✓ {table}: no longer updated; the Iceberg table stays")
     print("Deleted the changes that were saved on this computer." if logs.of(settings).SAVES_LOG else
           "Removed the publication and replication slot from Postgres.")

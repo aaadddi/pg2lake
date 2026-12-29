@@ -357,6 +357,7 @@ def document(depth: int = 0):
             -0.0,
             float(R.randint(0, 99)),
             R.uniform(-1, 1) * 10.0 ** R.randint(-300, 300),
+            R.uniform(-1, 1) * 10.0 ** R.randint(13, 18),              # where MySQL begins to write exponents
             10.0 ** R.randint(-20, 25),
         ]
     )

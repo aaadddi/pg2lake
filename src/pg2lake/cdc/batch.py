@@ -110,6 +110,7 @@ class Batch:
         self.end_lsn: int | None = None        # end of the last whole transaction
         self.transactions = 0
         self._relations: dict[int, str] = {}
+        self._unusable: dict[str, str] = {}    # table -> why its changes can't be applied, as it is defined now
         self._transaction = Begin(0)
         self._number = 0                       # changes seen in the current transaction
 
@@ -134,8 +135,10 @@ class Batch:
         elif isinstance(msg, (Insert, Update, Delete)):
             entry = self._next_entry(lsn, raw)
             if table := self._table(msg.relation):
-                key_at = self.keys[self._relations[msg.relation]]
+                name = self._relations[msg.relation]
+                key_at = self.keys[name]
                 if key_at:
+                    _check_key(name, key_at, msg)
                     _APPLY[type(msg)](table, key_at, msg, entry)
                 else:
                     _apply_whole_row(table, msg, entry)
@@ -152,16 +155,43 @@ class Batch:
         if want is None:
             raise SchemaChanged(f"{msg.schema}.{msg.table} is not one of the replicated tables: was a table renamed?")
         self._relations[msg.id] = msg.table
-        is_new = self._transaction.commit_lsn >= self.applied[msg.table]
-        if is_new and list(msg.columns) != [tuple(c) for c in want]:
-            raise SchemaChanged(f"The columns of {msg.table} changed: " + describe_change(want, msg.columns))
+        self._unusable.pop(msg.table, None)
+        if list(msg.columns) != [tuple(c) for c in want]:
+            self._unusable[msg.table] = f"The columns of {msg.table} changed: " + describe_change(want, msg.columns)
+        elif why := _wrong_identity(msg, self.keys[msg.table]):
+            self._unusable[msg.table] = why
+        self._stop_if_unusable(msg.table)
+
+    def _stop_if_unusable(self, table: str) -> None:
+        """Stop if the table's definition doesn't fit the copy, unless the copy already holds this transaction."""
+        if table in self._unusable and self._transaction.commit_lsn >= self.applied[table]:
+            raise SchemaChanged(self._unusable[table])
 
     def _table(self, relation: int) -> TableBatch | None:
         """The table's batch, or None if its copy already holds this transaction (after a crash)."""
         name = self._relations[relation]
         if self._transaction.commit_lsn < self.applied[name]:
             return None
+        self._stop_if_unusable(name)
         return self.tables.setdefault(name, TableBatch())
+
+
+def _wrong_identity(msg: Relation, key_at: list[int]) -> str:
+    """Why old rows arrive without what the copy is matched by: its key or, without one, the complete row. "" if they don't."""
+    if msg.identity is None or (key_at and list(msg.identity) == list(key_at)):
+        return ""
+    def named(at) -> str:
+        """The names of the columns at these positions."""
+        return ", ".join(msg.columns[i][0] for i in at)
+    return (f"The source identifies the rows of {msg.table} by {named(msg.identity) or 'no column'}, not by "
+            f"{named(key_at) or 'complete rows'}: its primary key or REPLICA IDENTITY was changed")
+
+
+def _check_key(table: str, key_at: list[int], msg: Insert | Update | Delete) -> None:
+    """A row without its key would match nothing in the copy, and the change would be lost without an error."""
+    for row in (getattr(msg, "old", None), getattr(msg, "new", None)):
+        if row is not None and any(row[i] is None for i in key_at):
+            raise SchemaChanged(f"A changed row of {table} arrived without its primary key")
 
 
 def _key_of(values: list, key_at: list[int]) -> tuple:

@@ -25,7 +25,7 @@ from test_mysql_collector import until  # noqa: E402
 from test_mysql_first_copy import DB, TABLES, Writers, copied, database, needs_mysql, rows_of  # noqa: E402
 
 from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replications, state  # noqa: E402
-from pg2lake.cdc.main import S3Unavailable  # noqa: E402
+from pg2lake.cdc.main import NotReady, S3Unavailable  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
 from pg2lake.connection.config import build_dsn, make_settings, to_environment  # noqa: E402
 from pg2lake.sources.changes import LogBroken, LogWaits  # noqa: E402
@@ -105,6 +105,14 @@ def test_backslashes_in_quotes(sql, by_mode):
 def test_names_in_statements(sql, any_case, expected):
     """Tables can be called like keywords, and on some servers Orders and orders are two tables."""
     assert statements.effect(sql, "shop", "shop", {"orders", "table", "to", "truncate"}, any_case=any_case) == expected
+
+
+def test_quotes_within_quoted_names():
+    """With ANSI_QUOTES a name can be in double quotes, and a double quote in it is written twice."""
+    for sql in ('TRUNCATE TABLE "sho""p".orders', 'TRUNCATE TABLE "sho""p"."orders"', 'TRUNCATE TABLE `sho"p`.orders'):
+        assert statements.effect(sql, "x", 'sho"p', {"orders"}, statements.ANSI_QUOTES) == ("truncate", ["orders"]), sql
+    assert statements.effect('TRUNCATE "or""ders"', "shop", "shop", {'or"ders'}, statements.ANSI_QUOTES) == ("truncate", ['or"ders'])
+    assert statements.effect('ALTER TABLE orders ADD c INT COMMENT "a""b"', "shop", "shop", {"orders"}) == ("stop", ["orders"])
 
 
 def test_the_sql_mode_of_a_statement():
@@ -598,6 +606,30 @@ def test_set_up_anew_while_a_run_begins(db, monkeypatch):
     assert thread.error is None
     db.cdc.stop(), thread.join()
     same(db, ["orders", "items"])
+
+
+@needs_mysql
+def test_catching_up_ends_at_its_deadline(db, monkeypatch):
+    """Also while it waits for the log to be saved, which can take minutes. What it has applied by then stays."""
+    db.cdc.init(["orders"])
+    db.execute("INSERT INTO orders VALUES (1001, 1)")
+    position = log.current_position(db.connection)[0]
+    tell = collector.status
+
+    def behind(warehouse):
+        """The collector works, but hasn't got anywhere yet."""
+        s = tell(warehouse)
+        return replace(s, state=collector.COLLECTING, position=min(s.position, stuck_at), updated=time.time()) if s else s
+
+    stuck_at = state.load(db.settings.warehouse).position
+    with monkeypatch.context() as m:
+        m.setattr(collector, "status", behind)
+        began = time.monotonic()
+        with pytest.raises(NotReady):
+            db.cdc.catch_up(position, began + 1)
+        assert time.monotonic() - began < 5 and not state.load(db.settings.warehouse).last_error
+    db.cdc.catch_up(position, time.monotonic() + 60)
+    same(db, ["orders"])
 
 
 @needs_mysql

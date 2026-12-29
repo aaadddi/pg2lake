@@ -82,10 +82,11 @@ def _quoted(text: bytes) -> str:
 
 
 def double_text(number: float) -> str:
-    """A double the way MySQL writes it in JSON: like Python, but with exponents only for more than 15 places."""
+    """A double the way MySQL writes it in JSON: like Python, but with exponents only for more than 15 places. With 16 places,
+    a number that also has a fraction is written without one."""
     sign, digits, exponent = _shortest(number)
     places = len(digits) + exponent                            # digits before the decimal point
-    if not -14 <= places <= 15:
+    if not -14 <= places <= 15 and not (places == 16 and exponent < 0):
         rest = f".{digits[1:]}" if len(digits) > 1 else ""
         return f"{sign}{digits[0]}{rest}e{places - 1}"
     if places <= 0:

@@ -77,13 +77,14 @@ def decode(data: bytes):
     if kind == b"R":
         rel_id = r.unpack("!I")[0]
         schema, table = r.string() or "pg_catalog", r.string()
-        _identity, n = r.unpack("!cH")
-        columns = []
-        for _ in range(n):
-            r.char()                         # flag: part of the key
+        replica_identity, n = r.unpack("!cH")
+        columns, identity = [], []
+        for i in range(n):
+            if r.char() == b"\x01":          # part of the REPLICA IDENTITY
+                identity.append(i)
             name = r.string()
             columns.append((name, *r.unpack("!Ii")))
-        return Relation(rel_id, schema, table, tuple(columns))
+        return Relation(rel_id, schema, table, tuple(columns), None if replica_identity == b"f" else tuple(identity))
     if kind == b"I":
         rel_id, _new = r.unpack("!Ic")
         return Insert(rel_id, r.row())

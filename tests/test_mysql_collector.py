@@ -144,6 +144,32 @@ def test_a_damaged_end_is_never_taken_for_an_empty_transaction(tmp_path):
     assert [end.end for _, end, _ in spool.transactions(tmp_path, 0, 135)] == [110, 120, 130]
 
 
+def test_damage_that_hides_a_transaction(tmp_path):
+    """The wrong length of an event leads past the END of its transaction to a later one, or to the end of the file."""
+    s = filled(tmp_path)
+    s.skip(155, 155), s.flush(9)                             # an END without events, which would hide what is missing
+    s.new_file(replace(HEADER, previous=155, start=155))
+    s.add(b"later"), s.commit(159, 160, 160, 1), s.close()
+    first = spool.files(tmp_path)[0]
+    whole = first.read_bytes()
+    with first.open("rb") as file:
+        records = [(kind, at) for kind, _, at in spool._records(file)]
+    stops = [at for kind, at in records if kind == spool.END]
+    last_event = records[[at for _, at in records].index(stops[-3]) + 1][1]             # the first event of the last transaction
+    begin = stops[-3]
+    assert last_event < stops[-2]
+    for wrong in (stops[-2] - begin - spool._RECORD.size, len(whole)):                  # to the empty END, or beyond the file
+        data = bytearray(whole)
+        data[begin + 1:begin + 5] = wrong.to_bytes(4, "little")
+        first.write_bytes(data)
+        with pytest.raises(ValueError, match="damaged"):
+            for _, end, events in spool.transactions(tmp_path, 100, 160):
+                if end.commit != end.end:                    # as messages.read does
+                    list(events)
+    first.write_bytes(whole)
+    assert [end.end for _, end, _ in spool.transactions(tmp_path, 100, 160)] == [110, 120, 130, 140, 150, 155, 160]
+
+
 def test_applied_files_are_deleted(tmp_path):
     """Only those that every copy is past, and never the newest."""
     s = filled(tmp_path)

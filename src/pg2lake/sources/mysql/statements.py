@@ -95,6 +95,8 @@ def _tokens(sql: str, mode: int) -> list[tuple[str, str]]:
         kind = found.lastgroup
         if kind == "name":
             out.append((kind, found[kind].replace("``", "`")))
+        elif kind == "text" and mode & ANSI_QUOTES and found[kind][0] == '"':
+            out.append(("name", found[kind][1:-1].replace('""', '"')))
         elif kind not in ("skip", "version"):
             out.append((kind, found[kind]))
     return out

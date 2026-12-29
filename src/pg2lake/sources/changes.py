@@ -37,11 +37,15 @@ class Commit:
 
 @dataclass(frozen=True)
 class Relation:
-    """A table's definition, sent before its first change and again after it changes."""
+    """A table's definition, sent before its first change and again after it changes.
+
+    identity   positions of the columns whose old values come with an update or delete; None: the complete old row does
+    """
     id: int
     schema: str
     table: str
     columns: tuple[tuple[str, int, int], ...]     # (name, type id, type modifier)
+    identity: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -117,11 +121,13 @@ class LogStatus:
     state        the source's own word for it; MISSING or LOST if changes were deleted before they were read
     held_bytes   log the source keeps because this replication hasn't read it; None if it is MISSING, or if the source keeps its
                  log for a time of its own
+    confirmed    the position up to which the source was told that everything is stored; 0 if it can't say
     saved_bytes  for a source whose log is saved on this computer: how much that takes now, and
     limit_bytes  how much it may take
     """
     state: str
     held_bytes: int | None
+    confirmed: int = 0
     saved_bytes: int | None = None
     limit_bytes: int | None = None
 
@@ -136,6 +142,10 @@ class LogStatus:
 
 class LogBroken(Exception):
     """Replication can't continue from its position. The message says why, without a full stop."""
+
+
+class ReadElsewhere(LogBroken):
+    """Something else read on from our position, such as another copy of this project folder: changes are missing here."""
 
 
 class LogWaits(Exception):

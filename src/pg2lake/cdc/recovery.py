@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from ..connection.config import Settings, redact
 from ..copies.catalog import is_s3
 from ..sources import LABELS, logs
-from ..sources.changes import LogBroken
+from ..sources.changes import LogBroken, ReadElsewhere
 from ..storage import s3
 from . import background, replications, state
 
@@ -62,6 +62,8 @@ def recover(settings: Settings) -> Outcome:
         with source.connect(settings) as conn:
             source.check_restart(settings, conn, p)
         background.start(settings)
+    except ReadElsewhere as error:                    # a new copy here would end the other one's replication
+        return Outcome(FAILED, f"{error}. Use the newest copy of the project, on one computer only.")
     except LogBroken as error:
         return Outcome(LOST, f"{error}.")
     except Exception as error:

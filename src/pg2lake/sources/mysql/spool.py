@@ -111,7 +111,7 @@ def transactions(folder: Path, after: int = 0, until: int | None = None):
     """(Head, End, its events) for each complete one that ends after `after`, and not after `until`. The events are read while going
     through them, so a large transaction is never in memory as a whole. ValueError if a file is damaged, or if what is there ends
     before `until`: the collector said that it had saved everything up to there."""
-    found, reached = files(folder), after
+    found, reached, last = files(folder), after, None                # last: where the one before ended
     for path, following in zip(found, [*found[1:], None]):
         if following and int(following.stem) <= after:
             continue
@@ -122,8 +122,13 @@ def transactions(folder: Path, after: int = 0, until: int | None = None):
             if content is None:
                 raise ValueError(f"{path} is damaged")
             head = Head(**json.loads(content))
-            reached = max(reached, head.start)
+            if last is not None and head.previous != last:
+                raise ValueError(f"The saved log in {folder} is damaged: a part before {path.name} is missing")
+            reached, last = max(reached, head.start), head.start
             for end, stop in _ends(path, places):
+                if end.previous != last:             # a damaged length can lead past an END, to a later one that is intact
+                    raise ValueError(f"{path} is damaged")
+                last = end.end
                 if until is not None and end.end > until:
                     return
                 if end.end > after:

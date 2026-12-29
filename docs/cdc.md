@@ -319,7 +319,8 @@ the old one. Postgres leaves large unchanged (TOAST) values out of the WAL; they
 **Apply.** Files holding a changed key are rewritten without those rows, and the new versions go into a new file. One
 Iceberg commit swaps the files and records the position in the table property `pg2lake.cdc.lsn`.
 
-**Confirm.** Only after every table is committed does the slot move forward.
+**Confirm.** Only after every table is committed does the slot move forward. The position is saved in the project first, so
+the slot is never ahead of it, whenever a crash happens.
 
 ### If it crashes
 
@@ -337,6 +338,29 @@ after a crash two tables can be at different positions until the next run.
 
 A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
 invalidated slot all stop replication with the reason. The copy stays at its last good position.
+
+**A changed primary key** stops it too. The copy finds rows by the key the table had at setup, and Postgres sends only the key
+of a deleted row, so a delete logged under another key couldn't be applied. It is checked twice: in Postgres before each
+run, and in the log itself, which holds the state of the time each change was made. The second also notices a key or
+`REPLICA IDENTITY` that was changed and put back between two runs. Put back before a row of the table changed, replication
+continues; otherwise it needs a new first snapshot. Dropping a key and adding the same one again, or `REPLICA IDENTITY FULL`,
+changes nothing. Before 2026-12-30 such deletes were lost without an error: `verify` finds them. The same happened to every
+delete from a table whose key has `INCLUDE` columns; one set up before then stops, and needs a new first snapshot.
+
+One case isn't noticed: a key that is dropped with `REPLICA IDENTITY FULL` on, rows with the same key added, and the key put back,
+all between two runs ([issue 91](https://github.com/aaadddi/pg2lake/issues/91)).
+
+**A slot that is ahead of the project** stops it too. That happens when two copies of a project folder are used, such as on an
+old and a new computer, or when an older backup is put back: they share the slot, and what one of them confirms, the other
+can't read any more. It is checked after reading each round, before anything is written, and before anything that deletes files
+or the slot: tidying up after a move, `cdc move` (before it starts, and before the old files go) and `cdc drop`. So a
+move needs Postgres to be reachable.
+
+- Use the newest copy, on one computer only. It isn't affected.
+- `cdc drop` refuses in the older copy, because it would remove the slot the newest one needs. If that no longer exists, use
+  `cdc drop --force` (in the interface, a box to tick), then `cdc init --replace`.
+- Two computers that read the same round at the same instant, before either confirms it, aren't noticed until the next round. If
+  their tables are in the same S3 folder, they can disturb each other's files.
 
 ## Costs and limits
 
@@ -396,6 +420,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_move.py`: moving to another folder: every direction while the tables change, stopped and killed at every step, S3
   lost at different points, a running schedule, and the commands and the page. Moving between two buckets of AWS isn't tested.
 - `tests/test_cdc_turns.py`: whoever waits for the tables gets a turn when snapshots follow each other. Needs no server.
+- `tests/test_cdc_older_copy.py`: an older copy of the project folder: nothing is written or removed by it, the newest goes on, and
+  crashes around the confirming of a position aren't taken for one.
 - `tests/test_cdc_several.py`: several replications: the same table twice, one repaired or removed without touching the other,
   a setup that fails, separate schedules, tables without a key, the commands and the pages.
 - `tests/test_cdc_s3.py`: tables in S3: the connection cut at each of the 29 times one run uses it, retried by `cdc run`, a wrong

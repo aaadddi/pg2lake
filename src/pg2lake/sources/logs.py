@@ -25,14 +25,17 @@ state.Pipeline, and positions are whole numbers that only go up:
     collecting(settings, p, wait_s=2)          context: meanwhile the log is saved here, if this source needs that. Gives what does it,
                                                with `alive`, `error` and stop(), or None if another process does it or it isn't
                                                needed. `wait_s`: how long to wait for another process to end
-    check_log(settings, conn, p)               LogBroken if changes were lost
+    check_log(settings, conn, p)               LogBroken if changes were lost, ReadElsewhere if something else has read them
     check_restart(settings, conn, p)           the same after a time in which nothing ran here, before anything is started
     check_table(conn, schema, p, table)        LogBroken if changes to this table can no longer be matched
-    readable(settings, p, until)               wait until the log can be read up to `until`, or a part of it: up to where. LogBroken,
+    readable(settings, p, until, deadline=None)          wait until the log can be read up to `until`, or a part of it: up to where. Waits
+                                               until `deadline` (time.monotonic()) at most. LogBroken,
                                                or LogWaits if there is nothing to read yet
     read_round(settings, conn, p, until, limit=None)     (position, message, original bytes) of the next whole transactions, up to `until`.
-                                               Messages are those of changes.py. Reading again gives the same ones
-    confirm(settings, conn, p, position)       everything before `position` is stored in the copies: the source may delete it
+                                               Messages are those of changes.py. Reading again gives the same ones.
+                                               ReadElsewhere, at the end, if they may not be all that follow p.position
+    confirm(settings, conn, p, position)       everything before `position` is stored in the copies: the source may delete it.
+                                               `p` is saved with that position first, so the source is never ahead of it
     status(settings, conn, p)                  the LogStatus
     behind(conn, p, now)                       bytes of log between p.position and position `now`
     warnings(settings)                         {kind of trouble: what the user should know and do about it}

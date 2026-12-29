@@ -172,7 +172,7 @@ def collecting(settings, p, wait_s: float = 2):
         saving.stop()
 
 
-def readable(settings, p, until: int) -> int:
+def readable(settings, p, until: int, deadline: float | None = None) -> int:
     """Wait until everything up to `until` is saved. If that takes long, or there is no more room, a part will do: applying it
     makes room."""
     began, waited = time.time(), time.monotonic()
@@ -190,7 +190,8 @@ def readable(settings, p, until: int) -> int:
             return s.position
         if fresh and s.state == collector.FULL:
             raise LogWaits(s.message)
-        if waited_s > (LONGEST_READY_S if fresh and s.state == collector.COLLECTING else READY_S):
+        too_late = deadline is not None and time.monotonic() > deadline
+        if too_late or waited_s > (LONGEST_READY_S if fresh and s.state == collector.COLLECTING else READY_S):
             raise LogWaits("MySQL's log isn't saved up to now yet" + (f": {s.message}" if s and s.message else ""))
         time.sleep(0.05)
 
@@ -242,12 +243,13 @@ def confirm(settings, conn, p, position: int) -> None:
 
 
 def status(settings, conn, p) -> LogStatus:
-    """How the saved log is doing. MySQL keeps its own for a time that doesn't depend on us."""
+    """How the saved log is doing. MySQL keeps its own for a time that doesn't depend on us, and is never told what was stored, so
+    it can't say whether another copy of the project has read on (`confirmed` stays 0)."""
     s = collector.status(settings.warehouse)
     if s is None:
-        return LogStatus(collector.STOPPED, None, 0, p.log_limit)
+        return LogStatus(collector.STOPPED, None, saved_bytes=0, limit_bytes=p.log_limit)
     state = LogStatus.LOST if s.lost else s.state if collector.active(settings.warehouse) else collector.STOPPED
-    return LogStatus(state, None, spool.size(collector.folder(settings.warehouse)), p.log_limit)
+    return LogStatus(state, None, saved_bytes=spool.size(collector.folder(settings.warehouse)), limit_bytes=p.log_limit)
 
 
 def behind(conn, p, now: int) -> int:

@@ -80,7 +80,9 @@ def describe_table(conn, schema: str, table: str) -> Table:
     cols = conn.execute(
         "SELECT a.attname, a.atttypid::int8, a.atttypmod, CASE t.typtype WHEN 'e' THEN 'enum' ELSE t.typname END, "
         "       t.typtype::text, a.attgenerated <> '', "
-        "       array_position((SELECT indkey::int2[] FROM pg_index WHERE indrelid = a.attrelid AND indisprimary), a.attnum) "
+        # indkey counts from 0 and ends with the INCLUDE columns, which aren't part of the key.
+        "       array_position((SELECT (indkey::int2[])[0:indnkeyatts - 1] FROM pg_index "
+        "                       WHERE indrelid = a.attrelid AND indisprimary), a.attnum) "
         "FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid "
         "WHERE a.attrelid = %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", (oid,)).fetchall()
     keys = [i for i, c in enumerate(cols) if c[6] is not None]

@@ -15,6 +15,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from ...cdc import CDC, background, history, replications, state
 from ...cdc.batch import LoggedChange
+from ...cdc.main import UsedElsewhere
 from ...connection import workspaces
 from ...connection.config import Settings, redact
 from ...copies.catalog import is_s3
@@ -28,7 +29,8 @@ from .change_details import LABELS
 
 STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.INTERRUPTED: "Interrupted",
           replications.FAILED: "✗ last run failed",
-          replications.UNFINISHED: "First snapshot not finished", replications.LOST: "✗ set it up again: log lost"}
+          replications.UNFINISHED: "First snapshot not finished", replications.LOST: "✗ set it up again: log lost",
+          replications.ELSEWHERE: "✗ used by another copy"}
 EVERY_CHOICES = list(replication_setup.INTERVALS)
 RETENTION_CHOICES = ["1h", "6h", "1d", "7d", "30d"]
 HISTORY_CHOICES = ["1d", "7d", "30d", "90d", "365d"]
@@ -92,6 +94,7 @@ def _one(settings: Settings, tables: list[str]) -> None:
     st.warning("The first snapshot is still being taken, or was interrupted. If it was, set this replication up again: "
                "what is left of it is removed first.")
     replication_setup.start_button(tables, "Set it up again", name)
+    _stop_replicating(settings)
 
 
 def _status(settings: Settings, pipeline: state.Pipeline) -> None:
@@ -144,6 +147,9 @@ def _live(settings: Settings) -> None:
     })
     if now and now["slot_state"] in ("missing", "lost"):
         st.error("The replication slot is gone, so changes were lost. Stop replicating, then set it up again.")
+    if now and now["read_elsewhere"]:
+        st.error("Another copy of this project has gone on with this replication, on another computer or before a backup was put back. "
+                 "Nothing is captured here any more. Use the newest copy.")
     if is_s3(pipeline.folder) and pipeline.last_run:
         moved = pipeline.last_run["tables"].values()
         st.caption(f"The last run sent {human(sum(t['bytes_written'] for t in moved))} to S3 and read about "
@@ -269,15 +275,25 @@ def _stop_replicating(settings: Settings) -> None:
     with st.expander("Stop replicating"):
         st.caption("Removes the publication and replication slot from Postgres. The Iceberg tables, snapshots and change "
                    "log stay, no longer updated. Other replications go on.")
-        sure = st.checkbox("I understand that starting again needs a new first snapshot")
+        sure, force = st.checkbox("I understand that starting again needs a new first snapshot"), False
+        used_elsewhere = f"used_elsewhere_{settings.warehouse}"
+        if st.session_state.get(used_elsewhere):
+            st.warning("Another copy of this project has gone on with this replication, on another computer or before a backup was "
+                       "put back. Removing it here would end it there too.")
+            force = st.checkbox("That copy no longer exists. Remove the replication anyway")
+            sure = sure and force
         if st.button("Stop replicating", disabled=not sure):
             try:
                 if state.runner_active(settings.warehouse):
                     background.stop(settings)
-                CDC(settings).drop()
+                CDC(settings).drop(force)
+            except UsedElsewhere:
+                st.session_state[used_elsewhere] = True
+                st.rerun()
             except Exception as error:
                 show_error(error, settings)
                 return
+            st.session_state.pop(used_elsewhere, None)
             _open(None)
             st.rerun()
 
