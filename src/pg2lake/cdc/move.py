@@ -35,7 +35,7 @@ from ..storage import iceberg_files, s3
 from ..storage.transfer import check_space, copy_files
 from . import background, history, move_record, state
 from .destination import check_unused, prepare, resolve_folder, saved_folder, table_folder
-from .main import CDC, DESTINATIONS, CDCError, check_schedule, metadata_to_keep
+from .main import CDC, DESTINATIONS, CDCError, UsedElsewhere, check_schedule, metadata_to_keep
 from .move_record import Move
 from .versions import tag
 
@@ -399,7 +399,7 @@ def _settle_after(settings: Settings, m: Move, error: BaseException) -> None:
     try:
         with state.lock(settings.warehouse, LOCK_WAIT_S):
             _settle(settings, m, step, message)
-            _delete_leftovers(settings, m)
+            _delete_if_newest(settings, m)
     except state.Busy:
         logger.warning("the copied files are deleted by the next run")
 
@@ -444,12 +444,13 @@ def _delete_leftovers(settings: Settings, m: Move) -> None:
 
 def _delete_if_newest(settings: Settings, m: Move) -> None:
     """_delete_leftovers after a move, which can have taken hours: another copy of the project may have gone on since, and need
-    the old files. If the source can't be asked now, the next run deletes them."""
+    the old files. Then they stay, and the next run says why it can't go on. They also stay if the source can't be asked now:
+    the next run deletes them. Neither is an error of the move, which has ended by now."""
     cdc = CDC(settings)
     try:
         cdc.check_newest()
-    except cdc.source.CONNECTION_ERRORS as error:
-        logger.warning("the old files are deleted by the next run: %s", redact(str(error), settings.dsn, settings.kind))
+    except (UsedElsewhere, *cdc.source.CONNECTION_ERRORS) as error:
+        logger.warning("files left over from the move aren't deleted now: %s", redact(str(error), settings.dsn, settings.kind))
         return
     _delete_leftovers(settings, m)
 
