@@ -9,6 +9,7 @@ import os
 import random
 import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -34,8 +35,8 @@ TABLES = ["orders", "items", "no key"]
 
 def test_positions():
     """They go up within a file and from file to file, fit in 64 bits, and survive being written as text."""
-    places = [("binlog.000001", 4), ("binlog.000001", 2**32 - 1), ("binlog.000002", 4), ("binlog.999999", 157),
-              ("a.b-bin.1000000", 4), ("binlog.2147483647", 2**32 - 1)]
+    places = [("binlog.000001", 4), ("binlog.000001", 2**40 - 1), ("binlog.000002", 4), ("binlog.999999", 157),
+              ("a.b-bin.1000000", 4), ("binlog.8388607", 2**40 - 1)]
     numbers = [log.position(*place) for place in places]
     assert numbers == sorted(set(numbers)) and numbers[-1] < 2**63
     assert [log.position_number(log.position_text(n)) for n in numbers] == numbers
@@ -43,9 +44,9 @@ def test_positions():
 
 
 def test_a_position_that_does_not_fit():
-    """A single transaction can make a file larger than 4 GB. Better no copy than a wrong position."""
-    with pytest.raises(ValueError, match="FLUSH BINARY LOGS"):
-        log.position("binlog.000001", 2**32)
+    """Better no copy than a wrong position."""
+    with pytest.raises(ValueError, match="too large"):
+        log.position("binlog.000001", 2**40)
 
 
 # ---------------------------------------------------------------- with a server
@@ -64,14 +65,20 @@ def connection():
 
 @pytest.fixture(params=["REPEATABLE-READ", "READ-COMMITTED"])
 def db(request, tmp_path, monkeypatch):
-    """A cursor in a database with three tables, on a server with each of the usual isolation levels, and pg2lake allowed to
-    use MySQL's log. The server's settings are put back."""
+    """The test database, with each of the usual isolation levels."""
     monkeypatch.setitem(logs.LOGS, "mysql", log)
+    with database(request.param, tmp_path) as cursor:
+        yield cursor
+
+
+@contextmanager
+def database(isolation, home):
+    """A cursor in a database with three tables. The server's settings are put back."""
     server = pymysql.connect(**login(), autocommit=True)
     with server.cursor() as cursor:
         cursor.execute("SELECT @@GLOBAL.transaction_isolation, @@GLOBAL.binlog_row_metadata")
         before = cursor.fetchone()
-        cursor.execute("SET GLOBAL transaction_isolation = %s, GLOBAL binlog_row_metadata = 'FULL'", [request.param])
+        cursor.execute("SET GLOBAL transaction_isolation = %s, GLOBAL binlog_row_metadata = 'FULL'", [isolation])
         cursor.execute(f"DROP DATABASE IF EXISTS {DB}")
         cursor.execute(f"CREATE DATABASE {DB}")
         cursor.execute(f"USE {DB}")
@@ -80,7 +87,8 @@ def db(request, tmp_path, monkeypatch):
         cursor.execute("CREATE TABLE `no key` (id INT, v INT)")
         for table in TABLES:
             cursor.executemany(f"INSERT INTO `{table}` VALUES (%s, %s)", [(-n, n) for n in range(1, 201)])
-        cursor.settings = make_settings(URL, schema=DB, kind="mysql", home=tmp_path)
+        cursor.settings = make_settings(URL, schema=DB, kind="mysql", home=home)
+        cursor.home = home
         yield cursor
         cursor.execute(f"DROP DATABASE {DB}")
         cursor.execute("SET GLOBAL transaction_isolation = %s, GLOBAL binlog_row_metadata = %s", before)

@@ -188,6 +188,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   know. Problems per MySQL version are in issue 71 (`REPORT`, linked from the warnings): keep it in step with what the checks find.
 - MySQL's first copy (2026-12-29): `sources/mysql/log.py`, tests `tests/test_mysql_first_copy.py` (they add it to `logs.LOGS`; add it for good once
   changes can be read). A MySQL server may be set to `READ COMMITTED`: any session that needs one moment must set `REPEATABLE READ` itself.
+- MySQL's collector (2026-12-29): `sources/mysql/collector.py` + `binlog.py` + `spool.py`, tests `tests/test_mysql_collector.py`. It asks for the
+  binlog itself: the library hides reconnects and doesn't give the original bytes. Where to go on is always the end of the last complete
+  transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Not started by `cdc/` yet: reading the spool as
+  `changes.py` messages and applying it is next. Its messages never forecast when the disk is full or the log deleted (user's decision).
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

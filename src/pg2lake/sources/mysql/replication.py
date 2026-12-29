@@ -36,15 +36,16 @@ _CASCADES = ("CASCADE", "SET NULL", "SET DEFAULT")
 # ---------------------------------------------------------------- connection
 
 @contextmanager
-def connect(settings):
-    """An autocommit connection with the login and TLS options of the settings."""
+def connect(settings, silence_s: float | None = None):
+    """An autocommit connection with the login and TLS options of the settings. If the server says nothing for `silence_s`
+    seconds when it should, the connection counts as lost."""
     parts = source._parse(settings.dsn)
     if unknown := {"ssl_crl", "ssl_crlpath"} & set(parts):
         raise ValueError(f"Replication can't use {', '.join(sorted(unknown))} yet")
     conn = pymysql.connect(
         host=parts["host"], port=int(parts.get("port", source.DEFAULT_PORT)), user=parts.get("user"),
         password=parts.get("password", ""), unix_socket=parts.get("socket"), charset="utf8mb4", autocommit=True,
-        connect_timeout=int(parts.get("connect_timeout", 10)), **_tls(parts))
+        connect_timeout=int(parts.get("connect_timeout", 10)), read_timeout=silence_s, **_tls(parts))
     try:
         yield conn
     finally:
@@ -84,15 +85,20 @@ def check(conn, schema: str, tables: list[str]) -> list[Check]:
     version = _check_version(show)
     if not version.ok:
         return [version]
-    on_rds = show["basedir"].startswith("/rdsdbbin/") or "aurora_version" in show
+    on_rds = _on_rds(show)
     out = [version, _check_log_on(show, on_rds)]
     out += [_check_setting(show, name, on_rds) for name in _LOG_SETTINGS if name in show]
     out += _check_rights(conn, schema, show)
     if out[1].ok:
         out += _check_what_is_logged(conn, schema, show)
-        out.append(_check_retention(conn, show, on_rds))
+        out += [_check_retention(conn, show, on_rds), _check_hidden(conn)]
     logs_cascades = _logs_cascades(show)
     return out + [_check_table(conn, schema, t, logs_cascades, show["version"]) for t in tables]
+
+
+def _on_rds(show: dict) -> bool:
+    """Is it Amazon RDS or Aurora?"""
+    return show["basedir"].startswith("/rdsdbbin/") or "aurora_version" in show
 
 
 def _version(show: dict) -> tuple[int, ...]:
@@ -213,6 +219,46 @@ def _log_size(conn) -> str:
     except pymysql.err.MySQLError:
         return ""
     return f": the log takes {size / 1e9:.1f} GB now" if size >= 1e8 else f": the log takes {size / 1e6:.0f} MB now"
+
+
+# ---------------------------------------------------------------- changes that aren't logged
+
+def hidden_changes(conn) -> tuple[int, float | None] | None:
+    """(sessions that have logging turned off now, when a session last changed that: seconds since 1970). None if this user
+    may not ask, or the server doesn't count.
+
+    An administrator can turn the binlog off for their own session, with SET sql_log_bin = 0. What is changed then is in the
+    tables, but not in the log. MySQL's statistics only show that it happened, not to which tables, and they start again
+    with the server."""
+    try:
+        if not _rows(conn, "SELECT @@performance_schema")[0][0]:
+            return None
+        off = _rows(conn, "SELECT COUNT(*) FROM performance_schema.variables_by_thread "
+                          "WHERE variable_name = 'sql_log_bin' AND variable_value = 'OFF'")[0][0]
+        last = _rows(conn, "SELECT UNIX_TIMESTAMP(MAX(last_seen)) FROM performance_schema.events_statements_summary_by_digest "
+                           "WHERE LOWER(digest_text) LIKE 'set %sql_log_bin%' AND count_star > sum_errors")[0][0]
+    except pymysql.err.MySQLError:
+        return None
+    return off, None if last is None else float(last)
+
+
+def _check_hidden(conn) -> Check:
+    """Does somebody make changes that the log doesn't have?"""
+    name, found = "changes hidden from the log", hidden_changes(conn)
+    if found is None:
+        user, host = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
+        why = ("can't be checked. An administrator can turn logging off for a session (sql_log_bin = 0), and its changes would be "
+               f"missing in the copy. To let pg2lake look for that, run GRANT SELECT ON performance_schema.* TO '{user}'@'{host}';")
+        return Check(name, True, "can't be checked", warning=why)
+    off, last = found
+    if not off and last is None:
+        return Check(name, True, "none since MySQL started")
+    now = f"{off} open session{'' if off == 1 else 's'} have logging turned off now" if off != 1 else (
+        "1 open session has logging turned off now")
+    return Check(name, True, now if off else "logging was turned off or on for a session before", warning=(
+        (now if off else "Someone has turned logging off or on for a session since MySQL started")
+        + " (sql_log_bin). Changes made with logging off don't reach the copy. If that happens after the first copy, run "
+          "verify and copy the tables that differ again"))
 
 
 # ---------------------------------------------------------------- rights

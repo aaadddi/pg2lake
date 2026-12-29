@@ -11,37 +11,16 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from . import replication
+from . import binlog, replication
+from .binlog import position, position_number, position_text
 from .replication import CONNECTION_ERRORS, check, connect, describe_table
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_number", "position_text"]
 
 # While LOCK TABLES waits for a long transaction, all later writes to the table wait behind it. So it gives up soon.
 LOCK_WAIT_S = 5
 LONG_COPY_S = 7 * 86400                      # how long a connection may sit idle while tables are copied
 _LOCK_TIMEOUT, _TABLE_CHANGED = 1205, "Table definition has changed"
-_OFFSET_BITS = 32
-
-
-# ---------------------------------------------------------------- positions
-
-def position(file: str, offset: int) -> int:
-    """A place in the binlog as one number that only goes up: the number of the file, then the place in it."""
-    number = int(file.rsplit(".", 1)[1])
-    if offset >> _OFFSET_BITS or number >> (63 - _OFFSET_BITS):
-        raise ValueError(f"The binlog position {file}:{offset} is too large. Run FLUSH BINARY LOGS; and try again")
-    return number << _OFFSET_BITS | offset
-
-
-def position_text(number: int) -> str:
-    """The number of the file and the place in it, such as 000042:1573. The rest of the file's name is Pipeline.log_name."""
-    return f"{number >> _OFFSET_BITS:06d}:{number & (1 << _OFFSET_BITS) - 1}"
-
-
-def position_number(text: str) -> int:
-    """The reverse of position_text."""
-    file, offset = text.split(":")
-    return position(f".{file}", int(offset))
 
 
 def current_position(conn) -> tuple[int, float]:
@@ -77,6 +56,9 @@ def first_snapshot(settings, conn, p):
         with _locked(conn, settings.schema, p.tables):
             _send(con, f"SELECT 1 FROM {_name(settings.schema, p.tables[0])} LIMIT 1")          # opens the snapshot, of all tables
             start, clock = current_position(conn)
+        if binlog.split(start)[1] >= binlog.REACHABLE:
+            raise ValueError("MySQL's newest binlog file is larger than 4 GB, and the log can't be asked for from there. "
+                             "Run FLUSH BINARY LOGS; and try again.")
         yield start, clock, con
     except duckdb.Error as error:
         if _TABLE_CHANGED not in str(error):
