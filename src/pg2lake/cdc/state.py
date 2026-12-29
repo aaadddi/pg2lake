@@ -65,6 +65,11 @@ class Pipeline:
         """The replicated tables."""
         return list(self.columns)
 
+    def is_behind(self, confirmed: int) -> bool:
+        """Was the source told that everything up to `confirmed` is stored, although it isn't stored here? Then another copy of
+        this folder has read on. Before the slot exists there is no position to compare."""
+        return 0 < self.position < confirmed
+
 
 def _connect(warehouse: Path) -> sqlite3.Connection:
     """The project database, with the table that holds the pipeline."""
