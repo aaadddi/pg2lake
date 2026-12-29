@@ -15,6 +15,7 @@ import psycopg
 import pytest
 
 import pg2lake
+from pg2lake import sources
 from pg2lake.cdc import CDC, CDCError, iceberg, replications, state
 from pg2lake.copies import catalog
 from pg2lake.sources.postgres import replication as postgres
@@ -303,6 +304,7 @@ def test_columns_a_key_only_includes_are_not_part_of_it(src):
             "INSERT INTO t SELECT 'row ' || i, i, i, i % 3 FROM generate_series(1, 100) i")
     src.cdc.init(["t"])
     assert state.load(src.lake.settings.warehouse).keys == {"t": [1, 3]}
+    assert [c.name for c in sources.table_schema(src.lake.settings, "t") if c.key] == ["b", "a"]      # the Tables page
     src.sql("DELETE FROM t WHERE b = 1", "UPDATE t SET v = 'new' WHERE b = 2", "UPDATE t SET b = 500 WHERE b = 3")
     src.check("t")
 

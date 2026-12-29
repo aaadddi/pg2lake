@@ -112,9 +112,11 @@ class LogStatus:
 
     state        the source's own word for it; MISSING or LOST if changes were deleted before they were read
     held_bytes   log the source keeps because this replication hasn't read it; None if it is MISSING
+    read_elsewhere   something else has read on from our position, so what came after it can't be read here any more
     """
     state: str
     held_bytes: int | None
+    read_elsewhere: bool = False
 
     MISSING = "missing"
     LOST = "lost"
@@ -127,6 +129,10 @@ class LogStatus:
 
 class LogBroken(Exception):
     """Replication can't continue from its position. The message says why, without a full stop."""
+
+
+class ReadElsewhere(LogBroken):
+    """Something else read on from our position, such as another copy of this project folder: changes are missing here."""
 
 
 class TooSlow(Exception):

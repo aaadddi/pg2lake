@@ -16,11 +16,13 @@ state.Pipeline, and positions are whole numbers that only go up:
                                                source, attached as `src`, exactly at that position, in a transaction that is
                                                already open
     current_position(conn)                     (position, the source's clock in seconds since 1970): all before it can be read
-    check_log(conn, schema, p)                 LogBroken if changes were lost
+    check_log(conn, schema, p)                 LogBroken if changes were lost, ReadElsewhere if something else has read them
     check_table(conn, schema, p, table)        LogBroken if changes to this table can no longer be matched
     read_round(conn, p, until, limit=None)     (position, message, original bytes) of the next whole transactions, up to `until`.
-                                               Messages are those of changes.py. Reading again gives the same ones
-    confirm(conn, p, position)                 everything before `position` is stored in the copies: the source may delete it
+                                               Messages are those of changes.py. Reading again gives the same ones.
+                                               ReadElsewhere, at the end, if they may not be all that follow p.position
+    confirm(conn, p, position)                 everything before `position` is stored in the copies: the source may delete it.
+                                               `p` is saved with that position first, so the source is never ahead of it
     status(conn, p)                            the LogStatus
     present_moment(settings, table, left)      context: (position, snapshot, dsn) of now, for `verify`. Connect with the dsn and
                                                call adopt() to see it. left() gives the seconds that remain. May raise TooSlow

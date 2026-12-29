@@ -15,6 +15,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from ...cdc import CDC, background, history, replications, state
 from ...cdc.batch import LoggedChange
+from ...cdc.main import UsedElsewhere
 from ...connection import workspaces
 from ...connection.config import Settings, redact
 from ...copies.catalog import is_s3
@@ -268,15 +269,25 @@ def _stop_replicating(settings: Settings) -> None:
     with st.expander("Stop replicating"):
         st.caption("Removes the publication and replication slot from Postgres. The Iceberg tables, snapshots and change "
                    "log stay, no longer updated. Other replications go on.")
-        sure = st.checkbox("I understand that starting again needs a new first snapshot")
+        sure, force = st.checkbox("I understand that starting again needs a new first snapshot"), False
+        used_elsewhere = f"used_elsewhere_{settings.warehouse}"
+        if st.session_state.get(used_elsewhere):
+            st.warning("Another copy of this project has gone on with this replication, on another computer or before a backup was "
+                       "put back. Removing it here would end it there too.")
+            force = st.checkbox("That copy no longer exists. Remove the replication anyway")
+            sure = sure and force
         if st.button("Stop replicating", disabled=not sure):
             try:
                 if state.runner_active(settings.warehouse):
                     background.stop(settings)
-                CDC(settings).drop()
+                CDC(settings).drop(force)
+            except UsedElsewhere:
+                st.session_state[used_elsewhere] = True
+                st.rerun()
             except Exception as error:
                 show_error(error, settings)
                 return
+            st.session_state.pop(used_elsewhere, None)
             _open(None)
             st.rerun()
 
