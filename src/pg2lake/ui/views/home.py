@@ -1,6 +1,7 @@
 """The interface's home page: the connections, and making a new one.
 
-  render       the list with each connection's state, and "New connection" in a popup: type, then details
+  render       the list with each connection's state, and "New connection" in a popup: type, then details. Above it, the
+               replications that were interrupted (recovery.py)
   open_/close  enter a connection (its Settings go in st.session_state.settings) and leave it again
 
 Passwords stay in this browser session. The list itself is saved without them (connections.py).
@@ -29,6 +30,7 @@ from ...connection.config import (
 from ...copies import catalog, lakehouse
 from ...formatting import plain
 from ..parts.utils import table_with_button
+from . import recovery
 
 ICONS = {"postgres": "🐘", "mysql": "🐬"}
 PLANNED = {"MongoDB": "🍃", "Oracle": "🏛️", "Snowflake": "❄️", "BigQuery": "🔎"}     # shown, but not built yet
@@ -57,7 +59,7 @@ def close() -> None:
 
 def _forget() -> None:
     """Drop everything the pages remember about the open connection: results, choices, setup steps."""
-    keep = ("passwords", "lake_generation", "probes")
+    keep = ("passwords", "lake_generation", "probes", recovery.HIDDEN)
     for k in [k for k in st.session_state if k not in keep]:
         del st.session_state[k]
 
@@ -168,6 +170,9 @@ def _list() -> None:
     head.title("Connections")
     if message := st.session_state.pop("home_message", None):
         st.success(message)
+    passwords = st.session_state.passwords
+    recovery.render(shown | {i: (c.name, c.settings(passwords.get(i)), c.needs_password and i not in passwords)
+                             for i, c in saved.items() if c.archived}, _probe)
     if not shown:
         with st.container(border=True, horizontal_alignment="center"):
             st.subheader("No connections yet")

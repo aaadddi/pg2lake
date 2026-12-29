@@ -26,6 +26,7 @@ state.Pipeline, and positions are whole numbers that only go up:
                                                with `alive`, `error` and stop(), or None if another process does it or it isn't
                                                needed. `wait_s`: how long to wait for another process to end
     check_log(settings, conn, p)               LogBroken if changes were lost
+    check_restart(settings, conn, p)           the same after a time in which nothing ran here, before anything is started
     check_table(conn, schema, p, table)        LogBroken if changes to this table can no longer be matched
     readable(settings, p, until)               wait until the log can be read up to `until`, or a part of it: up to where. LogBroken,
                                                or LogWaits if there is nothing to read yet

@@ -194,7 +194,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - MySQL replication (2026-12-29): `logs.LOGS["mysql"]`, `cdc init|run|...` from the CLI and Python. `messages.py` turns the spool into `changes.py` messages,
   `statements.py` says what an SQL statement does (unknown → stop). `CDC.start` holds `source.collecting()` all the time, `_run` starts one itself if
   none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. Not built: the pages,
-  `present_moment` (verify), K29. The UI still hides replication for MySQL (`LIVE_QUERY_KINDS`).
+  `present_moment` (verify). The UI still hides replication for MySQL (`LIVE_QUERY_KINDS`).
+- Recovery after a restart (2026-12-30): `state.interrupted` = the `cdc-running` file is there, no stop was requested, nothing runs. SIGTERM is
+  the system (`CDC.stop(by_system=True)`), SIGINT and the stop file are the user. `cdc/recovery.py` + `ui/views/recovery.py` (home page). Each log
+  module has `check_restart`. Never copy tables again there. Starting at boot is #90, design first.
 - Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values

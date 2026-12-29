@@ -320,6 +320,7 @@ These need a server, and are skipped without one:
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
+| `test_cdc_recovery.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_MYSQL`, each for its own part |
 | `test_cdc_s3.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`. Add `PG2LAKE_TEST_CDC_S3=1` to run the other replication tests in S3 too |
 
 So the default test run never reads from a real source database. The interface tests run pages without a browser.
@@ -391,7 +392,7 @@ names looked the same). The note now also holds the connection's id.
 | K37 | When a replication moves to another folder, the rows of earlier snapshots stay behind, also those of manual ones |
 | K38 | Every replication reads Postgres's whole log by itself, so several of the same tables cost that many reads |
 | K28 | The change log more than doubled the memory for a 1,000,000-row transaction (1.3 → 2.9 GB) |
-| K29 | **High priority.** The schedule started from the UI doesn't survive a restart of the computer. For MySQL that can lose changes, so starting it again automatically comes before the release of MySQL replication; a better solution must follow |
+| K29 | **High priority.** The schedule doesn't start by itself after a restart of the computer. The home page lists what was interrupted and goes on with it, but only once pg2lake is opened; until then the database may delete changes. Starting at boot: [#90](https://github.com/aaadddi/pg2lake/issues/90) |
 | K22 | `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are superseded experiments that could be deleted |
 
 ## 16. Not built yet
@@ -405,7 +406,7 @@ names looked the same). The note now also holds the connection's id.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
   replication from MySQL on the command line and in Python. Missing: the pages, `verify`, and
-  starting again after a restart (K29).
+  starting by itself after a restart (K29).
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
 - **Doctor for Delta**, and automatic or scheduled maintenance.
 - A full type-mapping report.
