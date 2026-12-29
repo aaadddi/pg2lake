@@ -8,10 +8,11 @@ from test_app_cdc import app, click
 from test_cdc_postgres import FILL, S3, SIMPLE, pytestmark, src  # noqa: F401  (src is a fixture)
 
 import pg2lake
-from pg2lake.cdc import CDC, CDCError, iceberg, state
+from pg2lake.cdc import CDC, CDCError, iceberg, move, replications, state
 from pg2lake.cdc.main import UsedElsewhere
 from pg2lake.cli.main import main
 from pg2lake.copies import lakehouse
+from pg2lake.storage import iceberg_files
 from pg2lake.sources.postgres import replication as postgres
 
 STOPPED = "Another copy of it has probably gone on"
@@ -65,6 +66,8 @@ def test_it_stops_and_writes_nothing(src, older):  # noqa: F811
             action()
     assert lakehouse.versions(s) == before and state.load(s.warehouse).position == plan
     assert [r["status"] for r in src.lake.verify("t", engines="duckdb")] == ["failed"]
+    with pytest.raises(UsedElsewhere, match=STOPPED):
+        src.cdc.pending(limit=1)                               # stops reading before the end of the round
     assert src.cdc.status()["read_elsewhere"]
 
     older.use("newest", instead="older")                       # which isn't affected
@@ -92,14 +95,23 @@ def test_it_stops_even_if_the_newer_one_found_no_changes_to_the_tables(src, tmp_
 @on_disk
 def test_removing_it_would_end_the_newer_one(src, older, capsys):  # noqa: F811
     s = src.lake.settings
-    with pytest.raises(UsedElsewhere, match="cdc drop --force"):
-        src.cdc.drop()
+    for action in (src.cdc.drop, lambda: src.cdc.move(str(s.home / "elsewhere"))):
+        with pytest.raises(UsedElsewhere, match="cdc drop --force"):
+            action()
+    assert not (s.home / "elsewhere").exists()
     assert src.slots() == 1 and state.load(s.warehouse)
     where = ["--url", s.dsn, "--schema", s.schema, "--home", str(s.home)]
     with pytest.raises(SystemExit) as ended:
         main(["cdc", "status", *where])
     assert ended.value.code == 1 and "another copy of this project" in capsys.readouterr().out
-    main(["cdc", "drop", "--force", *where])
+    src.sql("CREATE TABLE second (id int PRIMARY KEY)")
+    src.lake.cdc("second").init(["second"])
+    assert [r.status for r in replications.listing(s)[0]] == [replications.ELSEWHERE, replications.STOPPED]
+    with pytest.raises(SystemExit) as ended:                   # now a list
+        main(["cdc", "status", *where])
+    assert ended.value.code == 1 and replications.ELSEWHERE in capsys.readouterr().out
+    src.lake.cdc("second").drop()
+    main(["cdc", "drop", "--force", "--replication", "main", *where])
     assert src.slots() == 0 and state.load(s.warehouse) is None
     src.cdc.init(["t"], replace=True)
     src.check("t")
@@ -109,6 +121,7 @@ def test_removing_it_would_end_the_newer_one(src, older, capsys):  # noqa: F811
 def test_removing_it_in_the_interface(src, older, press):  # noqa: F811
     at = app(src.lake.settings)
     press(at)                                                  # open it from the list
+    assert any("Another copy" in e.value for e in at.error)    # said before anything is tried
     at.checkbox[0].check().run()
     click(at, "Stop replicating")
     assert src.slots() == 1 and any("Another copy" in w.value for w in at.warning)
@@ -116,6 +129,88 @@ def test_removing_it_in_the_interface(src, older, press):  # noqa: F811
     next(c for c in at.checkbox if "no longer exists" in c.label).check().run()
     click(at, "Stop replicating")
     assert src.slots() == 0 and state.load(src.lake.settings.warehouse) is None
+
+
+@on_disk
+def test_a_copy_from_the_middle_of_a_move_deletes_nothing(src, tmp_path, monkeypatch):  # noqa: F811
+    """It would tidy up the move by deleting the new folder, which the newest one uses by now."""
+    s = src.lake.settings
+    src.lake.close()
+    src.lake = pg2lake.connect(s.dsn, schema=s.schema, home=tmp_path / "project")
+    src.cdc = src.lake.cdc()
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"], folder=str(tmp_path / "old disk"))
+    copies, switch, new = Copies(src), move._switch, tmp_path / "new disk"
+
+    def keep_a_copy(*a):
+        """Everything is copied, but the tables aren't switched yet."""
+        copies.keep("older")
+        return switch(*a)
+
+    with monkeypatch.context() as m:
+        m.setattr(move, "_switch", keep_a_copy)
+        src.cdc.move(str(new))
+    src.sql("DELETE FROM t WHERE id < 20")
+    src.cdc.run_once()
+    copies.use("older", instead="newest")
+    files = set(iceberg_files.listing(str(new)))
+    for action in (src.cdc.run_once, src.cdc.drop, lambda: src.cdc.configure(every_s=60),
+                   lambda: src.cdc.move(str(tmp_path / "third disk"))):
+        with pytest.raises(UsedElsewhere, match="Another copy of this project"):
+            action()
+    assert files and set(iceberg_files.listing(str(new))) == files and src.slots() == 1
+    copies.use("newest", instead="older")
+    src.check("t")
+
+
+@on_disk
+def test_a_copy_from_the_first_snapshot_does_not_remove_the_slot(src, tmp_path, monkeypatch):  # noqa: F811
+    s = src.lake.settings
+    src.lake.close()
+    src.lake = pg2lake.connect(s.dsn, schema=s.schema, home=tmp_path / "project")
+    src.cdc = src.lake.cdc()
+    src.sql(SIMPLE, FILL)
+    copies, write = Copies(src), iceberg.write_snapshots
+
+    def keep_a_copy(*a):
+        """The slot exists, but the tables aren't copied yet."""
+        copies.keep("older")
+        return write(*a)
+
+    with monkeypatch.context() as m:
+        m.setattr(iceberg, "write_snapshots", keep_a_copy)
+        src.cdc.init(["t"])
+    src.sql("DELETE FROM t WHERE id < 20")
+    src.cdc.run_once()
+    copies.use("older", instead="newest")
+    for action in (src.cdc.drop, lambda: src.cdc.init(["t"], replace=True)):
+        with pytest.raises(UsedElsewhere, match="Another copy of this project"):
+            action()
+    assert src.slots() == 1
+    copies.use("newest", instead="older")
+    src.check("t")
+
+
+def test_a_run_at_the_same_time_is_no_other_copy(src, monkeypatch):  # noqa: F811
+    """status() doesn't hold the lock, so the schedule can go on between its loading of the plan and its asking Postgres."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"])
+    s, ask, busy = src.lake.settings, postgres.slot_status, []
+
+    def run_first(*a):
+        """A run just before the slot is looked at."""
+        if not busy:
+            busy.append(1)
+            src.sql("DELETE FROM t WHERE id < 20")
+            CDC(s).run_once()
+            busy.clear()
+        return ask(*a)
+
+    with monkeypatch.context() as m:
+        m.setattr(postgres, "slot_status", run_first)
+        assert not src.cdc.status()["read_elsewhere"]
+        assert [r.status for r in replications.listing(s)[0]] == [replications.STOPPED]
+    src.check("t")
 
 
 def test_reading_on_between_the_check_and_the_reading(src, monkeypatch):  # noqa: F811

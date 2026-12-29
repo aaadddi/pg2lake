@@ -28,7 +28,8 @@ from . import replication_move, replication_setup
 from .change_details import LABELS
 
 STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.FAILED: "✗ last run failed",
-          replications.UNFINISHED: "First snapshot not finished", replications.LOST: "✗ set it up again: log lost"}
+          replications.UNFINISHED: "First snapshot not finished", replications.LOST: "✗ set it up again: log lost",
+          replications.ELSEWHERE: "✗ used by another copy"}
 EVERY_CHOICES = list(replication_setup.INTERVALS)
 RETENTION_CHOICES = ["1h", "6h", "1d", "7d", "30d"]
 HISTORY_CHOICES = ["1d", "7d", "30d", "90d", "365d"]
@@ -144,6 +145,9 @@ def _live(settings: Settings) -> None:
     })
     if now and now["slot_state"] in ("missing", "lost"):
         st.error("The replication slot is gone, so changes were lost. Stop replicating, then set it up again.")
+    if now and now["read_elsewhere"]:
+        st.error("Another copy of this project has gone on with this replication, on another computer or before a backup was put back. "
+                 "Nothing is captured here any more. Use the newest copy.")
     if is_s3(pipeline.folder) and pipeline.last_run:
         moved = pipeline.last_run["tables"].values()
         st.caption(f"The last run sent {human(sum(t['bytes_written'] for t in moved))} to S3 and read about "

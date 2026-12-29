@@ -35,7 +35,7 @@ from ..storage import iceberg_files, s3
 from ..storage.transfer import check_space, copy_files
 from . import background, history, move_record, state
 from .destination import check_unused, prepare, resolve_folder, saved_folder, table_folder
-from .main import DESTINATIONS, CDCError, check_schedule, metadata_to_keep
+from .main import CDC, DESTINATIONS, CDCError, check_schedule, metadata_to_keep
 from .move_record import Move
 from .versions import tag
 
@@ -135,6 +135,7 @@ def move(settings: Settings, folder: str, every_s: float | None = None, delete_o
         move_record.clear_cancel_request(warehouse)
         with ExitStack() as reading:
             with state.lock(warehouse, LOCK_WAIT_S):
+                CDC(settings).check_newest()
                 repair(settings, now=True)
                 p = _plan(settings)
                 root, every_s = _check(settings, p, folder, every_s)
@@ -403,13 +404,19 @@ def _settle_after(settings: Settings, m: Move, error: BaseException) -> None:
         logger.warning("the copied files are deleted by the next run")
 
 
+def needs_repair(settings: Settings) -> bool:
+    """Is there a move that didn't end, or files left over from one?"""
+    m = move_record.load(settings.warehouse)
+    return m is not None and bool(m.unfinished or m.leftovers)
+
+
 def repair(settings: Settings, now: bool = False) -> None:
     """Finish or undo a move whose process ended in the middle, and delete files that are still left over from one. Every
     run calls it. With `now`, also if deleting them failed a moment ago. The caller holds state.lock, and
     move_record.mover too if this process has it."""
-    m = move_record.load(settings.warehouse)
-    if m is None or not (m.unfinished or m.leftovers):
+    if not needs_repair(settings):
         return
+    m = move_record.load(settings.warehouse)
     if m.unfinished:
         _settle(settings, m, move_record.FAILED, "The move was interrupted")
     if m.leftovers and (now or time.time() - m.tried_at > TRY_AGAIN_S):

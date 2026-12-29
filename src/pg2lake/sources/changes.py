@@ -108,11 +108,11 @@ class LogStatus:
 
     state        the source's own word for it; MISSING or LOST if changes were deleted before they were read
     held_bytes   log the source keeps because this replication hasn't read it; None if it is MISSING
-    read_elsewhere   something else has read on from our position, so what came after it can't be read here any more
+    confirmed    the position up to which the source was told that everything is stored; 0 if it can't say
     """
     state: str
     held_bytes: int | None
-    read_elsewhere: bool = False
+    confirmed: int = 0
 
     MISSING = "missing"
     LOST = "lost"

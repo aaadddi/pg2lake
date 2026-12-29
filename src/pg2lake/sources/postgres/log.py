@@ -86,15 +86,10 @@ def _check_ours(conn, p) -> None:
     """The slot is only moved to positions that `p` was saved with before. If it is ahead of `p`, another copy of the project
     folder moved it, and the changes in between were never read here."""
     slot = replication.slot_status(conn, p.slot)
-    if slot and _ahead(slot, p):
+    if slot and p.is_behind(slot["confirmed"]):
         raise ReadElsewhere(f"Postgres's log was already read up to {lsn_to_str(slot['confirmed'])}, but this project only got to "
                             f"{lsn_to_str(p.position)}. Another copy of it has probably gone on from there, on another "
                             "computer or before a backup was put back. The changes in between can't be read here any more")
-
-
-def _ahead(slot: dict, p) -> bool:
-    """Is the slot past our position? Before the first snapshot is done there is none."""
-    return 0 < p.position < slot["confirmed"]
 
 
 def check_table(conn, schema: str, p, table: str) -> None:
@@ -122,7 +117,7 @@ def confirm(conn, p, position: int) -> None:
 def status(conn, p) -> LogStatus:
     """The slot's state and the WAL kept for it."""
     slot = replication.slot_status(conn, p.slot)
-    return LogStatus(slot["wal_status"], slot["held_bytes"], _ahead(slot, p)) if slot else LogStatus(LogStatus.MISSING, None)
+    return LogStatus(slot["wal_status"], slot["held_bytes"], slot["confirmed"] or 0) if slot else LogStatus(LogStatus.MISSING, None)
 
 
 # ---------------------------------------------------------------- one moment, for verify

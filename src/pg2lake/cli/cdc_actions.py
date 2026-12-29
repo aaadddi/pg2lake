@@ -42,7 +42,7 @@ def _chosen(settings: Settings, args) -> Settings:
 
 
 def _list(settings: Settings, args) -> None:
-    """Every replication, one line each. Exit code 1 if one has lost its log."""
+    """Every replication, one line each. Exit code 1 if one has lost its log or another copy of the project uses it."""
     found, problem = replications.listing(settings)
     if not found:
         print("No replications yet. Set one up with `pg2lake cdc init TABLE ...`.")
@@ -58,7 +58,7 @@ def _list(settings: Settings, args) -> None:
             print(f"✗ {r.name}: {r.error}")
     if problem:
         print(f"✗ Postgres can't be asked: {problem}")
-    if any(r.status == replications.LOST for r in found):
+    if any(r.status in (replications.LOST, replications.ELSEWHERE) for r in found):
         sys.exit(1)
 
 
