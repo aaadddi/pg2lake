@@ -40,6 +40,40 @@ def test_all_files_are_written(table):
     assert all(f.file_size_in_bytes == Path(iceberg_files.plain(f.file_path)).stat().st_size for f in new)
 
 
+@pytest.mark.parametrize("stuck", ["before it is there", "when it is open"])
+def test_a_write_that_takes_longer_than_the_wait(table, monkeypatch, stuck):
+    """The error is told in time, and the file is deleted when its writing ends at last."""
+    create, go_on = iceberg_files.PyArrowFileIO.new_output, threading.Event()
+
+    def new_output(io, location):
+        """The first file fails, and the second one hangs. Its name has its number, 00000-1-..., as threads may begin in any order."""
+        file, number = create(io, location), int(location.rsplit("/", 1)[1].split("-")[1])
+        make = file.create
+
+        def hangs(overwrite=False):
+            """Until the test lets it go on."""
+            if number == 0:
+                time.sleep(0.1)
+                raise OSError("disk full")
+            stream = make(overwrite) if stuck == "when it is open" else None
+            if number == 1:
+                go_on.wait(20)
+            return stream or make(overwrite)
+        file.create = hangs
+        return file
+    monkeypatch.setattr(iceberg_files.PyArrowFileIO, "new_output", new_output)
+    monkeypatch.setattr(iceberg_files.NewFiles, "LONGEST_WAIT_S", 0.3)
+    began = time.monotonic()
+    with connect_duckdb() as con, pytest.raises(OSError, match="disk full"):
+        iceberg._write_files(con, table, ROWS)
+    assert time.monotonic() - began < 5
+    working = [t for t in threading.enumerate() if t.name == "pg2lake-new-files"]
+    assert len(working) == 1
+    go_on.set()
+    working[0].join(10)
+    assert not working[0].is_alive() and files(table) == []
+
+
 @pytest.mark.parametrize("failing", [0, 2])
 def test_nothing_is_left_after_an_error(table, monkeypatch, failing):
     """One file can't be written, while others are still open or done already."""
