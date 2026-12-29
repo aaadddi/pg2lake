@@ -2,6 +2,7 @@
 with the newest one, so what that has confirmed can't be read here any more: replication must stop, not go on without it."""
 
 import shutil
+from contextlib import nullcontext
 
 import psycopg
 import pytest
@@ -165,8 +166,9 @@ def test_a_copy_from_the_middle_of_a_move_deletes_nothing(src, tmp_path, monkeyp
 
 
 @on_disk
-def test_another_copy_goes_on_during_a_move(src, tmp_path, monkeypatch):  # noqa: F811
-    """The old files are still needed there."""
+@pytest.mark.parametrize("fails", [False, True])
+def test_another_copy_goes_on_during_a_move(src, tmp_path, monkeypatch, fails):  # noqa: F811
+    """The old files are still needed there, also if the end of the move fails and is made up for."""
     src.sql(SIMPLE, FILL)
     old = tmp_path / "old disk"
     src.cdc.init(["t"], folder=str(old))
@@ -179,10 +181,23 @@ def test_another_copy_goes_on_during_a_move(src, tmp_path, monkeypatch):  # noqa
             postgres.confirm(other, state.load(s.warehouse).slot, postgres.current_position(other)[0])
         return switch(*a)
 
+    finish, calls = move._finish, []
+
+    def fail_once(*a):
+        """The tables are switched already."""
+        calls.append(1)
+        if fails and len(calls) == 1:
+            raise RuntimeError("crash")
+        finish(*a)
+
     with monkeypatch.context() as m:
         m.setattr(move, "_switch", after_the_other_one)
-        with pytest.raises(UsedElsewhere, match="Another copy of this project"):
+        m.setattr(move, "_finish", fail_once)
+        with pytest.raises(RuntimeError, match="crash") if fails else nullcontext():
             src.cdc.move(str(tmp_path / "new disk"), delete_old=True)
+    assert len(calls) == 1 + fails and src.cdc.status()["folder"] == str(tmp_path / "new disk")
+    with pytest.raises(UsedElsewhere, match="Another copy of this project"):
+        src.cdc.run_once()
     assert before and set(iceberg_files.listing(str(old))) >= before
     src.cdc.drop(force=True)
 
