@@ -15,6 +15,8 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 from pg2lake.connection import config, connections
+from pg2lake.sources.mysql import source as mysql
+from pg2lake.sources.postgres import source as postgres
 
 SCRIPTS = str(Path(__file__).parents[1] / "scripts")
 sys.path.insert(0, SCRIPTS)
@@ -58,7 +60,8 @@ def server(monkeypatch):
 
         def __init__(self, a, password):
             self.a, self.dsn, self.name = a, a.dsn or f"host={a.host}", f"fake {a.kind}"
-            self.given = password or conninfo_to_dict(a.dsn).get("password", "") if a.kind == "postgres" else password
+            parse = conninfo_to_dict if a.kind == "postgres" else mysql._parse
+            self.given = password or (parse(a.dsn).get("password", "") if a.dsn else "")
             seen.tried.append(self.given)
 
         def redact(self, text):
@@ -174,9 +177,15 @@ def test_options_that_do_not_go_together(options):
     assert stop.value.code == 2
 
 
-def write_settings(path, url="postgresql://me@shop.example.com/shop"):
+def write_source(path, **source):
+    """A settings file with this [source]."""
+    path.write_text("[source]\n" + "".join(f"{name} = {json.dumps(value, ensure_ascii=False)}\n"
+                                           for name, value in source.items()), encoding="utf-8")
+
+
+def write_settings(path):
     """A settings file with a password."""
-    path.write_text(f'[source]\nkind = "postgres"\nurl = "{url}"\npassword = "{SECRET}"\nschema = "public"\n')
+    write_source(path, kind="postgres", url="postgresql://me@shop.example.com/shop", password=SECRET, schema="public")
 
 
 def test_the_settings_in_use(server, monkeypatch, tmp_path, type_in):
@@ -215,7 +224,7 @@ def test_settings_without_a_password(server, monkeypatch, tmp_path, type_in):
     file.write_text('[source]\nkind = "mysql"\nurl = "mysql://me@h"\n')
     monkeypatch.setenv(load_tpch.PASSWORD_VARIABLE, SECRET)
     assert script.main(["--settings-file", str(file), "--yes"]) == 0
-    assert script.has_password("mysql", server.loads[0].dsn)
+    assert server.tried == [SECRET]
     monkeypatch.delenv(load_tpch.PASSWORD_VARIABLE)
     server.password = SECRET
     monkeypatch.setenv("PG2LAKE_CONFIG", str(tmp_path / "wrong.toml"))
@@ -223,6 +232,25 @@ def test_settings_without_a_password(server, monkeypatch, tmp_path, type_in):
     left = type_in(["1", "", "1", "", "y"], [SECRET])
     assert script.main(["--to", "settings", "--scale", "1"]) == 0 and left == ([], [])
     assert server.tried[-2:] == ["old-wrong", SECRET]
+
+
+def test_a_wrong_password_in_the_settings_can_be_left_out(server, monkeypatch, tmp_path, type_in):
+    """Enter means none, not the wrong one again. The passphrase of a TLS key stays."""
+    server.password = ""
+    monkeypatch.setenv("PG2LAKE_CONFIG", str(tmp_path / "wrong.toml"))
+    write_source(tmp_path / "wrong.toml", url="postgresql://me@h/db?sslpassword=key", password="old-wrong")
+    left = type_in(["1", "", "1", "", "y"], [""])
+    assert script.main(["--to", "settings", "--scale", "1"]) == 0 and left == ([], [])
+    assert server.tried == ["old-wrong", ""] and conninfo_to_dict(server.loads[0].dsn)["sslpassword"] == "key"
+    assert not script.has_password("mysql", script.with_password("mysql", "host=h password=x", ""))
+
+
+def test_settings_from_the_menu_refuse_the_same_options(server, type_in):
+    """Like --to settings does: the options name another database."""
+    type_in(["3"])
+    with pytest.raises(SystemExit) as stop:
+        script.main(["--kind", "postgres", "--port", "6543", "--user", "alice"])
+    assert stop.value.code == 2 and not server.tried
 
 
 def test_a_key_passphrase_is_not_the_password(server, type_in):
@@ -271,7 +299,8 @@ def test_a_failed_docker_load_keeps_its_exit_code(monkeypatch, code):
     monkeypatch.setattr(test_database, "state", lambda kind: "")
     monkeypatch.setattr(test_database, "docker", lambda *args: calls.append(args[0]) or "127.0.0.1:5433")
     monkeypatch.setattr(test_database, "wait_until_ready", lambda kind, port: [])
-    monkeypatch.setattr(load_tpch, "main", lambda options: code)
+    # Its own load_tpch: test_load_tpch.py loads the script again under the same name, so it can be another module.
+    monkeypatch.setattr(test_database.load_tpch, "main", lambda options: code)
     monkeypatch.setenv(load_tpch.PASSWORD_VARIABLE, "")
     assert script.main(["--to", "docker", "--kind", "postgres", "--yes"]) == code and calls[-1] == "rm"
 
@@ -289,15 +318,17 @@ def test_the_docker_database_that_is_there(type_in, docker, server):
 
 
 @pytest.mark.skipif(not os.environ.get("PG2LAKE_TEST_PG"), reason="set PG2LAKE_TEST_PG to a disposable Postgres")
-def test_real_postgres(type_in, capsys):
-    """Load by URL, then replace through the questions."""
-    dsn = os.environ["PG2LAKE_TEST_PG"]
+def test_real_postgres(type_in, tmp_path, capsys):
+    """Load through a settings file, then replace through the questions."""
+    dsn = postgres.build_dsn(os.environ["PG2LAKE_TEST_PG"])
+    write_source(tmp_path / "pg.toml", kind="postgres", url=dsn)
+    options = ["--settings-file", str(tmp_path / "pg.toml"), "--schema", NAME, "--scale", "0.01"]
     with psycopg.connect(dsn, autocommit=True) as conn:
         try:
-            assert script.main(["--host", dsn, "--schema", NAME, "--scale", "0.01", "--yes"]) == 0, capsys.readouterr().err
+            assert script.main([*options, "--yes"]) == 0, capsys.readouterr().err
             conn.execute(f"DELETE FROM {NAME}.region")
             type_in(["2", "y"], [] if script.has_password("postgres", dsn) else [""])
-            assert script.main(["--host", dsn, "--schema", NAME, "--scale", "0.01"]) == 0
+            assert script.main(options) == 0
             assert conn.execute(f"SELECT count(*) FROM {NAME}.region").fetchone() == (5,)
         finally:
             conn.execute(f"DROP SCHEMA IF EXISTS {NAME} CASCADE")
@@ -306,12 +337,9 @@ def test_real_postgres(type_in, capsys):
 @pytest.mark.skipif(not os.environ.get("PG2LAKE_TEST_MYSQL"), reason="set PG2LAKE_TEST_MYSQL to a disposable MySQL")
 def test_real_mysql(tmp_path, capsys):
     """Load through a settings file, whose address becomes a complete one for load_tpch.py."""
-    from pg2lake.sources.mysql import source as mysql
-
     dsn = mysql.build_dsn(os.environ["PG2LAKE_TEST_MYSQL"])
-    source = {"kind": "mysql", "url": mysql.without_password(dsn), "password": mysql._parse(dsn).get("password", "")}
-    (tmp_path / "my.toml").write_text("[source]\n" + "".join(
-        f"{name} = {json.dumps(value, ensure_ascii=False)}\n" for name, value in source.items()), encoding="utf-8")
+    write_source(tmp_path / "my.toml", kind="mysql", url=mysql.without_password(dsn),
+                 password=mysql._parse(dsn).get("password", ""))
     target = load_tpch.MySQL(SimpleNamespace(kind="mysql", dsn=dsn, database=NAME), "")
     try:
         options = ["--settings-file", str(tmp_path / "my.toml"), "--database", NAME, "--scale", "0.01", "--yes"]

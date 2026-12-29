@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import load_tpch
 import test_database
 from load_tpch import LoadError, say
-from psycopg.conninfo import conninfo_to_dict
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from pg2lake import sources
 from pg2lake.connection import config, config_file, connections
@@ -109,6 +109,15 @@ def ask_password(again: bool) -> str:
 def has_password(kind: str, dsn: str) -> bool:
     """Whether the address holds the database's password. The passphrase of a TLS key is something else."""
     return bool((conninfo_to_dict(dsn) if kind == "postgres" else mysql._parse(dsn)).get("password"))
+
+
+def with_password(kind: str, dsn: str, password: str) -> str:
+    """The address with this password instead of its own, or with none if it is empty."""
+    if kind == "postgres":          # without_password() would also drop the passphrase of a TLS key
+        bare = make_conninfo("", **{k: v for k, v in conninfo_to_dict(dsn).items() if k != "password"})
+    else:
+        bare = mysql.without_password(dsn)
+    return config.build_dsn(bare, password, kind)
 
 
 # ---------------------------------------------------------------- where
@@ -260,7 +269,7 @@ def ask_settings(a, again: bool) -> SimpleNamespace:
                   f"use --{'schema' if a.kind == 'postgres' else 'database'}")
     tried, a.tried = a.tried == dsn, dsn
     if tried or not has_password(a.kind, dsn):
-        dsn = config.build_dsn(dsn, ask_password(tried), a.kind)
+        dsn = with_password(a.kind, dsn, ask_password(tried))
     ask_place(a, again)
     return place(a, dsn)
 
@@ -431,14 +440,14 @@ def main(argv=None) -> int:
     if from_settings and a.to not in (None, "settings"):
         p.error("--settings-file and --connection go with --to settings")
     a.to = a.to or ("settings" if from_settings else "server" if a.host else None)
-    if a.to == "settings" and (a.host or a.port or a.user or a.kind):
-        p.error("--kind, --host, --port and --user can't change a database from the settings")
     if a.schema and a.kind == "mysql":
         p.error("--schema is for Postgres; use --database")
     try:
         if not a.to:
             a.to = ("docker", "server", "settings")[choose("Where should the test data go?", [
                 "A test database in Docker", "A database server of mine", "A database from my pg2lake settings"], "--to")]
+        if a.to == "settings" and (a.host or a.port or a.user or a.kind):
+            p.error("--kind, --host, --port and --user can't change a database from the settings")
         return to_docker(a) if a.to == "docker" else to_server(a)
     except Stop:
         say("Nothing was changed.")
