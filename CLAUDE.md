@@ -138,7 +138,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   result older than its copy.
 
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
-  for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
+  for this script. Above scale 1 it loads in parts (`dbgen(children, step)`, as Parquet files), for the cloud test in
+  `docs/design-cloud-test.md` (issue 77). Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
 
 - Copy fingerprints (2026-12-26): `fingerprint.Tap` hashes the rows inside the query that writes a copy, saved in
   `Conversion.options["fingerprint"]`. When a copy differs, `rowcheck._what_changed` compares it with that: `outdated` (exit

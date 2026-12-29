@@ -19,7 +19,6 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 from pg2lake.sources.mysql import source as mysql
-from pg2lake.sources.postgres import source as postgres
 
 _spec = importlib.util.spec_from_file_location("load_tpch", Path(__file__).parents[1] / "scripts" / "load_tpch.py")
 load_tpch = importlib.util.module_from_spec(_spec)
@@ -33,9 +32,40 @@ NAME = f"tpch_test_{os.getpid()}"
 @pytest.fixture(scope="module")
 def generated(tmp_path_factory):
     """A DuckDB connection with the data the script generates."""
-    con = load_tpch.generate(str(tmp_path_factory.mktemp("tpch")), SCALE)
-    yield con
-    con.close()
+    import duckdb
+
+    with duckdb.connect() as con:
+        load_tpch.load_extension(con, "tpch")
+        con.execute(f"CALL dbgen(sf = {SCALE})").fetchall()
+        yield con
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+def test_parts_are_the_whole(generated, monkeypatch, tmp_path, parts):
+    """However many parts there are, every row is there once, and each part's files are gone before the next is made."""
+    monkeypatch.setattr(load_tpch, "PART_SCALE", SCALE / parts)
+    expected, seen = {}, 0
+    generated.execute("CREATE OR REPLACE TEMP TABLE found (name VARCHAR, hash HUGEINT)")
+    for part in load_tpch.generate(str(tmp_path), SCALE, expected):
+        seen += 1
+        assert len(list(tmp_path.iterdir())) == 1
+        for table, source in part.items():
+            generated.execute(f"INSERT INTO found SELECT '{table}', hash(x) FROM {source} x")
+    assert seen == parts and not list(tmp_path.iterdir())
+    for table in load_tpch.TABLES:
+        whole = generated.execute(f"SELECT count(*), sum(hash(x)::HUGEINT) FROM main.{table} x").fetchall()
+        assert generated.execute("SELECT count(*), sum(hash) FROM found WHERE name = ?", [table]).fetchall() == whole, table
+        assert expected[table] == whole[0][0]
+
+
+def test_the_number_of_parts(monkeypatch, tmp_path):
+    """Scale 1 and below is generated at once, 65 in 65 parts."""
+    asked = []
+    monkeypatch.setattr(load_tpch, "generate_part", lambda folder, scale, parts, step: asked.append((parts, step)) or {})
+    for scale, parts in ((0.01, 1), (1, 1), (1.5, 2), (65, 65)):
+        asked.clear()
+        list(load_tpch.generate(str(tmp_path), scale, {}))
+        assert asked == [(parts, step) for step in range(parts)]
 
 
 def test_columns_are_the_generated_ones(generated):
@@ -80,10 +110,10 @@ class FakeTarget:
         """Nothing to hide."""
         return text
 
-    def load(self, con, drop):
+    def load(self, con, parts, drop):
         """Note that it was called, and what was generated."""
         type(self).loaded = True
-        self.rows = {t: con.execute(f"SELECT count(*) FROM main.{t}").fetchall()[0][0] for t in load_tpch.TABLES}
+        self.rows = {t: con.execute(f"SELECT count(*) FROM {source}").fetchall()[0][0] for part in parts for t, source in part.items()}
 
     def count(self, table):
         """One row is missing from lineitem."""
@@ -128,7 +158,10 @@ def check(monkeypatch, capsys, generated, kind, address, options, damage, read) 
         for table, (key, _) in load_tpch.TABLES.items():
             assert read(table, key) == generated.execute(f"SELECT * FROM main.{table} ORDER BY {key}").fetchall(), table
 
-    assert load(monkeypatch, kind, address, *options) == 0
+    with monkeypatch.context() as patched:
+        patched.setattr(load_tpch, "PART_SCALE", SCALE / 3)
+        assert load(monkeypatch, kind, address, *options) == 0
+    assert "part 3 of 3" in capsys.readouterr().out
     same()
     damage()
     assert load(monkeypatch, kind, address, *options) == 2
@@ -159,6 +192,23 @@ def test_postgres(monkeypatch, capsys, generated):
             conn.execute(f"CREATE VIEW {NAME}.v AS SELECT * FROM {NAME}.lineitem")
             assert load(monkeypatch, "postgres", address, *options, "--replace") == 2
             assert "rolled back" in capsys.readouterr().err and len(read("region", "r_regionkey")) == 5
+            conn.execute(f"DROP VIEW {NAME}.v")
+            make = load_tpch.generate_part
+
+            def second_fails(folder, scale, parts, step):
+                """The first part is made, the next isn't."""
+                if step:
+                    raise OSError("disk full")
+                return make(folder, scale, parts, step)
+
+            with monkeypatch.context() as patched:      # the second of three parts fails
+                patched.setattr(load_tpch, "PART_SCALE", SCALE / 3)
+                patched.setattr(load_tpch, "generate_part", second_fails)
+                assert load(monkeypatch, "postgres", address, *options, "--replace") == 2
+            assert "disk full" in (shown := capsys.readouterr().err) and "rolled back" in shown
+            assert read("orders", "o_orderkey") == generated.execute("SELECT * FROM main.orders ORDER BY 1").fetchall()
+            keys = conn.execute("SELECT count(*) FROM pg_index WHERE indisprimary AND indrelid::regclass::text LIKE %s", [f"{NAME}.%"])
+            assert keys.fetchone()[0] == 8
         finally:
             conn.execute(f"DROP SCHEMA IF EXISTS {NAME} CASCADE")
 
