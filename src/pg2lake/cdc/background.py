@@ -17,6 +17,7 @@ from . import move_record, state
 COMMAND = "import sys; from pg2lake.cli.main import main; main(['cdc', *sys.argv[1:]])"
 ORIGIN = "background"                # state.ORIGIN_VARIABLE of a schedule that start() began
 START_TIMEOUT_S = 20
+MOVE_START_TIMEOUT_S = 60            # longer than a move waits for a capture to end (move.LOCK_WAIT_S)
 STOP_TIMEOUT_S = 15
 RESTART_TIMEOUT_S = 300
 
@@ -81,7 +82,7 @@ def start_move(settings: Settings, folder: str, every_s: float, delete_old: bool
     it ended, is in move_record."""
     output, began = settings.warehouse / "cdc-move.log", time.time()
     process = _launch(settings, output, "move", f"--folder={folder}", f"--every={every_s}s", *(["--delete-old"] if delete_old else []))
-    deadline = time.monotonic() + START_TIMEOUT_S
+    deadline = time.monotonic() + MOVE_START_TIMEOUT_S
     while time.monotonic() < deadline:
         ended = process.poll()
         found = move_record.load(settings.warehouse)
@@ -90,3 +91,4 @@ def start_move(settings: Settings, folder: str, every_s: float, delete_old: bool
         if ended is not None:
             raise RuntimeError(f"The move didn't start. {_said(settings, output)}")
         time.sleep(0.2)
+    raise RuntimeError("The move hasn't begun yet, but its process is still running. Look again in a minute.")
