@@ -44,6 +44,8 @@ def connect(settings, silence_s: float | None = None):
     conn = pymysql.connect(
         host=parts["host"], port=int(parts.get("port", source.DEFAULT_PORT)), user=parts.get("user"),
         password=parts.get("password", ""), unix_socket=parts.get("socket"), charset="utf8mb4", autocommit=True,
+        # How the server writes definitions (cascades.py reads them) and reads our text must not depend on its settings.
+        init_command="SET SESSION sql_mode = '', SESSION sql_quote_show_create = 1",
         connect_timeout=int(parts.get("connect_timeout", 10)), read_timeout=silence_s, **_tls(parts))
     try:
         yield conn

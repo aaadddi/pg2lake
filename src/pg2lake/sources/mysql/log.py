@@ -54,7 +54,8 @@ def current_position(conn) -> tuple[int, float]:
 
 def plan(conn, schema: str, p, name: str, others: list) -> None:
     """Note which server and which log the positions belong to: on another server they mean something else."""
-    p.server = replication._rows(conn, "SELECT @@server_uuid")[0][0]
+    p.server, names = replication._rows(conn, "SELECT @@server_uuid, @@lower_case_table_names")[0]
+    p.any_case = int(names) != 0
     p.log_name = replication.log_end(conn)[0].rsplit(".", 1)[0]
 
 

@@ -192,9 +192,11 @@ def test_only_a_note_is_saved(db):
     run_sql(db, "BEGIN", "SAVEPOINT s", "UPDATE a SET id = 5 WHERE id = 1", "DELETE FROM a WHERE id = 2", "COMMIT")
     c = collector.Collector(db.settings, state.load(db.settings.warehouse))
     c.start()
-    end = binlog.position(*replication.log_end(db.connection))
-    until(lambda: (s := collector.status(db.settings.warehouse)) and s.position >= end)
-    c.stop()
+    try:
+        end = binlog.position(*replication.log_end(db.connection))
+        until(lambda: (s := collector.status(db.settings.warehouse)) and s.position >= end)
+    finally:
+        c.stop()
     saved = b"".join(path.read_bytes() for path in spool.files(collector.folder(db.settings.warehouse)))
     assert b"hush-hush" not in saved and saved.count(b'"action"') == (0 if db.logged else 2)
     db.cdc.run_once()
@@ -338,6 +340,63 @@ def test_a_one_phase_xa_transaction_marks_the_children(db):
     run_sql(db, "XA START 'x'", "DELETE FROM a WHERE id = 1", "XA END 'x'", "XA COMMIT 'x' ONE PHASE")
     assert ("b" in db.cdc.run_once()["copied"]) != db.logged
     same(db, "a", "b")
+
+
+@needs_mysql
+def test_names_with_line_breaks(db):
+    """MySQL writes them as they are, so a definition can go over several lines."""
+    run_sql(db, "CREATE TABLE `a\nx` (`i\nd` INT PRIMARY KEY)",
+            "CREATE TABLE b (id INT PRIMARY KEY, `a\n2` INT, CONSTRAINT `k\n1` FOREIGN KEY (`a\n2`) REFERENCES `a\nx` (`i\nd`) ON DELETE CASCADE)")
+    db.execute("SHOW CREATE TABLE b")
+    assert "`k\n1`" in db.fetchone()[1]
+    with log.connect(db.settings) as conn:
+        assert cascades.read(conn, DB, ["b"])[0] == [
+            {"parent": [DB, "a\nx"], "child": [DB, "b"], "columns": ["i\nd"], "delete": True, "update": False}]
+
+
+@needs_mysql
+def test_a_server_that_writes_definitions_differently(db):
+    """With ANSI_QUOTES names are in double quotes, and without sql_quote_show_create in none. The keys must be found all the same."""
+    run_sql(db, "CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY, a INT, FOREIGN KEY (a) REFERENCES a (id) "
+            "ON DELETE CASCADE)")
+    db.execute("SELECT @@GLOBAL.sql_mode, @@GLOBAL.sql_quote_show_create")
+    before = db.fetchone()
+    try:
+        db.execute("SET GLOBAL sql_mode = 'ANSI,NO_BACKSLASH_ESCAPES', GLOBAL sql_quote_show_create = 0")
+        with log.connect(db.settings) as conn:
+            assert [r["parent"] for r in cascades.read(conn, DB, ["b"])[0]] == [[DB, "a"]]
+    finally:
+        db.execute("SET GLOBAL sql_mode = %s, GLOBAL sql_quote_show_create = %s", before)
+
+
+@needs_mysql
+def test_a_statement_that_changes_a_parent_that_is_not_replicated(db):
+    """A session can log statements instead of rows. The child is copied again, and the statement's values are saved nowhere."""
+    if db.logged:
+        pytest.skip("this server has no rules to follow: issue 96")
+    run_sql(db, "CREATE TABLE a (id INT PRIMARY KEY, v VARCHAR(20))", "CREATE TABLE b (id INT PRIMARY KEY, a INT, FOREIGN KEY (a) "
+            "REFERENCES a (id) ON DELETE CASCADE)", "INSERT INTO a VALUES (1, 'secret'), (2, 'x')", "INSERT INTO b VALUES (1, 1), (2, 2)")
+    db.cdc.init(["b"], copy_again_s=0)
+    db.cdc.run_once()
+    db.execute("SET SESSION binlog_format = 'STATEMENT'")
+    try:
+        run_sql(db, "DELETE FROM a WHERE v = 'secret'")
+    finally:
+        db.execute("SET SESSION binlog_format = 'ROW'")
+    confirm, seen = log.confirm, []
+
+    def look(*args):
+        """What was saved, before it is deleted."""
+        seen.extend(p.read_bytes() for p in spool.files(collector.folder(db.settings.warehouse)))
+        return confirm(*args)
+
+    log.confirm = look
+    try:
+        assert "b" in db.cdc.run_once()["copied"]
+    finally:
+        log.confirm = confirm
+    assert seen and not any(b"secret" in data for data in seen)
+    same(db, "b")
 
 
 @needs_mysql

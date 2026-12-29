@@ -55,7 +55,8 @@ connections. Those that you stopped, or that an error ended, aren't listed. Choo
 
 1. Passwords aren't saved, so one popup asks for those that are needed. A wrong one holds back only its own database.
 2. pg2lake checks that the database still has every change since the last read. If so, the replication goes on where it stopped.
-3. If changes were deleted meanwhile, it says so and starts nothing. A new copy reads the whole tables, so it is never made by itself.
+3. If changes were deleted meanwhile, it says so and starts nothing. A new copy reads the whole tables, so it is never made by itself. (MySQL tables
+   that a [foreign key](#mysql) changed are different: a replication that goes on copies those again, as always.)
 4. If S3 can't be used, such as after a login expired, the replication runs and the page asks for a new login.
 
 **Not now** hides the list until pg2lake is opened again. `cdc list` and `cdc status` say "interrupted" too, and `cdc run` goes on.

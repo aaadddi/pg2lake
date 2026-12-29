@@ -22,6 +22,7 @@ Nothing here knows which kind of database the source is: `self.source` is its lo
 
 import hashlib
 import logging
+import math
 import re
 import shutil
 import threading
@@ -306,9 +307,9 @@ class CDC:
             # acted after `now`, so the next run still needs it.
             rules = self._look_for_unlogged(conn, p)[0]
             rules += [r for r in before if r not in rules]
-            if (ahead := max(applied.values())) > until:
+            if (ahead := max(*applied.values(), p.position if up_to_now else 0)) > until:
                 raise CDCError(f"The copy is at log position {self.source.position_text(ahead)}, after {LABELS[s.kind]}'s own "
-                               f"({self.source.position_text(until)}), so this isn't the server it was made from. "
+                               f"({self.source.position_text(until)}), so this isn't the server it was made from, or its log was reset. "
                                + self._start_over())
             recorder = Recorder(s, kind, name, captured_at, until)
             done, copied = {}, {}
@@ -390,6 +391,7 @@ class CDC:
             transactions = self._apply_until(conn, p, position, applied, recorder, done, None)
             recorder.moved_on(captured_at, position)
             for t in tables:
+                recorder.copying(t)
                 rows = iceberg.replace_rows(s, t, root, position)
                 applied[t] = position
                 recorder.copied(t)
@@ -507,8 +509,8 @@ class CDC:
         """Refuse options where they mean nothing."""
         if copy_again_s is not None and self.source.LOGS_ALL_CHANGES:
             raise CDCError(f"Tables replicated from {LABELS[self.settings.kind]} never have to be copied again")
-        if copy_again_s is not None and copy_again_s < 0:
-            raise CDCError("The time between two new copies can't be negative")
+        if copy_again_s is not None and not 0 <= copy_again_s < math.inf:          # also refuses nan
+            raise CDCError("The time between two new copies must be a number that isn't negative")
         if log_limit is not None and not self.source.SAVES_LOG:
             raise CDCError(f"The limit for the saved log isn't for {LABELS[self.settings.kind]}, which keeps its log itself")
         if log_limit is not None and log_limit <= 0:
@@ -705,7 +707,7 @@ class CDC:
 
 def check_schedule(every_s: float, retention_s: float, history_s: float) -> None:
     """Refuse a schedule that can't work."""
-    if every_s <= 0 or retention_s < 0 or history_s < 0:
+    if not (0 < every_s < math.inf and 0 <= retention_s < math.inf and 0 <= history_s < math.inf):          # also refuses nan
         raise CDCError("The interval must be above 0, and the times to keep history can't be negative")
 
 

@@ -602,6 +602,8 @@ class _Reader:
             return True
         if (self.rows and sql.startswith(b"ROLLBACK TO")) or binlog.concerns(sql, self.schema, self.tables):
             self._keep(event)
+        else:
+            self._note_statement(event, sql)
         return False
 
     def _see_parent(self, event: binlog.Event, name: tuple[str, str]) -> None:
@@ -625,6 +627,16 @@ class _Reader:
         if hit and (parent, *hit) not in self.noted:
             self.noted.add((parent, *hit))
             self._keep(cascades.note(event, parent, *hit))
+
+    def _note_statement(self, event: binlog.Event, sql: bytes) -> None:
+        """The same for a session that logs statements instead of rows. What it did to a watched table isn't known, so everything that
+        follows that table may be out of date. The statement isn't saved: it can have values of that table."""
+        for schema, table in sorted(self.collector.watching):
+            if binlog.concerns(sql, schema, {table}):
+                for hit in ((cascades.DELETE, ()), (cascades.UPDATE, self.collector.finder.columns((schema, table)))):
+                    if ((schema, table), *hit) not in self.noted:
+                        self.noted.add(((schema, table), *hit))
+                        self._keep(cascades.note(event, (schema, table), *hit))
 
     def _decode(self, event: binlog.Event):
         """The library's event, or None if it can't be read."""

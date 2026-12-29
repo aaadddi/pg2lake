@@ -43,6 +43,7 @@ class TableState:
 
     version   id of the Iceberg version that holds the data; None for a table that was always empty
     copied    the table was copied again as a whole, so rows can differ that aren't among the changes
+    replacing  while that is done: [the version before it]. It says after a crash whether the new rows are in the table
     moved     if that version stayed behind when the replication moved to another folder: LEFT or DELETED
     """
     version: int | None = None
@@ -53,6 +54,7 @@ class TableState:
     truncates: int = 0
     moved: str = ""
     copied: bool = False
+    replacing: list = field(default_factory=list)
 
     @property
     def changes(self) -> int:

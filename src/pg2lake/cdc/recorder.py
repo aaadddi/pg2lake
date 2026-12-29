@@ -43,9 +43,15 @@ class Recorder:
         _adopt(self.settings, self.snapshot, table, path, end_position)
         self._save()
 
+    def copying(self, table: str) -> None:
+        """All rows of the table are about to be replaced."""
+        self.snapshot.tables.setdefault(table, TableState()).replacing = [versions.current(self.settings, table)[0]]
+        self._save()
+
     def copied(self, table: str) -> None:
         """The table was copied again as a whole."""
-        self.snapshot.tables.setdefault(table, TableState()).copied = True
+        state = self.snapshot.tables[table]
+        state.copied, state.replacing = True, []
         self._save()
 
     def moved_on(self, captured_at: float, position: int) -> None:
@@ -55,6 +61,10 @@ class Recorder:
     def finish(self, tables: list[str], seconds: float, transactions: int) -> Snapshot | None:
         """Complete the record with every table's version. Returns None if there was nothing to record."""
         if self.snapshot.id is None:
+            return None
+        _settle(self.settings, self.snapshot)
+        if self.snapshot.kind != MANUAL and not _did_something(self.snapshot):          # copying a table again failed
+            history.delete_snapshot(self.settings.warehouse, self.snapshot.id)
             return None
         self.snapshot.seconds, self.snapshot.transactions = seconds, transactions
         _complete(self.settings, self.snapshot, tables, DONE)
@@ -89,10 +99,24 @@ def recover(settings: Settings, tables: list[str], positions: dict[str, int]) ->
             else:
                 path.unlink()
     for snapshot in unfinished.values():
-        if snapshot.changes or any(t.copied for t in snapshot.tables.values()):
+        _settle(settings, snapshot)
+        if _did_something(snapshot):
             _complete(settings, snapshot, tables, INTERRUPTED)
         else:
             history.delete_snapshot(settings.warehouse, snapshot.id)
+
+
+def _settle(settings: Settings, snapshot: Snapshot) -> None:
+    """Find out whether the replacing of a table's rows that wasn't noted as done has happened: then the table has a new version."""
+    for table, state in snapshot.tables.items():
+        if state.replacing:
+            state.copied = versions.current(settings, table)[0] != state.replacing[0]
+            state.replacing = []
+
+
+def _did_something(snapshot: Snapshot) -> bool:
+    """Is there anything to show in the history?"""
+    return bool(snapshot.changes) or any(t.copied for t in snapshot.tables.values())
 
 
 def _adopt(settings: Settings, snapshot: Snapshot, table: str, path: Path, end_position: int) -> None:

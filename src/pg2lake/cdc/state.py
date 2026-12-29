@@ -31,6 +31,7 @@ class Pipeline:
     keys        table -> positions of the primary key columns; empty if complete rows are compared
     slot, publication           what was created in Postgres
     server, log_name            for MySQL: the server and the name of its binlog files, which positions belong to
+    any_case    for MySQL: are names that differ only in upper and lower case the same table there?
     identities  table -> the REPLICA IDENTITY to put back, for Postgres tables where setup turned on FULL
     folder      where the tables are written; empty for the project's warehouse folder
     every_s      seconds between scheduled snapshots
@@ -52,6 +53,7 @@ class Pipeline:
     publication: str = ""
     server: str = ""
     log_name: str = ""
+    any_case: bool = True
     identities: dict[str, str] = field(default_factory=dict)
     format: str = "iceberg"
     destination: str = "local"

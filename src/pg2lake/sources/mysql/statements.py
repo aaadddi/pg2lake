@@ -39,28 +39,38 @@ _HARMLESS_PART = re.compile(
     r"|COLLATE|COMPRESSION|MAX_ROWS|MIN_ROWS|AVG_ROW_LENGTH|FORCE)\b|ENGINE =? ?INNODB\b|(WITH|WITHOUT) VALIDATION\b")
 
 
-def effect(sql: str, database: str, schema: str, tables: set[str], mode: int | None = 0) -> tuple[str, list[str]] | None:
+# Words of such statements that MySQL doesn't take for a name unless they are quoted
+_RESERVED = {"TABLE", "TO", "AS", "IF", "EXISTS", "INTO", "FROM", "INSERT", "UPDATE", "DELETE", "REPLACE", "SELECT", "VALUES", "SET", "WHERE",
+             "ALTER", "DROP", "RENAME", "WITH", "AND", "OR", "NOT", "NULL", "IN", "ON", "LOAD", "INFILE", "RESTRICT", "CASCADE"}
+
+
+def effect(sql: str, database: str, schema: str, tables: set[str], mode: int | None = 0,
+           any_case: bool = True) -> tuple[str, list[str]] | None:
     """(TRUNCATE, the tables it empties), (STOP, the tables it changes), or None if it leaves the replicated tables of `schema` as
-    they are. `database` is the one the statement was run in, `mode` the session's sql_mode; None if that isn't known."""
+    they are. `database` is the one the statement was run in, `mode` the session's sql_mode; None if that isn't known.
+    `any_case`: are names that differ only in upper and lower case the same on this server?"""
     if mode is None:                                 # then only what every mode agrees on
-        found = [effect(sql, database, schema, tables, m) for m in (0, ANSI_QUOTES, NO_BACKSLASH_ESCAPES)]
+        found = [effect(sql, database, schema, tables, m, any_case) for m in (0, ANSI_QUOTES, NO_BACKSLASH_ESCAPES)]
         return found[0] if found.count(found[0]) == len(found) else (STOP, sorted({t for f in found if f for t in f[1]}))
+    same = str.casefold if any_case else str
     tokens = _tokens(sql, mode)
     words = " ".join(value.upper() if kind == "word" else value for kind, value in tokens if kind in ("word", "sign"))
     if _HARMLESS.match(words):
         return None
     if re.match(r"DROP (DATABASE|SCHEMA)\b", words):
         dropped = _names(tokens, database)[-1:]
-        return (STOP, sorted(tables)) if any(name.casefold() == schema.casefold() for _, name in dropped) else None
-    wanted = {name.casefold(): name for name in tables}
+        return (STOP, sorted(tables)) if any(same(name) == same(schema) for _, name in dropped) else None
+    wanted = {same(name): name for name in tables}
     alter = words.startswith("ALTER")
     parts = _parts(tokens) if alter else [tokens]
+    if words.startswith("TRUNCATE"):                 # TRUNCATE [TABLE] name
+        at = 2 if tokens[1:2] and tokens[1][0] == "word" and tokens[1][1].upper() == "TABLE" else 1
+        parts = [tokens[at:at + (3 if tokens[at + 1:at + 2] == [("sign", ".")] else 1)]]
     named = _names(parts[0] if not alter else _head(tokens), database)
     if alter:                                        # ALTER TABLE a RENAME TO b also concerns b
         named += [n for part in parts for n in _names(part, database) if _as_words(part).startswith("RENAME")
                   and not _HARMLESS_PART.match(_as_words(part))]
-    ours = sorted({wanted[name.casefold()] for db, name in named
-                   if db.casefold() == schema.casefold() and name.casefold() in wanted})
+    ours = sorted({wanted[same(name)] for db, name in named if same(db) == same(schema) and same(name) in wanted})
     if not ours:
         return None
     if words.startswith("TRUNCATE"):
@@ -96,8 +106,7 @@ def _as_words(tokens: list) -> str:
 
 
 def _names(tokens: list, database: str) -> list[tuple[str, str]]:
-    """Every (database, name) that is written there. Keywords are among them, which does no harm: a table called `table` must be
-    quoted."""
+    """Every (database, name) that is written there. Some keywords are among them, which at worst stops replication without need."""
     out, i = [], 0
     while i < len(tokens):
         kind, value = tokens[i]
@@ -108,7 +117,8 @@ def _names(tokens: list, database: str) -> list[tuple[str, str]]:
                 out.append((value, last[1][1:-1] if last[0] == "text" else last[1]))
                 i += 3
                 continue
-            out.append((database, value))
+            if kind != "word" or value.upper() not in _RESERVED:
+                out.append((database, value))
         i += 1
     return out
 

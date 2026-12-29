@@ -132,7 +132,7 @@ def _of_statement(sql: str, database: str, mode: int | None, schema: str, p, ids
                         "MySQL's log still has the undone changes, so they can't be told apart")
     if first in ("XA COMMIT", "XA ROLLBACK"):        # its XA PREPARE has stopped us, if it was about our tables
         return
-    if (found := statements.effect(sql, database, schema, set(ids), mode)) is None:
+    if (found := statements.effect(sql, database, schema, set(ids), mode, p.any_case)) is None:
         return
     what, tables = found
     if what == statements.STOP:

@@ -24,7 +24,7 @@ from s3_server import s3_folder  # noqa: E402
 from test_mysql_collector import until  # noqa: E402
 from test_mysql_first_copy import DB, TABLES, Writers, copied, database, needs_mysql, rows_of  # noqa: E402
 
-from pg2lake.cdc import CDC, CDCError, change_log, iceberg, replications, state  # noqa: E402
+from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replications, state  # noqa: E402
 from pg2lake.cdc.main import S3Unavailable  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
 from pg2lake.connection.config import build_dsn, make_settings, to_environment  # noqa: E402
@@ -94,6 +94,19 @@ def test_backslashes_in_quotes(sql, by_mode):
     assert tuple(f and f[0] for f in found) == by_mode
 
 
+@pytest.mark.parametrize("sql, any_case, expected", [
+    ("TRUNCATE TABLE other", True, None), ("TRUNCATE other", True, None), ("DROP TABLE IF EXISTS other", True, None),
+    ("RENAME TABLE other TO another", True, None), ("TRUNCATE TABLE `table`", True, ("truncate", ["table"])),
+    ("TRUNCATE TABLE shop.table", True, ("truncate", ["table"])), ("TRUNCATE truncate", True, ("truncate", ["truncate"])),
+    ("DROP TABLE a, `to`", True, ("stop", ["to"])),
+    ("TRUNCATE Orders", True, ("truncate", ["orders"])), ("TRUNCATE Orders", False, None), ("TRUNCATE orders", False, ("truncate", ["orders"])),
+    ("TRUNCATE Shop.orders", False, None), ("TRUNCATE Shop.orders", True, ("truncate", ["orders"])),
+    ("DROP DATABASE Shop", False, None), ("ALTER TABLE Orders ADD c INT", False, None), ("ALTER TABLE orders ADD c INT", False, ("stop", ["orders"]))])
+def test_names_in_statements(sql, any_case, expected):
+    """Tables can be called like keywords, and on some servers Orders and orders are two tables."""
+    assert statements.effect(sql, "shop", "shop", {"orders", "table", "to", "truncate"}, any_case=any_case) == expected
+
+
 def test_the_sql_mode_of_a_statement():
     """Where MySQL writes it, and events without it."""
     mode = (1 << 20).to_bytes(8, "little")
@@ -107,7 +120,7 @@ def test_a_one_phase_xa_transaction(tmp_path, monkeypatch):
     from pg2lake.sources.changes import Begin, Commit, OutOfDate
 
     rules = [{"parent": ["shop", "a"], "child": ["shop", "orders"], "columns": ["id"], "delete": True, "update": False}]
-    plan = SimpleNamespace(tables=["orders"], cascades=rules, position=1 << 40 | 4, columns={"orders": []}, types={"orders": []})
+    plan = SimpleNamespace(tables=["orders"], cascades=rules, any_case=True, position=1 << 40 | 4, columns={"orders": []}, types={"orders": []})
     monkeypatch.setattr(messages.row_values, "Decoder", lambda description: None)
     found = []
     for number, one_phase in enumerate((False, True)):
@@ -145,6 +158,19 @@ def test_a_logged_transaction_that_was_undone(tmp_path):
     into.flush()
     found = [[raw[19 + 8:] for raw in events if raw[4] == 30] for _, end, events in spool.transactions(tmp_path) if end.commit < end.end]
     assert found == [[b"row 2"]] and into.position == 1 << 40 | at
+
+
+@pytest.mark.parametrize("wrong", [float("nan"), float("inf"), -1])
+def test_times_that_are_not_times(tmp_path, wrong):
+    """`nan` would pass every comparison, and then nothing is ever due."""
+    from pg2lake.cdc.main import check_schedule
+
+    mysql = CDC(make_settings("mysql://me@localhost:1/shop", schema="shop", kind="mysql", home=tmp_path))
+    with pytest.raises(CDCError, match="must be a number"):
+        mysql._check_options(None, wrong)
+    for times in ((wrong, 1, 1), (1, wrong, 1), (1, 1, wrong)):
+        with pytest.raises(CDCError):
+            check_schedule(*times)
 
 
 def test_a_limit_for_a_log_that_is_not_saved_here(tmp_path):
@@ -572,6 +598,69 @@ def test_set_up_anew_while_a_run_begins(db, monkeypatch):
     assert thread.error is None
     db.cdc.stop(), thread.join()
     same(db, ["orders", "items"])
+
+
+@needs_mysql
+def test_names_that_differ_only_in_case(db):
+    """On this server they are two tables, so emptying one leaves the copy of the other alone."""
+    db.execute("SELECT @@lower_case_table_names")
+    if db.fetchone()[0] != 0:
+        pytest.skip("this server ignores case")
+    db.cdc.init(["orders"])
+    assert state.load(db.settings.warehouse).any_case is False
+    db.execute("CREATE TABLE Orders (id INT)")           # not before: DuckDB can't tell the two apart when it copies
+    db.execute("TRUNCATE TABLE Orders")
+    db.cdc.run_once()
+    assert copied(db.settings, "orders") == rows_of(db, "orders") and len(rows_of(db, "orders")) == 200
+
+
+@needs_mysql
+def test_a_log_that_is_behind_the_copy(db):
+    """After a reset, the server's positions begin again below what was already read, although no table got that far."""
+    db.cdc.init(["orders"])
+    p = state.load(db.settings.warehouse)
+    p.position += 1 << 40
+    state.save(db.settings.warehouse, p)
+    for capture in (db.cdc.run_once, lambda: db.cdc.snapshot("by hand")):
+        with pytest.raises(CDCError, match="its log was reset"):
+            capture()
+    assert state.load(db.settings.warehouse).last_error
+
+
+@needs_mysql
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_the_history_after_a_crash_while_copying_again(db, monkeypatch, when):
+    """The record says that the table was copied again exactly if its new rows are in."""
+    class Killed(BaseException):
+        """The process ends."""
+
+    db.cdc.init(["orders"], copy_again_s=0)
+    p = state.load(db.settings.warehouse)
+    p.out_of_date["orders"] = {"since": 1, "why": "a test", "failed_at": 0, "error": ""}
+    state.save(db.settings.warehouse, p)
+    replace_rows = iceberg.replace_rows
+
+    def killed(*args):
+        """Right before or after the commit."""
+        if when == "after":
+            replace_rows(*args)
+        raise Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(iceberg, "replace_rows", killed)
+        with pytest.raises(Killed):
+            db.cdc.run_once()
+    before = len(history.snapshots(db.settings.warehouse))
+    p = state.load(db.settings.warehouse)
+    p.out_of_date = {}                                   # so that the next run only repairs
+    state.save(db.settings.warehouse, p)
+    db.cdc.run_once()
+    found = history.snapshots(db.settings.warehouse)
+    if when == "after":
+        assert found[0].status == history.INTERRUPTED and found[0].tables["orders"].copied and not found[0].tables["orders"].replacing
+    else:
+        assert len(found) == before - 1 and not any(t.copied for s in found for t in s.tables.values())
+    same(db, ["orders"])
 
 
 @needs_mysql

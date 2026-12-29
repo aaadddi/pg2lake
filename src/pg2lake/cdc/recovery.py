@@ -3,8 +3,9 @@
 Nothing starts by itself, because no password is saved: the user chooses which ones to go on with (ui/views/recovery.py).
 
   interrupted   which there are. Asks no database, so it needs no password
-  recover       check that the source still has every change since, then start the schedule again. Never copies tables again:
-                that loads the database, so it is for the user to decide
+  recover       check that the source still has every change since, then start the schedule again. If changes were lost it
+                starts nothing: a new first copy loads the database, so it is for the user to decide. A schedule that goes
+                on does copy a table again if a foreign key changed it without a trace in the log (out_of_date.py)
 """
 
 from dataclasses import dataclass

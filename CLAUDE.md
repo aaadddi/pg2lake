@@ -201,6 +201,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Lessons from the review of 2026-12-30: a foreign key found missing is forgotten only one run later (it may have acted after the position that
   run goes up to). `spool.transactions` raises if the saved log ends before `until`: never confirm more than was read. How quotes in a
   statement are read depends on the session's `sql_mode` (`binlog.sql_mode`). Load the plan after taking the lock, not before.
+  Names in statements are compared the way the server does (`p.any_case`), but DuckDB can't tell `Orders` from `orders` when it copies (issue 95).
+  Every session of ours sets its own `sql_mode` and `sql_quote_show_create`, or foreign keys aren't found. `nan` passes `< 0`: check times with
+  `0 <= x < math.inf`. `TableState.replacing` tells `recover` whether a table was copied again before a crash.
 - Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values

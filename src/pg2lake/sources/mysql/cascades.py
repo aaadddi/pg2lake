@@ -21,7 +21,9 @@ from . import binlog
 DELETE, UPDATE = "delete", "update"
 _ACTIONS = r"(?:CASCADE|SET NULL|SET DEFAULT)"
 _NAME = r"`((?:[^`]|``)+)`"
-_KEY = re.compile(rf"\s*CONSTRAINT {_NAME} FOREIGN KEY \(.*?`\) REFERENCES (?:{_NAME}\.)?{_NAME} \((`(?:[^`]|``)+`(?:, `(?:[^`]|``)+`)*)\)(.*)")
+_NAMES = r"`(?:[^`]|``)+`(?:, `(?:[^`]|``)+`)*"
+# A name can have line breaks, so this looks at the whole text, not at each line.
+_KEY = re.compile(rf"^ *CONSTRAINT {_NAME} FOREIGN KEY \({_NAMES}\) REFERENCES (?:{_NAME}\.)?{_NAME} \(({_NAMES})\)(.*)", re.MULTILINE)
 _NOT_ALLOWED = {1044, 1142}
 _KINDS = {**dict.fromkeys((25, 32), DELETE), **dict.fromkeys((24, 31, 39), UPDATE)}         # of events with rows
 _CHECKS_OFF = 2                              # flag of such an event: foreign_key_checks = 0, so MySQL changed no child
@@ -57,9 +59,7 @@ def read(conn, schema: str, tables: list[str]) -> tuple[list[dict], list[str]]:
 def of_definition(text: str, child: tuple[str, str]) -> list[dict]:
     """The rules in what SHOW CREATE TABLE gives for a table."""
     out = []
-    for line in text.splitlines():
-        if not (key := _KEY.match(line)):
-            continue
+    for key in _KEY.finditer(text):
         on = {event: bool(re.search(rf"\bON {event} {_ACTIONS}", key[5])) for event in ("DELETE", "UPDATE")}
         if any(on.values()):
             out.append({"parent": [_plain(key[2]) if key[2] else child[0], _plain(key[3])], "child": list(child),
