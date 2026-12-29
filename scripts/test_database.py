@@ -87,6 +87,11 @@ def options(kind: str, port: int, *more: str) -> list[str]:
     return [kind, "--host", "127.0.0.1", "--port", str(port), *DATABASES[kind].load, *more]
 
 
+def port_in_use(kind: str) -> int:
+    """The port on this computer of the running container."""
+    return int(docker("port", container(kind), f"{DATABASES[kind].inside}/tcp").splitlines()[0].rsplit(":", 1)[1])
+
+
 def wait_until_ready(kind: str, port: int) -> list[str]:
     """Wait until the database answers. Returns the TPC-H tables it already has."""
     deadline = time.monotonic() + START_SECONDS
@@ -122,7 +127,7 @@ def up(kind: str, port: int | None, scale: float) -> None:
         create(kind, port or DATABASES[kind].port)
     elif now != "running":
         docker("start", container(kind))
-    port = int(docker("port", container(kind), f"{DATABASES[kind].inside}/tcp").splitlines()[0].rsplit(":", 1)[1])
+    port = port_in_use(kind)
     try:
         found = wait_until_ready(kind, port)
         if not found:
