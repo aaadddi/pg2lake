@@ -614,9 +614,11 @@ class CDC:
         self._pipeline()                                  # not set up: say so before taking the lock
         self._stop.clear()
         self._by_system = False
+        earlier = state.last_stop_request(warehouse)      # meant for a run before this one
         with state.runner(warehouse):
             self._pipeline()                              # it may have been removed before we had the lock
-            state.clear_stop_request(warehouse)
+            if state.last_stop_request(warehouse) == earlier:
+                state.clear_stop_request(warehouse)
             state.mark_running(warehouse)
             try:
                 self._repeat(on_run)

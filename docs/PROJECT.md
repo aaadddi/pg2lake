@@ -314,6 +314,7 @@ These need a server, and are skipped without one:
 | `test_mysql_setup.py` (what MySQL needs before replication; the commands shown are run and must repair it) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_first_copy.py` (the first copy plus the binlog after it is what MySQL has, while others write; both isolation levels) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
+| `test_cdc_new_files.py` (a write that fails leaves no data files, also none that were written at the same time) | Nothing |
 | `test_mysql_collector.py` (saving MySQL's log: killed and cut off at random, silent connections, a deleted, reset or shortened log, a full disk, large transactions) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
 | `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |

@@ -4,6 +4,9 @@ PyIceberg writes addresses: file:///folder/x or s3://bucket/folder/x. The rest o
 on this computer; an address in S3 stays as it is (`plain`).
 """
 
+import contextlib
+import threading
+import time
 from pathlib import Path
 
 from pyiceberg.io.pyarrow import PyArrowFileIO
@@ -26,6 +29,70 @@ class TableIO(PyArrowFileIO):
         from . import s3
 
         return s3.filesystem(f"{s3.PREFIX}{netloc}")
+
+
+class NewFiles:
+    """A table's file access for one write, which knows every file it began. PyIceberg writes several at a time, and after an error
+    it names none of them, while others are still being written."""
+
+    LONGEST_WAIT_S = 60
+
+    def __init__(self, io):
+        """Everything but new files goes straight to `io`."""
+        self._io, self._begun, self._given_up, self._lock = io, {}, False, threading.Lock()
+
+    def __getattr__(self, name: str):
+        """What isn't about new files."""
+        return getattr(self._io, name)
+
+    def new_output(self, location: str):
+        """PyIceberg asks for each file here, and then opens it with create()."""
+        return _NewFile(self, self._io.new_output(location))
+
+    def open(self, file, overwrite: bool):
+        """Open a new file for writing, unless the write was given up."""
+        with self._lock:
+            if self._given_up:
+                raise OSError("Another file of this table couldn't be written")
+            self._begun[file.location] = None                      # being opened
+        try:
+            stream = file.create(overwrite)
+        except BaseException:
+            self._begun[file.location] = contextlib.nullcontext()          # nothing to wait for
+            raise
+        self._begun[file.location] = stream
+        return stream
+
+    def give_up(self) -> None:
+        """Begin no more files, wait for those that are being written, and delete all of them."""
+        with self._lock:
+            self._given_up = True
+        ends = time.monotonic() + self.LONGEST_WAIT_S
+        while any(s is None or not getattr(s, "closed", True) for s in list(self._begun.values())) and time.monotonic() < ends:
+            time.sleep(0.02)
+        for location in self._begun:
+            with contextlib.suppress(Exception):     # the error that led here is the one to show
+                self._io.delete(location)
+
+
+class _NewFile:
+    """PyIceberg's new file, which tells NewFiles when it is opened."""
+
+    def __init__(self, files: NewFiles, file):
+        """`file` is PyIceberg's own."""
+        self._files, self._file = files, file
+
+    def __getattr__(self, name: str):
+        """All the rest."""
+        return getattr(self._file, name)
+
+    def __len__(self) -> int:
+        """Its bytes."""
+        return len(self._file)
+
+    def create(self, overwrite: bool = False):
+        """Open it for writing."""
+        return self._files.open(self._file, overwrite)
 
 
 def plain(uri: str) -> str:

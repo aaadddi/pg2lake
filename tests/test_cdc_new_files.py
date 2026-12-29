@@ -1,0 +1,73 @@
+"""Data files of a write that fails: none is left, also of those that PyIceberg writes at the same time (storage/iceberg_files.py)."""
+
+import threading
+import time
+from pathlib import Path
+
+import pyarrow as pa
+import pytest
+
+from pg2lake.cdc import iceberg
+from pg2lake.connection.duck import connect as connect_duckdb
+from pg2lake.storage import iceberg_files
+
+
+@pytest.fixture
+def table(tmp_path):
+    """An Iceberg table in which every few rows become a file of their own."""
+    from pyiceberg.catalog.sql import SqlCatalog
+
+    catalog = SqlCatalog("test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse",
+                         **{"py-io-impl": "pg2lake.storage.iceberg_files.TableIO"})
+    catalog.create_namespace("n")
+    yield catalog.create_table("n.t", pa.schema([("id", pa.int64())]), properties={"write.target-file-size-bytes": "20000"})
+    catalog.close()
+
+
+def files(table) -> list:
+    """What is in its data folder."""
+    return list(Path(iceberg_files.plain(table.location())).glob("data/**/*.parquet"))
+
+
+ROWS = "SELECT range AS id FROM range(20000)"
+
+
+def test_all_files_are_written(table):
+    """Without an error nothing is different."""
+    with connect_duckdb() as con:
+        new = iceberg._write_files(con, table, ROWS)
+    assert len(new) == len(files(table)) > 3 and sum(f.record_count for f in new) == 20000
+    assert all(f.file_size_in_bytes == Path(iceberg_files.plain(f.file_path)).stat().st_size for f in new)
+
+
+@pytest.mark.parametrize("failing", [0, 2])
+def test_nothing_is_left_after_an_error(table, monkeypatch, failing):
+    """One file can't be written, while others are still open or done already."""
+    create, lock, opened, late = iceberg_files.PyArrowFileIO.new_output, threading.Lock(), [], []
+
+    def new_output(io, location):
+        """The file with this number fails, and those after it take longer."""
+        file = create(io, location)
+        with lock:
+            number = len(opened)
+            opened.append(location)
+        make = file.create
+
+        def slowly(overwrite=False):
+            """Open it, and be slow with it."""
+            if number == failing:
+                time.sleep(0.1)
+                raise OSError("disk full")
+            stream = make(overwrite)
+            if number > failing:
+                time.sleep(0.4)
+                late.append(number)
+            return stream
+        file.create = slowly
+        return file
+    monkeypatch.setattr(iceberg_files.PyArrowFileIO, "new_output", new_output)
+    with connect_duckdb() as con, pytest.raises(OSError, match="disk full"):
+        iceberg._write_files(con, table, ROWS)
+    left = files(table)
+    time.sleep(0.6)
+    assert left == files(table) == [] and late

@@ -213,10 +213,15 @@ class Collector:
 
     def start(self, wait_s: float = 2) -> None:
         """Begin in a thread of its own. If another process is collecting, wait up to `wait_s` for it to end: then `error` is
-        state.Busy. Returns when it has begun, so that its status is no longer an old one, or a few seconds after that."""
+        state.Busy. Returns when it has begun, so that its status is no longer an old one. If it hasn't a few seconds after that, it
+        never will, and `error` says so."""
+        from ...cdc import state
+
         self._thread = threading.Thread(target=self.run, args=(wait_s,), name="pg2lake-mysql-log", daemon=True)
         self._thread.start()
-        self._begun.wait(wait_s + START_S)
+        if not self._begun.wait(wait_s + START_S):
+            self._stop.set()                         # the caller may no longer hold off a new plan, so it must not begin later
+            self.error = state.Busy("Saving MySQL's log didn't begin in time. Try again")
 
     @property
     def alive(self) -> bool:
@@ -246,6 +251,8 @@ class Collector:
 
         self.folder.mkdir(parents=True, exist_ok=True)
         with state.exclusive(self.folder / LOCK_FILE, "Another process is saving this replication's log already", wait_s):
+            if self._stop.is_set():                  # too late: see start()
+                return
             before = status(self.settings.warehouse)
             now = time.time()
             self.status = Status(CONNECTING, now, now, self.plan.position, self.limit,

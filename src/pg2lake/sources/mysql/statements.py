@@ -67,6 +67,8 @@ def effect(sql: str, database: str, schema: str, tables: set[str], mode: int | N
     if words.startswith("TRUNCATE"):                 # TRUNCATE [TABLE] name
         at = 2 if tokens[1:2] and tokens[1][0] == "word" and tokens[1][1].upper() == "TABLE" else 1
         parts = [tokens[at:at + (3 if tokens[at + 1:at + 2] == [("sign", ".")] else 1)]]
+    elif not alter:
+        parts = [_changed(tokens)]
     named = _names(parts[0] if not alter else _head(tokens), database)
     if alter:                                        # ALTER TABLE a RENAME TO b also concerns b
         named += [n for part in parts for n in _names(part, database) if _as_words(part).startswith("RENAME")
@@ -103,21 +105,36 @@ def _tokens(sql: str, mode: int) -> list[tuple[str, str]]:
     return out
 
 
+# Where the tables that a statement changes have been named: after that come only columns, values, and tables that are read
+_TABLES_END = {"UPDATE": {"SET"}, "DELETE": {"WHERE"}, "INSERT": {"(", "VALUES", "VALUE", "SELECT", "SET", "TABLE", "WITH"}}
+_TABLES_END["REPLACE"] = _TABLES_END["INSERT"]
+
+
+def _changed(tokens: list) -> list:
+    """The part of an UPDATE, DELETE, INSERT or REPLACE with the tables it changes. Any other statement as a whole."""
+    ends = _TABLES_END.get(tokens[0][1].upper(), set()) if tokens and tokens[0][0] == "word" else set()
+    depth = 0
+    for i, (kind, value) in enumerate(tokens):
+        if not depth and kind in ("word", "sign") and value.upper() in ends:
+            return tokens[:i]
+        depth += {"(": 1, ")": -1}.get(value, 0) if kind == "sign" else 0
+    return tokens
+
+
 def _as_words(tokens: list) -> str:
     """Tokens as text to compare with. Quoted names can't be taken for keywords."""
     return " ".join(v.upper() if kind == "word" else v if kind == "sign" else "?" for kind, v in tokens)
 
 
 def _names(tokens: list, database: str) -> list[tuple[str, str]]:
-    """Every (database, name) that is written there. Some keywords are among them, which at worst stops replication without need."""
+    """Every (database, name) that is written there. Some keywords are among them, which at worst stops replication without need. Text
+    in quotes never is a name: where it can be one, _tokens has made it a "name"."""
     out, i = [], 0
     while i < len(tokens):
         kind, value = tokens[i]
-        if kind in ("name", "word", "text"):
-            value = value[1:-1] if kind == "text" else value
-            if i + 2 < len(tokens) and tokens[i + 1] == ("sign", ".") and tokens[i + 2][0] in ("name", "word", "text"):
-                last = tokens[i + 2]
-                out.append((value, last[1][1:-1] if last[0] == "text" else last[1]))
+        if kind in ("name", "word"):
+            if i + 2 < len(tokens) and tokens[i + 1] == ("sign", ".") and tokens[i + 2][0] in ("name", "word"):
+                out.append((value, tokens[i + 2][1]))
                 i += 3
                 continue
             if kind != "word" or value.upper() not in _RESERVED:

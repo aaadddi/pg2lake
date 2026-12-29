@@ -244,7 +244,7 @@ def _files_sql(paths: list[str], row_numbers: bool = False) -> str:
 
 
 def _write_files(con, tbl, query: str) -> list:
-    """Write a query's rows as new data files of the table, not yet part of it."""
+    """Write a query's rows as new data files of the table, not yet part of it. After an error, none of them are left."""
     from pyiceberg.io.pyarrow import _dataframe_to_data_files
 
     data = con.sql(query).to_arrow_table()
@@ -252,7 +252,12 @@ def _write_files(con, tbl, query: str) -> list:
         return []
     arrow_schema = tbl.schema().as_arrow()
     data = data.rename_columns(arrow_schema.names).cast(arrow_schema)
-    return list(_dataframe_to_data_files(tbl.metadata, data, tbl.io))
+    new = iceberg_files.NewFiles(tbl.io)
+    try:
+        return list(_dataframe_to_data_files(tbl.metadata, data, new))
+    except BaseException:
+        new.give_up()
+        raise
 
 
 # Both functions below return (data files to take out of the table, data files to add, rows that are new).

@@ -194,6 +194,14 @@ def clear_stop_request(warehouse: Path) -> None:
     (warehouse / STOP_FILE).unlink(missing_ok=True)
 
 
+def last_stop_request(warehouse: Path) -> int | None:
+    """When request_stop() was last called (st_mtime_ns); None if that was forgotten."""
+    try:
+        return (warehouse / STOP_FILE).stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
 def stop_requested(warehouse: Path) -> bool:
     """Has request_stop() been called since clear_stop_request()?"""
     return (warehouse / STOP_FILE).exists()

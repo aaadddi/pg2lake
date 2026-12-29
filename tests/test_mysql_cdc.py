@@ -116,6 +116,21 @@ def test_quotes_within_quoted_names():
     assert statements.effect('ALTER TABLE orders ADD c INT COMMENT "a""b"', "shop", "shop", {"orders"}) == ("stop", ["orders"])
 
 
+@pytest.mark.parametrize("sql, ours", [
+    ("UPDATE archive SET orders = 1", False), ("UPDATE archive a JOIN orders o ON a.id = o.id SET o.v = 1", True),
+    ("UPDATE archive a JOIN (SELECT CAST(v AS CHAR CHARACTER SET utf8mb4) c FROM items) i JOIN orders SET v = 1", True),
+    ("UPDATE LOW_PRIORITY IGNORE `orders` SET v = 'archive'", True), ("UPDATE `set`, orders SET v = 1", True),
+    ("DELETE FROM archive WHERE id IN (SELECT id FROM orders)", False), ("DELETE a, o FROM archive a JOIN orders o WHERE a.id = o.id", True),
+    ("DELETE FROM a, orders USING archive a JOIN orders WHERE 1", True), ("DELETE QUICK FROM shop.orders", True),
+    ("INSERT INTO archive (orders) VALUES ('orders')", False), ("INSERT INTO archive SELECT * FROM orders", False),
+    ("INSERT orders VALUES (1)", True), ("INSERT INTO shop.orders (id) VALUES (1)", True), ("REPLACE INTO orders SET id = 1", True),
+    ("INSERT INTO archive VALUES (1) ON DUPLICATE KEY UPDATE orders = 1", False), ("LOAD DATA INFILE 'x' INTO TABLE orders", True),
+    ("WITH x AS (SELECT 1) UPDATE orders SET v = 1", True), ("/* x */ /*!40000 DELETE */ FROM orders", True)])
+def test_what_a_logged_statement_changes(sql, ours):
+    """Only tables that it changes count, not columns, values, or tables that it reads."""
+    assert statements.effect(sql, "shop", "shop", {"orders"}) == (("stop", ["orders"]) if ours else None)
+
+
 def test_a_statement_whose_mode_is_unknown():
     """It changes a column only if both settings are on, so replication must stop to be safe."""
     sql = r"""ALTER TABLE "sho""p".orders COMMENT='\', DROP COLUMN v, ADD COLUMN label VARCHAR(10) DEFAULT 'x'"""
@@ -128,6 +143,8 @@ def test_a_statement_whose_mode_is_unknown():
 @pytest.mark.parametrize("sql, kept, noted", [
     (b"DELETE FROM orders_archive WHERE v = 'secret'", False, True),          # our table's name is part of another one
     (b"DELETE FROM orders_archive WHERE v = 'orders secret'", False, True),   # or of a value
+    (b"DELETE FROM orders_archive WHERE v = 'orders' AND private = 'secret'", False, True),        # or all of a value
+    (b"DELETE FROM orders_archive WHERE orders = 1 AND private = 'secret'", False, True),          # or a column
     (b"DELETE FROM old_orders WHERE v = 'secret'", False, False), (b"DELETE FROM orders WHERE v = 'secret'", True, False)])
 def test_a_statement_within_a_transaction(sql, kept, noted):
     """Only one about a replicated table is saved. For a watched one there is a note, without its values."""
@@ -226,6 +243,53 @@ def test_a_logged_transaction_that_was_undone(tmp_path):
     into.flush()
     found = [[raw[19 + 8:] for raw in events if raw[4] == 30] for _, end, events in spool.transactions(tmp_path, 1 << 40 | 4) if end.commit < end.end]
     assert found == [[b"row 2"]] and into.position == 1 << 40 | at
+
+
+def test_stopped_while_it_begins(tmp_path, monkeypatch):
+    """That counts. A request from before the start was for an earlier run."""
+    settings = make_settings("mysql://me@localhost:1/shop", schema="shop", kind="mysql", home=tmp_path)
+    state.save(settings.warehouse, state.Pipeline(columns={"orders": []}, types={"orders": []}, keys={"orders": []}, state="replicating"))
+    cdc, runs, runner = CDC(settings), [], state.runner
+
+    @contextlib.contextmanager
+    def stopped(warehouse):
+        """Someone stops it as soon as it has its lock."""
+        with runner(warehouse):
+            time.sleep(0.01)
+            state.request_stop(warehouse)
+            yield
+    monkeypatch.setattr(cdc.source, "collecting", lambda *_: contextlib.nullcontext())
+    monkeypatch.setattr(cdc, "run_once", lambda: runs.append(cdc.stop()))
+    state.request_stop(settings.warehouse)
+    cdc.start()
+    assert len(runs) == 1
+    for before in (False, True):
+        state.clear_stop_request(settings.warehouse)
+        if before:
+            state.request_stop(settings.warehouse)
+        with monkeypatch.context() as m:
+            m.setattr(state, "runner", stopped)
+            cdc.start()
+        assert len(runs) == 1 and not state.interrupted(settings.warehouse)
+
+
+def test_saving_that_begins_too_late(tmp_path, monkeypatch):
+    """By then the replication may have been set up anew, for other tables. So it doesn't begin at all."""
+    settings = make_settings("mysql://me@localhost:1/shop", schema="shop", kind="mysql", home=tmp_path)
+    plan = state.Pipeline(columns={"orders": []}, types={"orders": []}, keys={"orders": []}, state="replicating")
+    c, go_on, exclusive = collector.Collector(settings, plan), threading.Event(), state.exclusive
+
+    def slow(*args):
+        """The computer is busy, just before the lock is taken."""
+        go_on.wait(20)
+        return exclusive(*args)
+    monkeypatch.setattr(collector, "START_S", 0.1)
+    monkeypatch.setattr(state, "exclusive", slow)
+    monkeypatch.setattr(c, "_collect", lambda: pytest.fail("it saves the log"))
+    c.start(0)
+    assert isinstance(c.error, state.Busy) and "didn't begin in time" in str(c.error)
+    go_on.set(), c.stop()
+    assert collector.status(settings.warehouse) is None and "didn't begin in time" in str(c.error)
 
 
 def test_a_lost_connection_without_a_message(tmp_path, monkeypatch, capsys):

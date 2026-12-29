@@ -209,6 +209,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   (`CDC._confirm`), and an older copy of the project (`ReadElsewhere`) must never be told to copy its tables again.
   `start()` begins saving the log with `state.lock` held, so the plan can't be replaced meanwhile. A new copy waits until the collector says
   that it follows the same foreign keys (`Status.rules`). A table's name can be part of another name or of a value: ask `statements.effect`.
+  PyIceberg writes files in several threads and names none after an error: write through `iceberg_files.NewFiles`, which waits and deletes them.
 - Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values

@@ -382,7 +382,8 @@ def test_a_server_that_writes_definitions_differently(db, monkeypatch):
 
 
 @needs_mysql
-@pytest.mark.parametrize("sql", ["DELETE FROM a WHERE v = 'secret'", "DELETE FROM a WHERE v = 'secret' OR v = 'b secret'"])
+@pytest.mark.parametrize("sql", ["DELETE FROM a WHERE v = 'secret'", "DELETE FROM a WHERE v = 'secret' OR v = 'b secret'",
+                                 "DELETE FROM a WHERE v = 'b' OR v = 'secret'"])
 def test_a_statement_that_changes_a_parent_that_is_not_replicated(db, sql):
     """A session can log statements instead of rows. The child is copied again, and the statement's values are saved nowhere."""
     if db.logged:
