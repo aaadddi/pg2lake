@@ -110,7 +110,8 @@ uv run python scripts/test_database.py down
 ```
 
 For MySQL, use `up mysql` and the settings it prints; steps 1 and 3 work the same. `up --scale 1` loads ten times the data. To fill a
-database server of your own, MongoDB included, see `uv run python scripts/load_tpch.py --help`.
+database server of your own, run `uv run python scripts/load_tpch_cli.py`: it asks where the data should go and how much you
+want. For MongoDB, see `uv run python scripts/load_tpch.py --help`.
 
 ## Use your own database
 

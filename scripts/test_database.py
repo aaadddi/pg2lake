@@ -25,7 +25,11 @@ START_SECONDS = 120
 
 
 class DockerError(Exception):
-    """A problem to show the user as one line, without a traceback."""
+    """A problem to show the user as one line, without a traceback. `code` is load_tpch.py's exit code, if it failed."""
+
+    def __init__(self, text: str, code: int = 2):
+        super().__init__(text)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,11 @@ def options(kind: str, port: int, *more: str) -> list[str]:
     return [kind, "--host", "127.0.0.1", "--port", str(port), *DATABASES[kind].load, *more]
 
 
+def port_in_use(kind: str) -> int:
+    """The port on this computer of the running container."""
+    return int(docker("port", container(kind), f"{DATABASES[kind].inside}/tcp").splitlines()[0].rsplit(":", 1)[1])
+
+
 def wait_until_ready(kind: str, port: int) -> list[str]:
     """Wait until the database answers. Returns the TPC-H tables it already has."""
     deadline = time.monotonic() + START_SECONDS
@@ -122,13 +131,13 @@ def up(kind: str, port: int | None, scale: float) -> None:
         create(kind, port or DATABASES[kind].port)
     elif now != "running":
         docker("start", container(kind))
-    port = int(docker("port", container(kind), f"{DATABASES[kind].inside}/tcp").splitlines()[0].rsplit(":", 1)[1])
+    port = port_in_use(kind)
     try:
         found = wait_until_ready(kind, port)
         if not found:
             os.environ[load_tpch.PASSWORD_VARIABLE] = PASSWORD
-            if load_tpch.main(options(kind, port, "--scale", str(scale))):
-                raise DockerError("The test data couldn't be loaded.")
+            if code := load_tpch.main(options(kind, port, "--scale", str(scale))):
+                raise DockerError("The test data couldn't be loaded.", code)
         else:
             load_tpch.say("It already has its test data. For a fresh start, use `down` and then `up`.")
     except BaseException:

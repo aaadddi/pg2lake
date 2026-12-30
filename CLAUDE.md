@@ -139,6 +139,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
   for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
+- Test data by questions (2026-12-30): `scripts/load_tpch_cli.py` only asks (Docker, a server, or pg2lake's own settings and saved
+  connections; every answer is also an option) and hands over to `load_tpch.run` and `test_database.up`. A complete address goes in
+  `a.dsn`, so TLS options survive. No MongoDB until it is a source. Tests: `tests/test_load_tpch_cli.py`.
 
 - Copy fingerprints (2026-12-26): `fingerprint.Tap` hashes the rows inside the query that writes a copy, saved in
   `Conversion.options["fingerprint"]`. When a copy differs, `rowcheck._what_changed` compares it with that: `outdated` (exit
