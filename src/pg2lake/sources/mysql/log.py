@@ -13,14 +13,15 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from ..changes import Delete, Insert, LogBroken, LogStatus, LogTexts, LogWaits, Truncate, Update
+from ..changes import Delete, Insert, LogBroken, LogStatus, LogTexts, LogWaits, Present, TooSlow, Truncate, Update
 from . import binlog, cascades, collector, messages, replication, row_values, spool
 from .binlog import position, position_number, position_text
 from .replication import CONNECTION_ERRORS, check, describe_table
 
 __all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_number", "position_text"]
 
-# While LOCK TABLES waits for a long transaction, all later writes to the table wait behind it. So it gives up soon.
+# While LOCK TABLES waits for one table, because of a long transaction, writes to those it has locked already must wait. So it gives up
+# soon. With a single table nobody has to wait for that (tested, MySQL 8.0 to 9.6).
 LOCK_WAIT_S = 5
 SAVES_LOG = True
 LOGS_ALL_CHANGES = False                     # not those that foreign keys make, before 9.6
@@ -47,6 +48,10 @@ READY_S = 10                                 # applying waits this long for the 
 LONGEST_READY_S = 600                        # and this long if there is nothing yet, such as during one large transaction
 LONG_COPY_S = 7 * 86400                      # how long a connection may sit idle while tables are copied
 _LOCK_TIMEOUT, _TABLE_CHANGED = 1205, "Table definition has changed"
+
+
+class _TableBusy(ValueError):
+    """The tables couldn't be locked in time."""
 
 
 @contextmanager
@@ -111,17 +116,18 @@ def new_snapshot(settings, conn, p, tables: list[str]):
 
 
 @contextmanager
-def _snapshot(settings, conn, tables: list[str]):
-    """(position, MySQL's clock, DuckDB connection that shows the tables exactly there)."""
+def _snapshot(settings, conn, tables: list[str], wait_s: float = LOCK_WAIT_S, to_continue: bool = True):
+    """(position, MySQL's clock, DuckDB connection that shows the tables exactly there). `wait_s`: how long to wait for the lock.
+    `to_continue`: the log will be read from there on."""
     con = connect_with_source(settings, read_only=False)       # _open_reader makes MySQL itself refuse changes
     try:
         _open_reader(con)
         with conn.cursor() as cursor:
             cursor.execute("SET SESSION wait_timeout = %s", [LONG_COPY_S])
-        with _locked(conn, settings.schema, tables):
+        with _locked(conn, settings.schema, tables, wait_s):
             _send(con, f"SELECT 1 FROM {_name(settings.schema, tables[0])} LIMIT 1")          # opens the snapshot, of all tables
             start, clock = current_position(conn)
-        if binlog.split(start)[1] >= binlog.REACHABLE:
+        if to_continue and binlog.split(start)[1] >= binlog.REACHABLE:
             raise ValueError("MySQL's newest binlog file is larger than 4 GB, and the log can't be asked for from there. "
                              "Run FLUSH BINARY LOGS; and try again.")
         yield start, clock, con
@@ -152,17 +158,19 @@ def _send(con, statement: str) -> None:
 
 
 @contextmanager
-def _locked(conn, schema: str, tables: list[str]):
-    """Keep all tables from being written to until the block ends. First waits until open changes to them are finished."""
+def _locked(conn, schema: str, tables: list[str], wait_s: float):
+    """Keep all tables from being written to until the block ends. First waits until open changes to them are finished: _TableBusy if
+    that takes over `wait_s` (whole seconds, at least one)."""
+    wait_s = max(1, int(wait_s))
     with conn.cursor() as cursor:
-        cursor.execute("SET SESSION lock_wait_timeout = %s", [LOCK_WAIT_S])
+        cursor.execute("SET SESSION lock_wait_timeout = %s", [wait_s])
         try:
             cursor.execute("LOCK TABLES " + ", ".join(f"{_name(schema, t)} READ" for t in tables))
         except pymysql.err.OperationalError as error:
             if error.args[0] != _LOCK_TIMEOUT:
                 raise
-            raise ValueError(f"A long transaction is using one of the tables, so they can't be locked for a moment "
-                             f"(waited {LOCK_WAIT_S} seconds). Try again when it has finished.") from None
+            raise _TableBusy(f"A long transaction is using one of the tables, so they can't be locked for a moment "
+                             f"(waited {wait_s} seconds). Try again when it has finished.") from None
         try:
             yield
         finally:
@@ -307,11 +315,18 @@ def column_names(description: bytes) -> list[str]:
 
 # ---------------------------------------------------------------- one moment, for verify
 
+@contextmanager
 def present_moment(settings, table: str, left):
-    """Not built yet."""
-    raise ValueError("A table that is replicated from MySQL can't be compared at one moment yet")
+    """The table is locked against writes for about a millisecond, as for the first copy. Until the block ends, only ALTER TABLE, TRUNCATE
+    and the like must wait, and what comes after them."""
+    try:
+        with connect(settings) as conn, _snapshot(settings, conn, [table], left(), to_continue=False) as (now, _, con):
+            yield Present(now, settings.dsn, con=con)
+    except _TableBusy:
+        raise TooSlow(f"another session has had a transaction with changes to {table} open all this time, or the table is written to "
+                      "without a pause") from None
 
 
 def adopt(con, snapshot: str) -> None:
-    """MySQL can't show the same snapshot to another session."""
+    """MySQL can't show the same snapshot to another session: Present has the connection that does."""
     raise ValueError("MySQL can't show the same snapshot to another session")

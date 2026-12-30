@@ -161,9 +161,9 @@ class Lake:
         """Compare every copy with the source: one dict per table x engine x copy, with `ok` and `detail`.
         `targets` limits it to some copies, such as ["parquet", "iceberg"]: only those are read, so S3 isn't used for others.
 
-        `status` is matched, outdated (the copy is intact, but the source changed after it was made), different, failed (it
+        `status` is matched, outdated (the copy is intact, but the source changed after it was made, or without logging it), different, failed (it
         couldn't be checked) or waiting. A replicated table is first brought up
-        to date and then compared at one moment: `position` in Postgres's log, `version` of the Iceberg table. If that
+        to date and then compared at one moment: `position` in the database's log, `version` of the Iceberg table. If that
         takes over `timeout_s` seconds, its status is waiting: try again. `location` is the copy's folder. Every result is saved: see checks()."""
         from .copies.details import locations
         from .query.runner import all_keys, split_key, target_label, verify_all

@@ -308,8 +308,8 @@ What to know about it:
 - **A new copy reads the whole table from MySQL.** Its tables are locked against writes for a moment, as for the first copy, and `ALTER TABLE` on them has to wait until
   the copy is finished. The other tables aren't updated meanwhile, but their changes are saved.
 - **It is also done if no child row was affected**: MySQL doesn't say, and pg2lake doesn't look.
-- **If it fails**, such as because a long transaction uses the table, everything else goes on, and it is tried again after 10 minutes. Each try can hold up
-  writes to the table for up to 5 seconds.
+- **If it fails**, such as because a long transaction uses the table, everything else goes on, and it is tried again after 10 minutes. If several
+  tables are copied together, each try can hold up writes to the others for up to 5 seconds.
 - **The parent doesn't have to be replicated.** pg2lake then saves a note that something was deleted or changed in it, without any value.
 - **The rows that the foreign key changed aren't in the change log**, only that the table was copied again. The pages History, Changes and Snapshots say so. History and Changes say it as long as the change log has changes from then, also if the snapshot was deleted. Earlier snapshots can still be opened.
 - **Not noticed:** a foreign key that was added and removed again between two rounds; and what is above a parent that the login may not look at (`check` says so).
@@ -317,7 +317,6 @@ What to know about it:
 
 ### What is missing for MySQL
 
-- **`verify` can't compare a replicated table yet**: it says so and doesn't compare.
 - **Starting by itself after a restart of the computer** ([#90](https://github.com/aaadddi/pg2lake/issues/90)): open pg2lake and choose what goes on.
 - The change log has no transaction ids for MySQL. Changes captured before 2026-12-30 only show the bytes of their original message, not
   what they mean.
@@ -433,7 +432,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
   errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
-- `tests/test_cdc_verify.py`: `verify` on tables that are changing, after crashes, and when it can't finish in time.
+- `tests/test_cdc_verify.py`, `tests/test_mysql_verify.py`: `verify` on tables that are changing, after crashes, and when it can't finish in time.
 - `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
   setting back, and an application writing during setup and removal without a failed statement.
 - `tests/test_cdc_destination.py`: another folder: every operation, refusals, moving, and a folder that goes missing.

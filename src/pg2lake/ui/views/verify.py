@@ -66,7 +66,8 @@ def _all_tables(settings: Settings, keys: dict[str, list[str]]) -> None:
              "Different": str(sum(s == DIFFERENT for s in states.values())),
              "Not fully checked": str(sum(s not in (MATCHED, OUTDATED, DIFFERENT) for s in states.values()))},
             {"Identical": "Tables whose copies were all proven identical when they were last checked",
-             "Source changed": "Tables that changed after a copy was made. The copies are intact: convert again to update them",
+             "Source changed": "Tables that changed after a copy was made, or in a way the database didn't log. Details says how the copy is "
+                               "brought up to date",
              "Different": "Tables with a copy that is damaged, or that has no fingerprint to tell",
              "Not fully checked": "Tables with a copy that wasn't checked since it was made, or couldn't be"})
     clicked = table_with_button([{
@@ -130,7 +131,7 @@ def _one_table(settings: Settings, engines: dict, table: str, keys: list[str], i
         if last.position:
             numbers["Log position"] = last.position
         figures(numbers, {"Last check": local_time(last.checked_at),
-                          "Log position": "Both sides were read at this place in Postgres's log"})
+                          "Log position": f"Both sides were read at this place in {sources.LABELS[settings.kind]}'s log"})
     st.dataframe(pd.DataFrame([{
         "copy": target_label(key), "result": TEXT[r.status] if r else NOT_CHECKED,
         "checked": time_ago(r.check.checked_at) if r else "—", "destination": where.get(split_key(key)[1], "—"),
@@ -199,4 +200,4 @@ def _one_check(settings: Settings, table: str, check_id: int) -> None:
     _explain([(r["key"], r["status"], _with_example(check, r["key"], r["message"])) for r in check.results])
     if check.position:
         with st.expander("Technical details"):
-            st.markdown(f"**Position in Postgres's log:** `{check.position}`  \n**Iceberg version:** `{check.version}`")
+            st.markdown(f"**Position in {sources.LABELS[settings.kind]}'s log:** `{check.position}`  \n**Iceberg version:** `{check.version}`")

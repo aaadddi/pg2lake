@@ -6,7 +6,7 @@ Values are text, exactly as the log module's `converter` expects them. Positions
 """
 
 from dataclasses import dataclass
-
+from typing import Any
 
 # ---------------------------------------------------------------- changes
 
@@ -186,6 +186,22 @@ class ReadElsewhere(LogBroken):
 class LogWaits(Exception):
     """The log can't be read up to now yet, or there is no room to save it. Nothing is lost, and a later try can work. The
     message says why, without a full stop."""
+
+
+@dataclass(frozen=True)
+class Present:
+    """The source at one moment, for `verify` (a log module's present_moment).
+
+    position   its place in the log
+    dsn        how to connect for reading it
+    snapshot   the snapshot's name, if other sessions can show it too: adopt() does that
+    con        otherwise the only connection that shows it: a DuckDB one with the source attached as `src`, in an open transaction.
+               An error in it ends the transaction, and the snapshot is lost
+    """
+    position: int
+    dsn: str
+    snapshot: str = ""
+    con: Any = None
 
 
 class TooSlow(Exception):

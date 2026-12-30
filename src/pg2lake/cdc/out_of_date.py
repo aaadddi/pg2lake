@@ -9,7 +9,7 @@ A mark is saved in state.Pipeline.out_of_date, before the changes it came with a
 
 from ..formatting import duration_label, local_time
 
-RETRY_S = 600                                # after a failure. Each try can hold up writes to the table for some seconds
+RETRY_S = 600                                # after a failure. With several tables, each try can hold up writes to the others for some seconds
 
 
 def mark(p, tables: dict[str, tuple[str, float]]) -> list[str]:
@@ -43,19 +43,24 @@ def failed(p, tables: list[str], error: str, now: float) -> None:
         p.out_of_date[t] |= {"failed_at": now, "error": error}
 
 
+def explained(p, table: str, now: float, copying: bool = False) -> str:
+    """Why a marked table may be out of date, and when it is copied again. `copying`: a run is at work, so what is due is being copied."""
+    m, when = p.out_of_date[table], not_before(p, table)
+    text = f"{table} may be out of date since {local_time(m['since'])}: {m['why']}, and the database doesn't log what that changes here. "
+    if m["error"]:
+        text += f"Copying it again failed at {local_time(m['failed_at'])}: {m['error'].rstrip('.')}. "
+    if when > now:
+        text += f"`cdc run` copies it again after {local_time(when)}"
+        if when == _limit_ends(p, table):
+            text += f" (at most once every {duration_label(p.copy_again_s)}: `cdc set --copy-again-every`)"
+    else:
+        text += "It is being copied again" if copying else "`cdc run` copies it again in its next round"
+    return text + "."
+
+
 def warnings(p, now: float, copying: bool = False) -> dict[str, str]:
-    """What the user should know, by table and stage. `copying`: a run is at work, so what is due is being copied."""
+    """What the user should know, by table and stage."""
     out = {}
     for t, m in p.out_of_date.items():
-        text = f"{t} may be out of date since {local_time(m['since'])}: {m['why']}, and the database doesn't log what that changes here. "
-        when = not_before(p, t)
-        if m["error"]:
-            text += f"Copying it again failed at {local_time(m['failed_at'])}: {m['error'].rstrip('.')}. "
-        if when > now:
-            text += f"`cdc run` copies it again after {local_time(when)}"
-            if when == _limit_ends(p, t):
-                text += f" (at most once every {duration_label(p.copy_again_s)}: `cdc set --copy-again-every`)"
-        else:
-            text += "It is being copied again" if copying else "`cdc run` copies it again in its next round"
-        out[f"out of date {t} {m['since']} {m['failed_at']}"] = text + "."
+        out[f"out of date {t} {m['since']} {m['failed_at']}"] = explained(p, t, now, copying)
     return out

@@ -40,9 +40,10 @@ state.Pipeline, and positions are whole numbers that only go up:
     status(settings, conn, p)                  the LogStatus
     behind(conn, p, now)                       bytes of log between p.position and position `now`
     warnings(settings)                         {kind of trouble: what the user should know and do about it}
-    present_moment(settings, table, left)      context: (position, snapshot, dsn) of now, for `verify`. Connect with the dsn and
-                                               call adopt() to see it. left() gives the seconds that remain. May raise TooSlow
-    adopt(con, snapshot)                       begin a transaction on a DuckDB connection that shows this snapshot of `src`
+    present_moment(settings, table, left)      context: the changes.Present of now, for `verify`. left() gives the seconds that remain.
+                                               May raise TooSlow
+    adopt(con, snapshot)                       begin a transaction on a DuckDB connection that shows this snapshot of `src`. Only where
+                                               Present has a snapshot
     converter(type_name, type_id)              how a value from the log becomes the text the copy expects; None: as it is
     decode(raw, description, operation)        the message in the original bytes of a change, to show it again later. `description`: the
                                                original bytes of the table's Relation before it. None if they aren't enough
