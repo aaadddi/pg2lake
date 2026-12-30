@@ -1,5 +1,6 @@
 """CDC.start_over: all tables are copied again in place of the old copies, for each kind of source."""
 
+import shutil
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from test_cdc_postgres import FILL, S3, SIMPLE, URL, s3_folder, src  # noqa: F40
 
 import pg2lake
 from pg2lake.cdc import CDC, CDCError, destination, history, iceberg, move, replications, state
+from pg2lake.connection.config import make_settings
 from pg2lake.sources import logs
 from pg2lake.sources.changes import LogBroken
 from pg2lake.storage import s3
@@ -238,6 +240,78 @@ def test_a_folder_that_is_taken_during_the_copy(src, monkeypatch, tmp_path, step
         other.drop()
 
 
+def put(place, content: bytes = b"theirs"):
+    """Write a file, here or in S3."""
+    if isinstance(place, str):
+        s3.write(place, content)
+    else:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(content)
+
+
+@live
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_listed_table_without_its_files(src, monkeypatch, tmp_path, ours):  # noqa: F811
+    """Its files were being deleted when that failed. What is left is ours if our mark is there. Without the mark, another project may
+    have taken the folder since, and keeps its files."""
+    src.sql(SIMPLE, FILL)
+    folder = s3_folder(monkeypatch) if S3 else str(tmp_path / "there")
+    src.cdc.init(["t"], folder=folder)
+    s = src.lake.settings
+    p = state.load(s.warehouse)
+    root = destination.saved_folder(s, p.folder)
+    own = destination.table_folder(s, root, "t")
+    if S3:
+        s3.delete_folder(own)
+    else:
+        shutil.rmtree(own)
+    left = f"{own}/data/left.parquet" if S3 else own / "data" / "left.parquet"
+    put(left)
+    if ours:
+        destination._write_mark(own, p.mark, destination.FILLING)
+        p.state, p.last_error = "snapshot", {"message": "S3 was away", "reason": "S3 was away", "at": 0}
+        state.save(s.warehouse, p)
+        src.cdc.start_over()
+        src.same("t")
+        assert not (s3.exists(left) if S3 else left.exists())
+        return
+    src.cdc.drop()
+    with pytest.raises(ValueError, match="already has files"):
+        src.cdc.init(["t"], folder=folder, replace=True)
+    assert s3.exists(left) if S3 else left.exists()
+
+
+@live
+def test_a_mark_that_was_not_written_completely(src, monkeypatch, tmp_path):  # noqa: F811
+    """It is ours by its name, but doesn't allow to delete anything else."""
+    s, root = src.lake.settings, s3_folder(monkeypatch) if S3 else tmp_path / "there"
+    own = destination.table_folder(s, root, "t")
+    other = f"{own}/data/x" if S3 else own / "data" / "x"
+    destination._write_mark(own, "a", "")
+    put(other)
+    assert destination.mark_of(s, root, "t", "a") == ""
+    assert iceberg.clear_staging(s, ["t"], root, unfinished=True, owner="a")
+    assert destination.mark_of(s, root, "t", "a") is None and (s3.exists(other) if S3 else other.exists())
+
+
+def test_files_that_can_not_be_deleted(tmp_path):
+    """The mark stays until they are gone, so the next try can finish. The other tables are cleaned up."""
+    s = make_settings("postgresql://u@localhost/x", home=tmp_path / "home")
+    root = tmp_path / "there"
+    for t in ("t", "u"):
+        put(destination.table_folder(s, root, t) / "data" / "ours.parquet")
+        destination._write_mark(destination.table_folder(s, root, t), "a", destination.FILLING)
+    data = destination.table_folder(s, root, "t") / "data"
+    data.chmod(0o500)
+    try:
+        assert not iceberg.clear_staging(s, ["t", "u"], root, unfinished=True, owner="a")
+    finally:
+        data.chmod(0o700)
+    assert destination.mark_of(s, root, "t", "a") == destination.FILLING and destination.mark_of(s, root, "u", "a") is None
+    assert iceberg.clear_staging(s, ["t", "u"], root, unfinished=True, owner="a")
+    assert not data.exists() and destination.mark_of(s, root, "t", "a") is None
+
+
 @live
 def test_two_projects_at_the_same_moment(src, monkeypatch, tmp_path):  # noqa: F811
     """The second makes its mark while the first is between its own mark and its check: it gives way, and only its mark goes."""
@@ -256,7 +330,7 @@ def test_two_projects_at_the_same_moment(src, monkeypatch, tmp_path):  # noqa: F
     monkeypatch.setattr(destination, "check_unused", together)
     destination.mark(first, folder, "t", "a")                                       # the second one gave way, so there is one
     assert destination.mark_of(first, folder, "t", "a") == destination.FILLING
-    assert destination.mark_of(second, folder, "t", "b") == ""
+    assert destination.mark_of(second, folder, "t", "b") is None
     assert destination.staging_folder(first, folder, "t") != destination.staging_folder(second, folder, "t")
 
 

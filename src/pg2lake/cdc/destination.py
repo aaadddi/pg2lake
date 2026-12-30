@@ -9,10 +9,12 @@ import contextlib
 import hashlib
 from pathlib import Path
 
+from pyiceberg.exceptions import NoSuchTableError
+
 from ..connection import workspaces
 from ..connection.config import Settings
 from ..copies.catalog import is_s3
-from ..copies.lakehouse import versions
+from ..copies.lakehouse import get_catalog, versions
 from ..storage import folders, iceberg_files, s3
 
 
@@ -64,19 +66,28 @@ def _table_folders(settings: Settings) -> dict[str, str]:
     return {table: iceberg_files.plain(place).rpartition("/metadata/")[0] for table, place in versions(settings)}
 
 
+def in_place(settings: Settings, folder: Path | str, table: str) -> bool:
+    """Is the table of this name in the list the one in this folder, and are its files there? If they are gone, such as after a
+    failure while they were deleted, another project can have taken the folder since."""
+    try:
+        location = get_catalog(settings).load_table((settings.namespace, table)).location()
+    except (NoSuchTableError, FileNotFoundError):
+        return False
+    return iceberg_files.plain(location) == str(table_folder(settings, folder, table))
+
+
 def check_unused(settings: Settings, folder: Path | str, tables: list[str], besides: str = "") -> None:
     """Refuse a folder that already has files where a table would go. They may belong to another project, and
     cleaning up after a snapshot deletes files the table doesn't use. The table's own earlier version is fine, and a file called
     `besides`."""
-    own = _table_folders(settings)
     for table in tables:
         if is_s3(folder) and (bad := sorted(set(table) & set(folders.UNSAFE_CHARACTERS))):
             raise ValueError(f"Can't replicate {table!r} to S3: its name becomes a folder, which can't contain {' '.join(bad)}")
         target = table_folder(settings, folder, table)
-        if own.get(table) == str(target):          # asked from the list: its files can be gone if S3 failed while they were deleted
+        if in_place(settings, folder, table):
             continue
         for other in workspaces.every(settings).values():
-            if str(target) in _table_folders(other).values():
+            if other.warehouse != settings.warehouse and str(target) in _table_folders(other).values():
                 raise ValueError(f"{target} holds the copy that the replication {workspaces.name_of(other)} made. Choose "
                                  "another folder.")
         if set(s3.files(target)) - {besides} if is_s3(target) else folders.holds_files(target, besides):
@@ -112,14 +123,15 @@ def mark(settings: Settings, folder: Path | str, table: str, owner: str) -> None
     _write_mark(target, owner, FILLING)
 
 
-def mark_of(settings: Settings, folder: Path | str, table: str, owner: str) -> str:
-    """What this plan's mark in the table's folder says: CHECKING, FILLING, or "" if there is none."""
+def mark_of(settings: Settings, folder: Path | str, table: str, owner: str) -> str | None:
+    """What this plan's mark in the table's folder says: CHECKING, FILLING, or "" if it was killed while writing it. None if there is
+    no mark."""
     target = table_folder(settings, folder, table)
     if is_s3(target):
         place = f"{target}/{_mark_name(owner)}"
-        return s3.read(place).decode() if s3.exists(place) else ""
+        return s3.read(place).decode() if s3.exists(place) else None
     place = target / _mark_name(owner)
-    return place.read_text() if place.is_file() else ""
+    return place.read_text() if place.is_file() else None
 
 
 def unmark(settings: Settings, folder: Path | str, table: str, owner: str) -> None:

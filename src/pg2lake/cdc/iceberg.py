@@ -23,13 +23,13 @@ from ..copies.catalog import is_s3
 from ..copies.export import _quote, portable_columns, source_query
 from ..copies.lakehouse import CDC_POSITION as POSITION
 from ..copies.lakehouse import CDC_SOURCE as SOURCE
-from ..copies.lakehouse import drop_table, get_catalog, list_tables, register_table
+from ..copies.lakehouse import drop_table, get_catalog, register_table
 from ..copies.lakehouse import versions as versions_now
 from ..sources import logs
 from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
-from .destination import FILLING, mark, mark_of, s3_staging, staging_folder, table_folder, unmark
+from .destination import FILLING, in_place, mark, mark_of, s3_staging, staging_folder, table_folder, unmark
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
 REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
@@ -109,26 +109,30 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
 
 
 def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, owner: str = "") -> bool:
-    """Delete what a first snapshot left. `unfinished`: it failed or was killed, so a table that isn't listed may have files in its
-    own folder too. They are only deleted if the folder has the mark of this plan (`owner`): else they are someone else's. S3 being
-    away is no error, but False is returned: this also runs when replication is removed, which must always free the source's log."""
+    """Delete what a first snapshot left. `unfinished`: it failed or was killed, so there may be files in the tables' own
+    folders too. They are only deleted if the folder has the mark of this plan (`owner`): else they are someone else's. The mark stays
+    until they are gone. If they can't be deleted, or S3 is away, that is no error, but False is returned: this also runs when
+    replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
     if not unfinished:
         return True
-    listed = list_tables(settings)
-    try:
-        for t in tables:
+    clean = True
+    for t in tables:
+        try:
             if is_s3(folder):
                 s3.delete_folder(s3_staging(settings, folder, t))
-            if found := mark_of(settings, folder, t, owner):
-                if found == FILLING and t not in listed:
-                    _remove_files(table_folder(settings, folder, t))
+            found = mark_of(settings, folder, t, owner)
+            if found == FILLING and not in_place(settings, folder, t):
+                _remove_files(table_folder(settings, folder, t))
+            if found is not None:
                 unmark(settings, folder, t, owner)
-    except s3.S3Error as e:
-        logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, e)
-        return False
-    return True
+        except (s3.S3Error, OSError) as e:
+            logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, s3.explain(e) or e)
+            clean = False
+            if is_s3(folder):                        # the other tables would only wait for S3 too
+                break
+    return clean
 
 
 def _remove_files(location: Path | str) -> None:
@@ -137,7 +141,8 @@ def _remove_files(location: Path | str) -> None:
         iceberg_files.remove_table(location)
         return
     for part in ("data", "metadata"):
-        shutil.rmtree(location / part, ignore_errors=True)
+        if (location / part).exists():
+            shutil.rmtree(location / part)
 
 
 # ---------------------------------------------------------------- applying changes
