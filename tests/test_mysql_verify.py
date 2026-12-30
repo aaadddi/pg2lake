@@ -20,6 +20,7 @@ from pg2lake.cdc import CDC, state  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
 from pg2lake.connection.config import to_environment  # noqa: E402
 from pg2lake.query import runner  # noqa: E402
+from pg2lake.sources.mysql import log  # noqa: E402
 from pg2lake.sources.mysql import replication as checks  # noqa: E402
 
 pytestmark = [needs_mysql, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
@@ -83,10 +84,11 @@ def test_a_change_that_was_not_logged_is_found(db, table):
     db.cdc.init([table])
     other = connection()
     with other.cursor() as cursor:
+        # The server shouldn't remember this session's statements: the setup check would report them in other tests.
+        cursor.execute("UPDATE performance_schema.threads SET instrumented = 'NO' WHERE processlist_id = CONNECTION_ID()")
         cursor.execute("SET sql_log_bin = 0")
         cursor.execute(f"UPDATE `{table}` SET v = 777 WHERE id = -5")
     other.close()
-    db.execute("TRUNCATE performance_schema.events_statements_summary_by_digest")        # else the server remembers it, for the other tests
     with Writers():
         results = db.lake.verify(table, engines=ENGINES)
     assert statuses(results) == {"different"}, results
@@ -152,6 +154,60 @@ def test_the_table_cannot_be_changed_under_the_check(db, monkeypatch):
     assert result["status"] == "matched" and "0 rows identical" in result["detail"], result
 
 
+def truncate_from_elsewhere():
+    """TRUNCATE in another session, which gives up after 20 seconds. Returns when it is waiting."""
+    def work():
+        with connection() as other, other.cursor() as cursor:
+            cursor.execute("SET SESSION lock_wait_timeout = 20")
+            try:
+                cursor.execute("TRUNCATE orders")
+            except pymysql.err.OperationalError:
+                pass
+    thread = threading.Thread(target=work)
+    thread.start()
+    with connection() as watcher, watcher.cursor() as cursor:
+        until = time.monotonic() + 10
+        while not cursor.execute("SELECT 1 FROM information_schema.processlist WHERE info LIKE 'TRUNCATE%%' AND state LIKE '%%metadata lock%%'"):
+            assert time.monotonic() < until
+            time.sleep(0.02)
+    return thread
+
+
+def test_a_waiting_truncate_does_not_hold_up_the_check(db, monkeypatch):
+    """It waits for the check, and the check must not wait behind it when it brings the copy up to date."""
+    db.cdc.init(["orders"])
+    catch_up, threads = CDC.catch_up, []
+
+    def after_truncate(self, *args):
+        threads.append(truncate_from_elsewhere())
+        return catch_up(self, *args)
+    with monkeypatch.context() as m:
+        m.setattr(CDC, "catch_up", after_truncate)
+        began = time.monotonic()
+        result, = db.lake.verify("orders")
+        assert time.monotonic() - began < 15 and result["status"] == "matched" and "200 rows identical" in result["detail"], result
+    threads[0].join(30)
+    assert "0 rows identical" in db.lake.verify("orders")[0]["detail"]
+
+
+def test_a_truncate_between_the_lock_and_the_snapshot(db, monkeypatch):
+    """It waits for the lock, the snapshot waits behind it, and the lock is only released after that. So the check gives up in time."""
+    db.cdc.init(["orders"])
+    send, threads = log._send, []
+
+    def after_truncate(con, statement):
+        if statement.startswith("SELECT 1") and not threads:
+            threads.append(truncate_from_elsewhere())
+        return send(con, statement)
+    with monkeypatch.context() as m:
+        m.setattr(log, "_send", after_truncate)
+        began = time.monotonic()
+        result, = db.lake.verify("orders", timeout_s=2)
+        assert time.monotonic() - began < 15 and result["status"] == "waiting", result
+    threads[0].join(30)
+    assert "0 rows identical" in db.lake.verify("orders")[0]["detail"]
+
+
 def test_a_new_column_fails_with_the_reason(db):
     db.cdc.init(["orders"])
     db.execute("ALTER TABLE orders ADD extra INT")
@@ -159,16 +215,19 @@ def test_a_new_column_fails_with_the_reason(db):
     assert result["status"] == "failed" and "extra" in result["detail"] + str(db.cdc.status()["last_error"])
 
 
+@pytest.mark.parametrize("opened_before", [True, False])
 @pytest.mark.parametrize("damage", ["can't be read", "can't be opened"])
-def test_an_error_with_one_copy_does_not_spoil_the_others(db, damage):
+def test_an_error_with_one_copy_does_not_spoil_the_others(db, damage, opened_before):
     """An error ends the transaction that shows the source. What was read of it before still counts."""
     db.lake.convert("orders", formats="orc,parquet,vortex,avro")
     db.cdc.init(["orders"])
+    if opened_before:                                                   # then its engine still offers the damaged copy
+        assert statuses(db.lake.verify("orders")) == {"matched"}
     db.execute("UPDATE orders SET v = 99 WHERE id = -9")
     file, = (db.settings.home / "out" / "parquet").rglob("*.parquet")
     data = file.read_bytes()
     file.write_bytes(data[:4] + b"\xff" * 300 + data[304:] if damage == "can't be read" else bytes(len(data)))
-    found = {r["target"]: r["status"] for r in Lake(db.settings).verify("orders")}
+    found = {r["target"]: r["status"] for r in (db.lake if opened_before else Lake(db.settings)).verify("orders")}
     assert found.pop(next(t for t in found if t.lower().startswith("parquet"))) == "failed", found
     assert found.pop(next(t for t in found if t.startswith("Iceberg"))) == "matched", found
     assert len(found) == 3 and set(found.values()) == {"outdated"}, found

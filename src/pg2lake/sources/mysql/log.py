@@ -47,7 +47,7 @@ WATCH_S = 15                                 # how long the collector gets to fo
 READY_S = 10                                 # applying waits this long for the newest changes to be saved, then takes what is there
 LONGEST_READY_S = 600                        # and this long if there is nothing yet, such as during one large transaction
 LONG_COPY_S = 7 * 86400                      # how long a connection may sit idle while tables are copied
-_LOCK_TIMEOUT, _TABLE_CHANGED = 1205, "Table definition has changed"
+_LOCK_TIMEOUT, _WAITED_TOO_LONG, _TABLE_CHANGED = 1205, "Lock wait timeout exceeded", "Table definition has changed"
 
 
 class _TableBusy(ValueError):
@@ -124,9 +124,18 @@ def _snapshot(settings, conn, tables: list[str], wait_s: float = LOCK_WAIT_S, to
         _open_reader(con)
         with conn.cursor() as cursor:
             cursor.execute("SET SESSION wait_timeout = %s", [LONG_COPY_S])
+        # An ALTER TABLE that comes after the lock waits for it, and the reader would wait behind that: not for longer than for the lock.
+        _send(con, f"SET SESSION lock_wait_timeout = {max(1, int(wait_s))}")
         with _locked(conn, settings.schema, tables, wait_s):
-            _send(con, f"SELECT 1 FROM {_name(settings.schema, tables[0])} LIMIT 1")          # opens the snapshot, of all tables
+            try:
+                _send(con, f"SELECT 1 FROM {_name(settings.schema, tables[0])} LIMIT 1")          # opens the snapshot, of all tables
+            except duckdb.Error as error:
+                if _WAITED_TOO_LONG not in str(error):
+                    raise
+                raise _TableBusy("Another session began to change one of the tables just now, such as with ALTER TABLE. Try again when "
+                                 "it has finished.") from None
             start, clock = current_position(conn)
+        _send(con, "SET SESSION lock_wait_timeout = DEFAULT")
         if to_continue and binlog.split(start)[1] >= binlog.REACHABLE:
             raise ValueError("MySQL's newest binlog file is larger than 4 GB, and the log can't be asked for from there. "
                              "Run FLUSH BINARY LOGS; and try again.")
@@ -323,8 +332,8 @@ def present_moment(settings, table: str, left):
         with connect(settings) as conn, _snapshot(settings, conn, [table], left(), to_continue=False) as (now, _, con):
             yield Present(now, settings.dsn, con=con)
     except _TableBusy:
-        raise TooSlow(f"another session has had a transaction with changes to {table} open all this time, or the table is written to "
-                      "without a pause") from None
+        raise TooSlow(f"another session has had a transaction with changes to {table} open all this time, is changing the table itself, "
+                      "or writes to it without a pause") from None
 
 
 def adopt(con, snapshot: str) -> None:

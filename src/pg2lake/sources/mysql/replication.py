@@ -306,7 +306,8 @@ def _is_database(pattern: str, schema: str, exact: bool) -> bool:
 # ---------------------------------------------------------------- tables
 
 def describe_table(conn, schema: str, table: str) -> Table:
-    """Read a table's columns and key, and why it can't be replicated, if so."""
+    """Read a table's columns and key, and why it can't be replicated, if so. It doesn't touch the table itself, because that waits
+    behind an ALTER TABLE or TRUNCATE, for as long as that waits for someone else."""
     found = _rows(conn, "SELECT table_type, engine FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
                   schema, table)
     if not found:
@@ -326,10 +327,6 @@ def describe_table(conn, schema: str, table: str) -> Table:
     if not keys and any(name.lower() == "file_row_number" for name in names):
         problems.append("it has no usable primary key, and a column named file_row_number, which pg2lake needs itself")
     problems += [f"column {name}: {why}" for name, *of in columns if (why := row_values.problem(*of))]
-    try:
-        _rows(conn, f"SELECT 1 FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
-    except pymysql.err.MySQLError as error:
-        problems.append(f"can't be read: {error.args[-1]}")
     # Like Postgres's type numbers, these only have to differ when a column's type does.
     return Table(table, [(name, zlib.crc32(f"{full} {charset}".encode()), 0) for name, _, full, charset in columns],
                  types, keys, problems)
@@ -343,8 +340,14 @@ def _quote(name: str) -> str:
 def _check_table(conn, schema: str, table: str, logged: bool, version: str) -> Check:
     """Can this table be replicated, and is there something the user should know about it?"""
     found = describe_table(conn, schema, table)
-    if found.problems:
-        return Check(f"table {table}", False, "; ".join(found.problems))
+    problems = list(found.problems)
+    if found.columns:
+        try:
+            _rows(conn, f"SELECT 1 FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
+        except pymysql.err.MySQLError as error:
+            problems.append(f"can't be read: {error.args[-1]}")
+    if problems:
+        return Check(f"table {table}", False, "; ".join(problems))
     how = ("key: " + ", ".join(found.columns[i][0] for i in found.keys) if found.keys else
            "no usable primary key, so complete rows are compared")
     rules, hidden = ([], []) if logged else cascades.read(conn, schema, [table])

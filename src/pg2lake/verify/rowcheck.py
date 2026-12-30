@@ -76,6 +76,11 @@ class RowCheck:
         self.problems: dict[str, str] = {}
         self._copies = dict(settings=settings, problems=self.problems, only=table, pinned=moment and {moment.target: moment.metadata},
                             wanted=targets)
+        if moment and moment.con:
+            # A copy that can't be opened may end the transaction that shows the source. So those are found with another connection.
+            con, targets = connect_all(**self._copies)
+            con.close()
+            self._copies["wanted"] = set(targets)
         self.con, self.targets = connect_all(**self._copies, con=moment and moment.con)
         try:
             if not (moment and moment.con):

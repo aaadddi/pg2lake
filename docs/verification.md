@@ -94,7 +94,7 @@ So a difference is a real one. Each result has a status:
 | matched | identical at the log position given | 0 |
 | different | not identical | 1 |
 | failed | couldn't be checked: a changed column, a lost snapshot, S3 away. Never falls back to the live table | 1 |
-| outdated | the source changed rows without logging it, and the table isn't copied again yet (MySQL before 9.6, foreign keys). The message says why, and when it is copied again. If the rows are the same all the same, the result is matched | 4 |
+| outdated | the rows differ, and the source may have changed some without logging it (MySQL before 9.6, foreign keys). That is the likely cause, but not proven: the copy could also be damaged. The message says when the table is copied again; if it differs after that, the copy is wrong. If the rows are the same, the result is matched | 4 |
 | waiting | the copy couldn't be brought up to date within `--timeout` (60 s). Nothing was compared: try again | 3 |
 
 What to know:
@@ -182,7 +182,10 @@ For each engine × target (and for Postgres):
 
 ## Tests
 
-`uv run pytest` runs the following. Only `test_byo_postgres.py` and `test_mysql.py` need a database; the Spark tests need the container.
+`uv run pytest` runs the following. The Spark tests need the container. These need a disposable database, because they delete and create tables or whole databases in it, and
+are skipped without it (`pytest -rs` lists what was skipped): `test_byo_postgres.py` (`PG2LAKE_TEST_PG`), `test_cdc_verify.py`
+(`PG2LAKE_TEST_CDC_PG`), `test_mysql.py` and `test_mysql_verify.py` (`PG2LAKE_TEST_MYSQL`). On GitHub they always run: a skipped test is a
+failure there, except in the job that replicates to S3.
 
 | File | What it proves |
 |---|---|
