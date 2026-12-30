@@ -161,6 +161,7 @@ def run_check(*tables, user=None):
 @needs_mysql
 def test_a_ready_server(server):
     """With the right settings there is nothing to say about the server."""
+    server.execute("TRUNCATE performance_schema.events_statements_summary_by_digest")          # other tests turn logging off
     found = run_check()
     assert [c for c in found.values() if not c.ok or c.warning] == [] and "log retention" in found
 

@@ -228,6 +228,14 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   connection `Present.con`, so `RowCheck` opens the copies there, and nothing may use `con.cursor()` on it (another session shows live data: a real bug the
   tests found). The table is locked for ~1 ms: without a lock nearly every position was wrong. `Moment.unlogged` turns a difference into `outdated`.
   Tests: `tests/test_mysql_verify.py`.
+- Sessions that hide changes (2026-12-31, issue 98): `sources/mysql/hidden.py`. `Watch` has its own thread and connection in the collector: open sessions every
+  `Pipeline.watch_sessions_s` (1 s), statistics every 5 minutes. `hidden_at` is the key of the warning, so it must not move while a session stays open.
+  `Performance_schema_digest_lost` never goes down: full statistics = the row without a digest. Never load-test MySQL with thousands of connections on
+  the shared Docker: it ran out of memory and killed servers. Give such a server its own `--memory`.
+  Its thread may never end by an error (`_note` tells it instead). A login with fewer than `CONNECTIONS` gets no connection of its own for this: the
+  collector asks along on its own (`look_along`). Never mix MySQL's clock with ours: `hidden_seen` is MySQL's, all other times are ours.
+- Plans of a newer version (2026-12-31): `state.load` leaves out unknown fields (`Pipeline.unknown`), `state.lock` and `state.save` raise `Newer`. So a new
+  field needs a default, and everything that changes a replication must hold `state.lock`. `-k NAME` also matches file names: select one test with `file::test`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

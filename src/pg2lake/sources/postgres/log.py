@@ -21,6 +21,7 @@ __all__ = ["CONNECTION_ERRORS", "check", "connect", "converter", "current_positi
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it
 LOGS_ALL_CHANGES = True
+CAN_HIDE_CHANGES = False
 TEXTS = LogTexts(
     log="WAL",
     about="Postgres writes every change to this log first. pg2lake reads changes from it, not from your tables.",

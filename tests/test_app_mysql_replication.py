@@ -366,6 +366,43 @@ def test_a_new_copy_that_was_killed(db, monkeypatch):
 
 
 @needs_mysql
+def test_how_often_to_look_for_hidden_changes(db):
+    """The setting is on the page, and a warning about statistics that can't be used is shown there."""
+    db.cdc.init(["orders"], watch_sessions_s=10)
+    at = app(db.settings)
+    at.session_state["page_view"] = "main"
+    at.run()
+    chosen = next(s for s in at.selectbox if s.label == "Look for sessions without logging every")
+    assert chosen.value == 10
+    chosen.select(300.0)
+    click(at, "Save")
+    assert state.load(db.settings.warehouse).watch_sessions_s == 300
+    db.execute("UPDATE performance_schema.setup_consumers SET enabled = 'NO' WHERE name = 'statements_digest'")
+    try:
+        db.cdc.run_once()
+    finally:
+        db.execute("UPDATE performance_schema.setup_consumers SET enabled = 'YES' WHERE name = 'statements_digest'")
+    at.run()
+    assert any("may go unnoticed" in w.value for w in at.warning)
+
+
+@needs_mysql
+def test_a_page_that_is_older_than_the_saved_plan(db):
+    """pg2lake was updated while the page is open: it still shows the replication, and says what to do when something is changed."""
+    db.cdc.init(["orders"])
+    with state._connect(db.settings.warehouse) as con:
+        con.execute("UPDATE cdc SET body = json_set(body, '$.of_a_newer_version', 1)")
+    at = app(db.settings)
+    at.session_state["page_view"] = "main"
+    at.run()
+    assert not at.exception and not at.error and "Saving changes" in str([t.value for t in at.dataframe])
+    click(at, "Save")
+    assert not at.exception and any("newer version of pg2lake" in e.value for e in at.error)
+    with state._connect(db.settings.warehouse) as con:                    # so that the test can clean up
+        con.execute("UPDATE cdc SET body = json_remove(body, '$.of_a_newer_version')")
+
+
+@needs_mysql
 def test_tables_that_foreign_keys_change(db):
     """Setup asks how often to copy them again, if this server doesn't log such changes. The page lists those that wait for it."""
     s = db.settings

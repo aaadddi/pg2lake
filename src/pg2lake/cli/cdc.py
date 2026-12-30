@@ -33,6 +33,8 @@ def add_commands(sub) -> None:
                                                          "until they are applied (default 2GB)")
     p.add_argument("--copy-again-every", metavar="TIME", help="init, set (MySQL): a table that foreign keys changed without a trace in "
                                                                "MySQL's log is copied again at most this often (default 1h)")
+    p.add_argument("--watch-sessions-every", metavar="TIME", help="init, set (MySQL): how often to look for sessions that turned MySQL's "
+                                                                   "logging off (default 1s)")
     p.add_argument("--name", default="", help="snapshot: a name for it")
     p.add_argument("--snapshot", type=int, metavar="ID", help="changes: only those of this snapshot")
     p.add_argument("--key", help="changes: only the row with this primary key value")
