@@ -11,7 +11,6 @@ from dataclasses import dataclass
 import pandas as pd
 import streamlit as st
 
-from ...cdc import CDC
 from ...cdc.recovery import FAILED, LOST, Interrupted, Outcome, interrupted, recover
 from ...connection import workspaces
 from ...connection.config import Settings, make_settings
@@ -169,7 +168,5 @@ def _show_results() -> None:
 
 def _new_copy(r: Row) -> str:
     """How to copy the tables again. pg2lake never does it by itself, because it reads them completely."""
-    how = (f"open {plain(r.label)}, choose **Stop replicating** on its Replication page, and set it up again" if r.settings.kind == "postgres"
-           else f"run `{CDC(r.found.settings).command('drop')}` and then `{CDC(r.found.settings).command('init')} ... --replace`, "
-                "with the same connection as before")
-    return f"The copy stays as it was. A new one reads the whole tables, so it is up to you when: {how}."
+    return (f"The copy stays as it was. A new one reads the whole tables, so it is up to you when: open {plain(r.label)}, and choose "
+            "**Copy the tables again** on its Replication page.")

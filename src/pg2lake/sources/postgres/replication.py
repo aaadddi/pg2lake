@@ -145,7 +145,7 @@ def check(conn, schema: str, tables: list[str]) -> list[Check]:
             "" if show["wal_level"] == "logical" else
             "; needs logical. Run ALTER SYSTEM SET wal_level = 'logical' and restart Postgres "
             "(on a managed service, change its parameter)")),
-        Check("replication slots", used < slots, f"{used} of {slots} used"),
+        Check("replication slots", used < slots, f"{used} of {slots} used", freed_by_removal=True),
         Check("replication role", role[0], f"{role[2]} {'may' if role[0] else 'may not'} replicate" + (
             "" if role[0] else f'; run ALTER ROLE "{role[2]}" REPLICATION')),
         Check("create publication", role[1], f"{role[2]} {'has' if role[1] else 'lacks'} CREATE on this database"),

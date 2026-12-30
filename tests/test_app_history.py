@@ -155,7 +155,21 @@ def test_settings_are_saved(src, press):  # noqa: F811
     assert "Coming soon" in text_of(at)
 
 
-@pytest.mark.parametrize("path", ["replication", "snapshots", "changes", "query", "benchmark"])
+@pytest.mark.parametrize("path", ["snapshots", "history", "changes", "query", "benchmark"])
 def test_mysql_pages_say_coming_soon(tmp_path, path):
     settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
     assert "Coming soon for MySQL" in text_of(open_page(settings, path))
+
+
+def test_the_replication_page_without_the_mysql_packages(tmp_path, monkeypatch):
+    """It says what to install, instead of an error."""
+    from pg2lake.sources import logs
+
+    def missing(settings):
+        """They aren't installed."""
+        raise ImportError("Replication needs pip install 'pg2lake[mysql]'")
+
+    monkeypatch.setattr(logs, "of", missing)
+    settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
+    at = open_page(settings, "replication")
+    assert any("pg2lake[mysql]" in e.value for e in at.error)

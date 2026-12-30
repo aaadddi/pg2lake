@@ -8,6 +8,7 @@ partition-aware byte sizes that DuckDB's postgres_scanner doesn't expose.
 
 import re
 from contextlib import contextmanager
+from urllib.parse import quote, urlencode
 
 import duckdb
 import psycopg
@@ -65,6 +66,16 @@ def describe(dsn: str, schema: str) -> str:
 def without_password(dsn: str) -> str:
     """The DSN with every secret left out, so it can be saved."""
     return make_conninfo("", **{k: v for k, v in conninfo_to_dict(dsn).items() if k not in ("password", "sslpassword")})
+
+
+def public_url(dsn: str) -> tuple[str, bool]:
+    """The DSN as a URL that can be shown, and whether a password was left out."""
+    d = conninfo_to_dict(dsn)
+    host = str(d.get("host") or "localhost")
+    user = f"{quote(str(d['user']), safe='')}@" if d.get("user") else ""
+    extra = {k: d[k] for k in ("sslmode", "sslrootcert") if d.get(k)}
+    return (f"postgresql://{user}{f'[{host}]' if ':' in host else quote(host, safe='')}:{d.get('port') or DEFAULT_PORT}/"
+            f"{quote(str(d.get('dbname') or ''), safe='')}{'?' + urlencode(extra) if extra else ''}"), bool(d.get("password"))
 
 
 def redact(text: str, dsn: str) -> str:

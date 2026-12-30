@@ -19,6 +19,7 @@ Each `<kind>/source.py` provides:
     identity(dsn, schema) -> (host, port, db)          db falls back to `schema` if the DSN has none
     describe(dsn, schema) -> str                       "user@host:port/db", for display
     without_password(dsn) -> str                       the same DSN, safe to write to disk
+    public_url(dsn) -> (str, bool)                     the DSN as a URL without the password, and whether it had one
     redact(text, dsn) -> str                           remove the password from an error message
     list_schemas(settings) -> list[str]
     list_tables(settings) -> list[str]

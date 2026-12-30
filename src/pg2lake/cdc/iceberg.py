@@ -126,6 +126,10 @@ def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unf
 
 # ---------------------------------------------------------------- applying changes
 
+class Released(ValueError):
+    """The table isn't kept up to date any more, such as after a new copy that failed or because something else replaced it."""
+
+
 def position(settings: Settings, table: str) -> int:
     """The log position a table's copy holds. The interface asks every few seconds, so for a table in S3 the answer is
     kept until the table has another metadata file; those never change."""
@@ -147,8 +151,7 @@ def _read_position(settings: Settings, table: str) -> int:
     """The position in a table's metadata."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     if POSITION not in tbl.properties:
-        raise ValueError(f"The Iceberg table {table} is no longer the one CDC created. "
-                         "Run `pg2lake cdc drop`, then `pg2lake cdc init --replace` to start over.")
+        raise Released(f"The Iceberg table {table} is no longer the one CDC created")
     return logs.of(settings).position_number(tbl.properties[POSITION])
 
 

@@ -8,6 +8,7 @@ Nothing starts by itself, because no password is saved: the user chooses which o
                 on does copy a table again if a foreign key changed it without a trace in the log (out_of_date.py)
 """
 
+from contextlib import suppress
 from dataclasses import dataclass
 
 from ..connection.config import Settings, redact
@@ -16,6 +17,7 @@ from ..sources import LABELS, logs
 from ..sources.changes import LogBroken, ReadElsewhere
 from ..storage import s3
 from . import background, replications, state
+from .main import CDC, CDCError
 
 RUNNING, LOST, FAILED = "running", "lost", "failed"
 
@@ -65,6 +67,8 @@ def recover(settings: Settings) -> Outcome:
     except ReadElsewhere as error:                    # a new copy here would end the other one's replication
         return Outcome(FAILED, f"{error}. Use the newest copy of the project, on one computer only.")
     except LogBroken as error:
+        with suppress(state.Busy, CDCError):          # so that its page offers a new copy
+            CDC(settings).note_broken(error)
         return Outcome(LOST, f"{error}.")
     except Exception as error:
         return Outcome(FAILED, redact(str(error) or type(error).__name__, settings.dsn, settings.kind))

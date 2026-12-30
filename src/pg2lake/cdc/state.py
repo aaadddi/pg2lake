@@ -45,7 +45,8 @@ class Pipeline:
     state       "snapshot" while the first copy is being made, then "replicating"
     position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
                 ahead of it if another copy of this folder has read on
-    last_error  why the latest run failed ({at, message}); None after a run that worked
+    last_error  why the latest run failed ({at, message}), with a `reason` if the tables have to be copied again; None after a run
+                that worked
     """
     columns: dict[str, list]
     types: dict[str, list[str]]

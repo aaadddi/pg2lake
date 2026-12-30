@@ -29,6 +29,7 @@ from ...connection.config import (
 )
 from ...copies import catalog, lakehouse
 from ...formatting import plain
+from ...sources import logs
 from ..parts.utils import table_with_button
 from . import recovery
 
@@ -239,7 +240,7 @@ def _manage_form(items: dict[str, tuple[str, Settings]], start_id: str | None) -
         st.caption("It can't be removed here, because it comes from pg2lake's own settings.")
         return
     if busy:
-        st.caption("To remove it, first open it and use **Stop replicating**. Otherwise Postgres keeps its log for it.")
+        st.caption(f"To remove it, first open it and use **Stop replicating**. {_why_keep(settings)}")
         return
     st.caption("**Remove** takes it off the list for good. The copies on disk stay.")
     if st.button("Remove", key=f"remove_{i}", icon=":material/delete:", width="stretch"):
@@ -247,6 +248,14 @@ def _manage_form(items: dict[str, tuple[str, Settings]], start_id: str | None) -
         st.session_state.get("passwords", {}).pop(i, None)
         st.session_state.home_message = f"Removed {name} from the list"
         st.rerun()
+
+
+def _why_keep(settings: Settings) -> str:
+    """Why a connection with a replication stays. Nothing if a package for its kind isn't installed."""
+    try:
+        return logs.of(settings).TEXTS.keep
+    except ImportError:
+        return ""
 
 
 def _archive(archived: list[connections.Connection]) -> None:

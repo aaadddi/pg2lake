@@ -1,6 +1,7 @@
 """The steps that set up replication: tables -> format -> destination -> schedule -> first snapshot.
 
-Nothing is created in Postgres before the last button.
+They are the same for every kind of source. Where the sources differ, their log modules say what to ask and to tell (sources/logs.py).
+Nothing is created in the source before the last button.
 """
 
 import pandas as pd
@@ -14,7 +15,7 @@ from ...connection.config import Settings, redact
 from ...copies.formats import FORMATS
 from ...doctor.health import parse_duration, parse_size
 from ...formatting import counted
-from ...sources import logs
+from ...sources import LABELS, logs
 from ...sources.changes import Check
 from ...storage import s3
 from ..parts.folder_picker import folder_input
@@ -25,10 +26,20 @@ STEPS = ["Tables", "Format", "Destination", "Schedule", "First snapshot"]
 PLACES = {"local": "This computer", "s3": "Amazon S3"}
 INTERVALS = {"5s": "Every 5 seconds", "30s": "Every 30 seconds", "60s": "Every minute", "5m": "Every 5 minutes",
              "15m": "Every 15 minutes", "1h": "Every hour", "6h": "Every 6 hours", "1d": "Every day"}
-DEFAULTS = {"name": workspaces.MAIN, "tables": [], "format": "iceberg", "destination": "local", "folder": "", "s3_folder": "", "every": "60s", "retention": "1h",
-            "size": "64MB", "start": True}
+DEFAULTS = {"name": workspaces.MAIN, "tables": [], "format": "iceberg", "destination": "local", "folder": "", "s3_folder": "",
+            "every": "60s", "retention": "1h", "size": "64MB", "log_limit": "2GB", "copy_again": "1h", "start": True}
+COPY_AGAIN = {"10m": "10 minutes", "1h": "1 hour", "6h": "6 hours", "1d": "1 day"}
 
+LOG_LIMIT = "Disk for saved changes"
+LOG_LIMIT_HELP = ("The most that changes may take on this computer until they are applied, such as while S3 is away. Nothing that isn't "
+                  "applied is deleted: when the space is used up, saving waits, and the page warns before.")
+COPY_AGAIN_EVERY = "Copy a table again at most every"
 AFTER_A_RESTART = "After a restart of this computer, open pg2lake to go on: it lists what was interrupted."
+
+
+def what_it_does(settings: Settings) -> str:
+    """Replication in one sentence."""
+    return f"Copy tables once, then apply every later insert, update and delete from {LABELS[settings.kind]}'s log."
 
 
 def start_button(tables: list[str], label: str, name: str = "") -> None:
@@ -58,7 +69,7 @@ def _free_name(settings: Settings) -> str:
 
 def render(settings: Settings, tables: list[str], opened) -> None:
     """The current step, with buttons to move between them. `opened(name)` is called when the replication is set up."""
-    st.caption("Copy tables once, then apply every later insert, update and delete from Postgres's log.")
+    st.caption(what_it_does(settings))
     # Widgets of earlier steps aren't drawn, and Streamlit forgets those, so choices are kept here.
     # A setup that was open while pg2lake was updated may lack newer choices: those get their default.
     given = st.session_state.get("cdc_plan", {})
@@ -78,11 +89,11 @@ def render(settings: Settings, tables: list[str], opened) -> None:
                 _go(step + 1)
         elif forward.button("Take the first snapshot", type="primary", disabled=not ready, key="cdc_first_snapshot"):
             try:
-                with st.spinner("Creating the replication slot and copying the tables…"):
+                with st.spinner(logs.of(settings).TEXTS.copying):
                     CDC(settings).init(plan["tables"], format=plan["format"], destination=plan["destination"],
                                        folder=_folder_text(plan),
                                        every_s=parse_duration(plan["every"]), retention_s=parse_duration(plan["retention"]),
-                                       target_file_size=plan["size"], replace=plan.get("replace", False))
+                                       target_file_size=plan["size"], replace=plan.get("replace", False), **_log_options(settings, plan))
             except Exception as e:
                 show_error(e, settings)
                 return
@@ -97,11 +108,19 @@ def render(settings: Settings, tables: list[str], opened) -> None:
             st.rerun()
 
 
+def _log_options(settings: Settings, plan: dict) -> dict:
+    """What only some sources have a setting for."""
+    source = logs.of(settings)
+    return ({"log_limit": parse_size(plan["log_limit"])} if source.SAVES_LOG else {}) | (
+        {} if source.LOGS_ALL_CHANGES else {"copy_again_s": parse_duration(plan["copy_again"])})
+
+
 def _go(step: int | None) -> None:
     """Open a step; None closes the setup."""
     st.session_state.cdc_step = step
     if step in (None, 0):
-        st.session_state.pop("cdc_checks", None)       # look at the database again
+        for key in ("cdc_checks", "cdc_unlogged"):     # look at the database again
+            st.session_state.pop(key, None)
     st.rerun()
 
 
@@ -175,7 +194,7 @@ def _tables(settings: Settings, tables: list[str], plan: dict) -> bool:
 
 
 def _whole_row_tables(settings: Settings, tables: list[str]) -> list[str]:
-    """Those of the tables whose Postgres settings the first snapshot will change (see changes.Table.needs_full)."""
+    """Those of the tables whose settings in the source the first snapshot will change (see changes.Table.needs_full)."""
     source = logs.of(settings)
     with source.connect(settings) as conn:
         return [t for t in tables if source.describe_table(conn, settings.schema, t).needs_full]
@@ -276,8 +295,10 @@ def _schedule(settings: Settings, tables: list[str], plan: dict) -> bool:
                                            "Longer needs more disk space: each snapshot rewrites the files it changes.")
     plan["size"] = c2.text_input("Target file size", key=_seed(plan, "size"),
                                  help="Changing one row rewrites its whole file, so smaller files make updates cheaper.")
+    if not _log_settings(settings, plan):
+        return False
     try:
-        if parse_duration(plan["retention"]) < 0 or parse_size(plan["size"]) <= 0:
+        if parse_duration(plan["retention"]) < 0 or min(parse_size(plan["size"]), parse_size(plan["log_limit"])) <= 0:
             raise ValueError
     except ValueError:
         st.error("Use a time like 30m or 1h, and a size like 64MB.")
@@ -285,16 +306,39 @@ def _schedule(settings: Settings, tables: list[str], plan: dict) -> bool:
     return True
 
 
+def _log_settings(settings: Settings, plan: dict) -> bool:
+    """The part of step 4 for a source that deletes its log by age, or doesn't log everything."""
+    source = logs.of(settings)
+    if source.SAVES_LOG:
+        plan["log_limit"] = st.text_input(LOG_LIMIT, key=_seed(plan, "log_limit"), help=LOG_LIMIT_HELP)
+        st.caption(f"{LABELS[settings.kind]} deletes its log by age, so changes are saved on this computer until they are applied.")
+    try:
+        unlogged = _changed_unlogged(settings, plan["tables"])
+    except Exception as error:
+        show_error(error, settings)
+        return False
+    if unlogged:
+        plan["copy_again"] = st.selectbox(COPY_AGAIN_EVERY, list(COPY_AGAIN), key=_seed(plan, "copy_again"), format_func=COPY_AGAIN.get)
+        st.caption(source.TEXTS.unlogged)
+    return True
+
+
+def _changed_unlogged(settings: Settings, tables: list[str]) -> bool:
+    """CDC.changed_unlogged, asked once for these tables."""
+    if st.session_state.get("cdc_unlogged", (None,))[0] != tables:
+        st.session_state.cdc_unlogged = tables, CDC(settings).changed_unlogged(tables)
+    return st.session_state.cdc_unlogged[1]
+
+
 def _snapshot(settings: Settings, tables: list[str], plan: dict) -> bool:
     """Step 5: what will happen, and what it does to the database."""
     from ...copies.lakehouse import list_tables
 
     folder = resolve_folder(settings, _folder_text(plan))
-    st.markdown(f"- **Name:** {plan['name']}\n- **Tables:** {', '.join(plan['tables'])}\n- **Format:** Iceberg\n- **Destination:** {PLACES[plan['destination']]}, `{folder}`\n"
+    st.markdown(f"- **Name:** {plan['name']}\n- **Tables:** {', '.join(plan['tables'])}\n- **Format:** Iceberg\n"
+                f"- **Destination:** {PLACES[plan['destination']]}, `{folder}`\n"
                 f"- **Snapshots:** {INTERVALS[plan['every']].lower()}")
-    st.warning("This creates a publication and a replication slot in your Postgres. From then on Postgres keeps its log "
-               "until pg2lake reads it, which can fill its disk if replication is set up but never run. "
-               "**Stop replicating** on the replication's page removes both.")
+    st.warning(logs.of(settings).TEXTS.creates)
     if changed := _whole_row_tables(settings, plan["tables"]):
         st.info(f"It also sets `REPLICA IDENTITY FULL` on {', '.join(changed)}. No data changes, but updates and deletes on "
                 "those tables write more to Postgres's log. **Stop replicating** puts the setting back.")

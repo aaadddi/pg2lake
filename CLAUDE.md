@@ -218,6 +218,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values
   (user's decision). Tests: `tests/test_mysql_cascades.py`; compare after every stop, because a later copy hides a missed mark.
+- Replication page for every source (2026-12-30): the user wants one interface, so the same four numbers and sections for MySQL as for Postgres. Where they
+  differ: `TEXTS` (`changes.LogTexts`), `SAVES_LOG`, `LOGS_ALL_CHANGES` of the log module; never `if kind ==`. `CDC.start_over` copies all tables again
+  (`main.NeedsNewCopy`, its `reason` is saved in `last_error`); only after the user confirmed (`ui/views/replication_copy_again.py`). Snapshots, History and
+  Changes for MySQL are the next pull request. Tests: `tests/test_app_mysql_replication.py`, `tests/test_start_over.py`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned
