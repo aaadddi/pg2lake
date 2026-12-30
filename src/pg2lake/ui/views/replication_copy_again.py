@@ -77,12 +77,32 @@ def _sizes(settings: Settings, tables: list[str]) -> None:
                                for t in tables for rows, size in [found.get(t, (None, None))]]), hide_index=True, width="stretch")
 
 
+def _still_works(settings: Settings) -> bool:
+    """After a new copy that failed: did it end before anything was changed?"""
+    p = state.load(settings.warehouse)
+    return p is not None and p.state == "replicating" and not p.needs_new_copy
+
+
+def _start_again(settings: Settings, error: Exception) -> None:
+    """Start the schedule that was stopped for a new copy, which `error` prevented. If that fails too, say both."""
+    try:
+        background.start(settings)
+    except Exception as second:
+        raise ValueError(f"{str(error).rstrip('.')}. The schedule was stopped for the copy, and didn't start again: {second}") from error
+
+
 def _copy(settings: Settings) -> str:
     """Stop the schedule, copy, and start it. Returns why it didn't start, or "". Draws nothing, so that Streamlit can't end it halfway
     when the page is closed."""
-    if state.runner_active(settings.warehouse) and not background.stop(settings):
+    was_running = state.runner_active(settings.warehouse)
+    if was_running and not background.stop(settings):
         raise ValueError("The schedule is still busy. Try again when its current capture is done.")
-    CDC(settings).start_over()
+    try:
+        CDC(settings).start_over()
+    except Exception as error:
+        if was_running and _still_works(settings):
+            _start_again(settings, error)
+        raise
     try:
         background.start(settings)
     except Exception as error:                           # the copies are ready: the page has the button to start it

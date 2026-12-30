@@ -107,14 +107,19 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
 
 
 def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool) -> None:
-    """Delete what a first snapshot left. `unfinished`: it failed, so in S3 a table that isn't listed yet may have files
+    """Delete what a first snapshot left. `unfinished`: it failed or was killed, so a table that isn't listed may have files
     in its own folder too. That folder was empty or its own before (check_unused). S3 being away is no error: this also
     runs when replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
-    if not (is_s3(folder) and unfinished):
+    if not unfinished:
         return
     listed = list_tables(settings)
+    if not is_s3(folder):
+        for own in [table_folder(settings, folder, t) for t in tables if t not in listed]:
+            for part in ("data", "metadata"):                    # anything else there isn't ours
+                shutil.rmtree(own / part, ignore_errors=True)
+        return
     try:
         for t in tables:
             s3.delete_folder(s3_staging(settings, folder, t))

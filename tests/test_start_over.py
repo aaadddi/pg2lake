@@ -1,9 +1,10 @@
 """CDC.start_over: all tables are copied again in place of the old copies, for each kind of source."""
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
-from test_cdc_postgres import FILL, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
+from test_cdc_postgres import FILL, S3, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
 
 from pg2lake.cdc import CDC, CDCError, history, iceberg, move, replications, state
 from pg2lake.sources import logs
@@ -142,6 +143,42 @@ def test_cut_off_anywhere(src, monkeypatch, step, cut):  # noqa: F811
     src.check("t", "u")
     src.cdc.drop()
     assert src.identity("u") == "d" and src.slots() == 0
+
+
+@live
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize("step", ["drop_table", "register_table"])
+def test_killed_while_a_table_is_replaced(src, monkeypatch, tmp_path, step, again):  # noqa: F811
+    """The table isn't listed, but has files in its folder. They are removed, and nothing else that is there."""
+    src.sql(SIMPLE, FILL)
+    folder = {} if S3 else {"folder": str(tmp_path / "there")}
+    src.cdc.init(["t"], **folder)
+    if not again:
+        src.cdc.drop()
+    s = src.lake.settings
+
+    def killed(*args, **more):
+        """Dropping has removed the table from the list, but not yet its files."""
+        if step == "drop_table":
+            iceberg.get_catalog(s).drop_table((s.namespace, "t"))
+        raise RuntimeError("killed")
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="killed"):
+        patch.setattr(iceberg, step, killed)
+        patch.setattr(iceberg, "shutil", SimpleNamespace(rmtree=lambda *a, **k: None))
+        patch.setattr(src.cdc, "_undone", lambda *_: False)
+        src.cdc.start_over() if again else src.cdc.init(["t"], replace=True, **folder)
+    retry = src.cdc.start_over if again else lambda: src.cdc.init(["t"], **folder)
+    if not S3:
+        own = tmp_path / "there" / s.namespace / "t"
+        assert any(f.is_file() for f in own.rglob("*"))
+        (own / "notes.txt").write_text("mine")
+        with pytest.raises(ValueError, match="already has files"):
+            retry()
+        assert [f.name for f in own.rglob("*") if f.is_file()] == ["notes.txt"]
+        (own / "notes.txt").unlink()
+    retry()
+    src.check("t")
 
 
 @live

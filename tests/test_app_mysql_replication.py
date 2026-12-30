@@ -159,6 +159,33 @@ def test_copying_again_after_a_confirmation(db, what):
 
 
 @needs_mysql
+def test_the_schedule_goes_on_if_a_copy_cannot_begin(db):
+    """Nothing was changed, so what ran before runs again. After a copy that failed halfway it stays stopped."""
+    from pg2lake.cdc import background
+
+    s = db.settings
+    db.cdc.init(["orders"])
+
+    def copy_now():
+        """Click through the closed section."""
+        at = app(s)
+        at.session_state["page_view"] = "main"
+        click(at.run(), "Copy the tables again…")
+        next(c for c in at.checkbox if "loads the database" in c.label).check().run()
+        return click(at, "Copy now")
+
+    background.start(s)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(CDC, "check_newest", lambda *_: (_ for _ in ()).throw(CDCError("can't begin")))
+        at = copy_now()
+    assert "can't begin" in at.error[0].value and state.runner_active(s.warehouse) and state.load(s.warehouse).last_error is None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(iceberg, "write_snapshots", lambda *_: (_ for _ in ()).throw(RuntimeError("disk full")))
+        at = copy_now()
+    assert any("disk full" in e.value for e in at.error) and not state.runner_active(s.warehouse)
+
+
+@needs_mysql
 def test_a_new_copy_that_was_killed(db, monkeypatch):
     """The page offers to copy again with the same settings, not a new setup. While it is being copied, it says so."""
     s = db.settings
