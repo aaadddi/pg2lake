@@ -96,6 +96,7 @@ def _table_rows(changes: list[Change]) -> list[dict]:
             row["table"] = change.table
         if any(c.key for c in changes):
             row["row"] = key_text(change.key)
-        row["columns changed"] = shorten(", ".join(change.changed_columns)) or "—"
+        unknown = change.operation == "update" and change.before is None
+        row["columns changed"] = "not known" if unknown else shorten(", ".join(change.changed_columns)) or "—"
         rows.append(row)
     return rows

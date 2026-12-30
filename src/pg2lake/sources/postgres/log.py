@@ -162,6 +162,11 @@ def decode(raw: bytes, description: bytes, operation: str):
     return decode_message(raw)
 
 
+def column_names(description: bytes) -> list[str]:
+    """Not known: no description is saved for Postgres."""
+    return []
+
+
 def confirm(settings, conn, p, position: int) -> None:
     """Move the slot, so Postgres may delete the WAL before `position`."""
     replication.confirm(conn, p.slot, position)

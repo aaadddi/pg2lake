@@ -30,6 +30,7 @@ def render(settings: Settings, open_replication) -> None:
     settings = choose(settings)
     files = history.change_files(settings.warehouse)
     if not files:
+        copied_again.note(settings)
         _nothing_yet(settings, open_replication)
         return
     newest = history.snapshots(settings.warehouse, 1)
@@ -66,7 +67,7 @@ def render(settings: Settings, open_replication) -> None:
 def _nothing_yet(settings: Settings, open_replication) -> None:
     """Why there is no history, and what to do about it."""
     if state.load(settings.warehouse) if (settings.warehouse / "pg2lake.db").exists() else None:
-        st.info("Nothing has changed since replication was set up. Changes appear here after the next snapshot.")
+        st.info("No changes have been logged since replication was set up. They appear here after the next snapshot.")
         return
     st.info("The history comes from the database's log, which pg2lake reads once a table is replicated. It starts at that "
             "moment: earlier changes can't be shown.")
@@ -122,6 +123,9 @@ def _summary(change: Change) -> str:
     """The change in one line: "status: new → paid", or the first values of a new or removed row."""
     if change.operation == "truncate":
         return "all rows removed"
+    if change.before is None and change.operation != "insert":
+        now = ", ".join(f"{c}: {shorten(value_text(v), 30)}" for c, v in (change.after or {}).items() if c not in (change.key or {}))
+        return shorten("earlier values not known" + (f", now {now}" if now else ""), 160)
     if change.operation == "update":
         parts = [f"{c}: {shorten(value_text(change.before[c]), 30)} → {shorten(value_text(change.after[c]), 30)}"
                  for c in change.changed_columns]

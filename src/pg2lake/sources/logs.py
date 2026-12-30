@@ -46,6 +46,7 @@ state.Pipeline, and positions are whole numbers that only go up:
     converter(type_name, type_id)              how a value from the log becomes the text the copy expects; None: as it is
     decode(raw, description, operation)        the message in the original bytes of a change, to show it again later. `description`: the
                                                original bytes of the table's Relation before it. None if they aren't enough
+    column_names(description)                  the names of the columns decode() gives values for; [] if they aren't known
     position_text(position), position_number(text)      a position the way the source writes it, and back
 """
 

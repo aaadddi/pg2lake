@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timedelta
 
 from test_app_cdc import click, live
-from test_app_history import go_to, metrics, open_page, text_of
+from test_app_history import go_to, metrics, open_page
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
 
 from pg2lake.cdc import change_log
@@ -22,7 +22,7 @@ def test_filters_and_details(src, press):  # noqa: F811
     assert "once a table is replicated" in at.info[0].value and any(b.label == "Set up replication" for b in at.button)
     src.cdc.init(["t", "u"])
     go_to(at, "history")
-    assert "Nothing has changed since" in at.info[0].value
+    assert "No changes have been logged since" in at.info[0].value
     src.sql("UPDATE t SET v = 'first' WHERE id = 7", "INSERT INTO u VALUES (1, 'new')")
     src.cdc.run_once()
     time.sleep(1.1)

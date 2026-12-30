@@ -97,6 +97,12 @@ def columns_in(description: bytes) -> bytes:
     return table_map[_HEADER + 6:len(table_map) - 4 * (file_start[-5] == 1)]
 
 
+def names_in(description: bytes) -> list[str]:
+    """The names of the table's columns."""
+    file_start, table_map = _described(description)
+    return [c.name for c in Decoder(file_start).event(table_map).get_table().columns]
+
+
 def decode_row(original: bytes, description: bytes, operation: str) -> tuple[list | None, list | None]:
     """(old, new) from the bytes of one row (see rows_with_bytes): it is put in an event of its own and read like any other."""
     file_start, table_map = _described(description)

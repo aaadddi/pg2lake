@@ -2,6 +2,7 @@
 Postgres (test_app_history.py). Needs a disposable MySQL, see test_mysql_first_copy.py."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -106,3 +107,65 @@ def test_a_table_that_was_copied_again(db, press):  # noqa: F811
         assert at.dataframe[0].value["copied again"][again[0]] == "parts"
         press(at, again[0])
         assert "Copied again as a whole: parts" in text_of(at)
+
+
+def test_rows_that_the_copy_never_had(db, press):  # noqa: F811
+    """Before 9.6, MySQL doesn't log that a foreign key gave rows a new primary key. The next logged change of such a row then has
+    no earlier version in the copy. What MySQL sent is shown all the same."""
+    db.execute("CREATE TABLE parts (id INT PRIMARY KEY, v INT, FOREIGN KEY (id) REFERENCES orders (id) ON UPDATE CASCADE)")
+    db.execute("INSERT INTO parts VALUES (-1, 7), (-2, 7)")
+    db.cdc.init(["orders", "parts"])
+    logged = checks.logs_cascades(db.connection)
+    for q in ("UPDATE orders SET id = id - 1000 WHERE id IN (-1, -2)", "UPDATE parts SET v = 8 WHERE id = -1001", "DELETE FROM parts WHERE id = -1002"):
+        db.execute(q)
+    db.cdc.run_once()
+    deleted, updated = change_log.read(db.settings, "parts", limit=2)
+    assert (deleted.operation, updated.operation) == ("delete", "update")
+    assert (deleted.before is None) != logged and (updated.before is None) != logged
+    sent = change_log.explain_message(deleted, "mysql")
+    assert sent == {"message": "DELETE", "old": {"id": "-1002", "v": "7"}, "new": None}
+
+    for row, change in enumerate((deleted, updated)):
+        at = open_page(db.settings, "history")
+        listed_as = at.dataframe[0].value["what changed"][row]
+        press(at, row)
+        assert not at.exception and f"What MySQL sent: {change.operation.upper()}" in text_of(at)
+        if logged:
+            assert "earlier values" not in listed_as and "didn't have this row" not in text_of(at)
+        else:
+            assert listed_as == "earlier values not known" + (", now v: 8" if change is updated else "")
+            assert "The copy didn't have this row" in text_of(at) and "same values" not in text_of(at)
+    if not logged:
+        at = open_page(db.settings, "changes")
+        press(at, sorted(at.dataframe[0].value["table"]).index("parts"))
+        assert at.dataframe[0].value["columns changed"].tolist()[:2] == ["—", "not known"]
+
+
+def test_the_notice_stays_as_long_as_the_changes(db):  # noqa: F811
+    """A table that was only copied again has no logged changes, and the pages say so too. The notice doesn't need the snapshot."""
+    if checks.logs_cascades(db.connection):
+        pytest.skip("this server logs what foreign keys change")
+    db.execute("CREATE TABLE parts (id INT PRIMARY KEY, o INT, FOREIGN KEY (o) REFERENCES orders (id) ON DELETE CASCADE)")
+    db.execute("INSERT INTO parts VALUES (1, -1), (2, -2)")
+    db.cdc.init(["parts"])                                  # orders isn't replicated
+    db.execute("DELETE FROM orders WHERE id = -1")
+    taken = db.cdc.snapshot("by hand")
+    warehouse = db.settings.warehouse
+    assert taken.tables["parts"].copied and not history.change_files(warehouse)
+    db.cdc.delete_snapshot(taken.id)
+    for page, says in (("history", "No changes have been logged since"), ("changes", "No changes have been captured")):
+        text = text_of(open_page(db.settings, page))
+        assert "Not everything is listed for parts" in text and says in text
+
+    db.execute("DELETE FROM parts WHERE id = 2")
+    db.cdc.run_once()
+    later = taken.captured_at + 1000
+    history.forget_copied_again(warehouse, taken.captured_at - 1)
+    assert list(history.copied_again(warehouse)) == ["parts"]
+    file, = history.change_files(warehouse)
+    history.replace_change_files(warehouse, [file], replace(file, first_snapshot=taken.id))      # changes from then are still kept
+    history.forget_copied_again(warehouse, later)
+    assert list(history.copied_again(warehouse)) == ["parts"]
+    history.replace_change_files(warehouse, [file], None)
+    history.forget_copied_again(warehouse, later)
+    assert not history.copied_again(warehouse)

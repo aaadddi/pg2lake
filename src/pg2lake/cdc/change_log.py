@@ -333,7 +333,8 @@ def explain_message(change: Change, kind: str = DEFAULT_KIND) -> dict:
         return {"message": "", "old": None, "new": None}
     if isinstance(message, Truncate):
         return {"message": "TRUNCATE", "old": None, "new": None}
-    columns = list((change.after or change.before or {}))
+    # A row that the copy never had has no values of ours to name the columns by
+    columns = list(change.after or change.before or logs.get(kind).column_names(change.description or b""))
     sent = {Insert: "INSERT", Update: "UPDATE", Delete: "DELETE"}[type(message)]
     old, new = getattr(message, "old", None), getattr(message, "new", None)
     return {"message": sent, "old": dict(zip(columns, old)) if old else None,

@@ -57,8 +57,13 @@ def _values(change: Change) -> None:
     if change.operation == "truncate":
         st.write("All rows were removed.")
         return
-    if change.operation != "update":
-        row = change.after if change.operation == "insert" else change.before
+    if unknown := change.before is None and change.operation != "insert":
+        st.write("The copy didn't have this row, so its values before the change aren't known from there. The log entry below shows "
+                 "what was sent.")
+    if change.operation != "update" or unknown:
+        row = change.after if unknown or change.operation == "insert" else change.before
+        if not row:
+            return
         st.dataframe(pd.DataFrame([{"column": c, "value": value_text(v)} for c, v in row.items()]), hide_index=True,
                      width="stretch")
         return

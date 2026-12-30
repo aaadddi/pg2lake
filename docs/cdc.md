@@ -311,7 +311,7 @@ What to know about it:
 - **If it fails**, such as because a long transaction uses the table, everything else goes on, and it is tried again after 10 minutes. Each try can hold up
   writes to the table for up to 5 seconds.
 - **The parent doesn't have to be replicated.** pg2lake then saves a note that something was deleted or changed in it, without any value.
-- **The rows that the foreign key changed aren't in the change log**, only that the table was copied again. The pages History, Changes and Snapshots say so. Earlier snapshots can still be opened.
+- **The rows that the foreign key changed aren't in the change log**, only that the table was copied again. The pages History, Changes and Snapshots say so. History and Changes say it as long as the change log has changes from then, also if the snapshot was deleted. Earlier snapshots can still be opened.
 - **Not noticed:** a foreign key that was added and removed again between two rounds; and what is above a parent that the login may not look at (`check` says so).
 - A foreign key that is new and comes from a table that isn't replicated makes pg2lake copy the child table once, because its parent wasn't watched before.
 

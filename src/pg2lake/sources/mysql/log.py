@@ -300,6 +300,11 @@ def decode(raw: bytes, description: bytes, operation: str):
     return Insert(0, new) if old is None else Delete(0, old) if new is None else Update(0, old, new)
 
 
+def column_names(description: bytes) -> list[str]:
+    """The names of the columns in a description, in the order of decode()'s values."""
+    return row_values.names_in(description) if description else []
+
+
 # ---------------------------------------------------------------- one moment, for verify
 
 def present_moment(settings, table: str, left):

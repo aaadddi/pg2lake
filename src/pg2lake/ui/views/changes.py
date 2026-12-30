@@ -32,11 +32,11 @@ def render(settings: Settings) -> None:
     """The summary, or the list if it was opened."""
     st.title("Changes")
     settings = choose(settings)
+    copied_again.note(settings)
     tables = sorted({f.table for f in history.change_files(settings.warehouse)})
     if not tables:
         st.info("No changes have been captured yet. They appear here after a snapshot finds some.")
         return
-    copied_again.note(settings)
     if (filters := st.session_state.pop(REQUEST_KEY, None)) is not None:
         change_list.set_filters(**filters)
         st.session_state[PAGE_VIEW_KEY] = LIST

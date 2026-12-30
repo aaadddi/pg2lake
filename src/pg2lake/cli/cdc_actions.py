@@ -178,7 +178,9 @@ def _changes(settings: Settings, args) -> None:
         transaction = f"transaction {change.transaction_id}  " if change.transaction_id else ""
         print(f"{local_time(change.committed_at)}  {change.operation:8}  key {change.key or '-'}  "
               f"{transaction}at {logs.of(settings).position_text(change.lsn)}  snapshot #{change.snapshot_id}")
-        if change.operation == "update":
+        if change.operation == "update" and change.before is None:
+            print(f"    earlier values not known -> {change.after}")
+        elif change.operation == "update":
             for column in change.changed_columns:
                 print(f"    {column}: {change.before[column]!r} -> {change.after[column]!r}")
         elif change.before or change.after:

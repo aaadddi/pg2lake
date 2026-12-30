@@ -604,6 +604,7 @@ class CDC:
         oldest = time.time() - p.history_s
         change_log.delete_before(self.settings, oldest)
         history.delete_snapshots_before(self.settings.warehouse, oldest)
+        history.forget_copied_again(self.settings.warehouse, oldest)
 
     def pending(self, limit: int = 200) -> list[tuple[str, LoggedChange]]:
         """(table, change) for changes waiting in the source's log, oldest first, without applying them."""
