@@ -21,6 +21,9 @@ def resolve_folder(settings: Settings, text: str) -> Path | str:
     return folders.resolve(settings, text, default=settings.warehouse)
 
 
+MARK = ".pg2lake-unfinished"
+
+
 def saved_folder(settings: Settings, text: str) -> Path | str:
     """The folder of a saved plan. Plans from before folders could be chosen don't name one."""
     return text if is_s3(text) else Path(text or settings.warehouse)
@@ -51,14 +54,6 @@ def prepare(folder: Path | str) -> None:
         folders.create_folder(folder)
 
 
-def user_of(settings: Settings, target: Path | str) -> str:
-    """The replication of this project whose copy is in this table folder, or ""."""
-    for other in workspaces.every(settings).values():
-        if str(target) in {iceberg_files.plain(place).rpartition("/metadata/")[0] for _, place in versions(other)}:
-            return workspaces.name_of(other)
-    return ""
-
-
 def check_unused(settings: Settings, folder: Path | str, tables: list[str]) -> None:
     """Refuse a folder that already has files where a table would go. They may belong to another project, and
     cleaning up after a snapshot deletes files the table doesn't use. The table's own earlier version is fine."""
@@ -72,7 +67,41 @@ def check_unused(settings: Settings, folder: Path | str, tables: list[str]) -> N
                 continue
         except (NoSuchTableError, FileNotFoundError):       # no earlier version, or its files are gone
             pass
-        if other := user_of(settings, target):
-            raise ValueError(f"{target} holds the copy that the replication {other} made. Choose another folder.")
+        for other in workspaces.every(settings).values():
+            if str(target) in {iceberg_files.plain(place).rpartition("/metadata/")[0] for _, place in versions(other)}:
+                raise ValueError(f"{target} holds the copy that the replication {workspaces.name_of(other)} made. Choose "
+                                 "another folder.")
         if s3.files(target) if is_s3(target) else folders.holds_files(target):
             raise ValueError(f"{target} already has files that this project doesn't use. Choose another folder.")
+
+
+def mark(settings: Settings, folder: Path | str, table: str, owner: str) -> None:
+    """Say in a table's folder that this plan (`owner`, state.Pipeline.mark) is filling it, before anything there is touched. If it is
+    killed, others see that the folder is in use, and only this plan may clean it up. Until then the folder can be empty, and
+    another project may have taken it since the plan was made: so it is checked again."""
+    check_unused(settings, folder, [table])
+    target = table_folder(settings, folder, table)
+    if is_s3(target):
+        s3.write(f"{target}/{MARK}", owner.encode())
+    else:
+        target.mkdir(parents=True, exist_ok=True)
+        (target / MARK).write_text(owner)
+
+
+def is_marked(settings: Settings, folder: Path | str, table: str, owner: str) -> bool:
+    """Was this plan filling the table's folder?"""
+    target = table_folder(settings, folder, table)
+    if is_s3(target):
+        return s3.exists(f"{target}/{MARK}") and s3.read(f"{target}/{MARK}") == owner.encode()
+    return (target / MARK).is_file() and (target / MARK).read_text() == owner
+
+
+def unmark(settings: Settings, folder: Path | str, table: str) -> None:
+    """The table is complete, or its folder is cleaned up."""
+    target = table_folder(settings, folder, table)
+    if not is_s3(target):
+        (target / MARK).unlink(missing_ok=True)
+        return
+    s3.delete(target, [MARK])
+    if not s3.files(target):
+        s3.delete_folder(target)            # the empty entry pyarrow leaves

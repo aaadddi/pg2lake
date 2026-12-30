@@ -29,7 +29,7 @@ from ..sources import logs
 from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
-from .destination import s3_staging, staging_folder, table_folder, user_of
+from .destination import is_marked, mark, s3_staging, staging_folder, table_folder, unmark
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
 REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
@@ -61,9 +61,10 @@ def upload_snapshots(settings: Settings, tables: list[str], folder: str) -> None
 
 
 def create_table(settings: Settings, table: str, folder: Path | str, position: int, target_bytes: int,
-                 keep_versions: int) -> None:
+                 keep_versions: int, owner: str) -> None:
     """Turn a staged snapshot into the Iceberg table, in `folder`, replacing any table of that name. Its latest
-    `keep_versions` metadata files are kept: enough for the retention, so open queries keep working."""
+    `keep_versions` metadata files are kept: enough for the retention, so open queries keep working. `owner`: see destination.mark."""
+    mark(settings, folder, table, owner)
     drop_table(settings, table)
     location = table_folder(settings, folder, table)
     name = f"snapshot-{int(time.time())}"
@@ -91,6 +92,7 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
             "write.metadata.delete-after-commit.enabled": "true",
             "write.metadata.previous-versions-max": str(keep_versions),
         })
+    unmark(settings, folder, table)
 
 
 def target_bytes(settings: Settings, table: str) -> int:
@@ -106,28 +108,34 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
         tx.set_properties({"write.metadata.previous-versions-max": str(keep_versions)})
 
 
-def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, replacing: str = "") -> None:
-    """Delete what a first snapshot left. `unfinished`: it failed or was killed. The table it was `replacing` may then have files in
-    its own folder that no list has. The others don't, so whatever is in their folders belongs to someone else. S3 being away is no
-    error: this also runs when replication is removed, which must always free the source's log."""
+def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, owner: str = "") -> None:
+    """Delete what a first snapshot left. `unfinished`: it failed or was killed, so a table that isn't listed may have files in its
+    own folder too. They are only deleted if the folder has the mark of this plan (`owner`): else they are someone else's. S3 being
+    away is no error: this also runs when replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
     if not unfinished:
         return
-    own = table_folder(settings, folder, replacing) if replacing and replacing not in list_tables(settings) else None
-    if own and user_of(settings, own):
-        own = None
-    if not is_s3(folder):
-        for part in ("data", "metadata") if own else ():          # anything else there isn't ours
-            shutil.rmtree(own / part, ignore_errors=True)
-        return
+    listed = list_tables(settings)
     try:
         for t in tables:
-            s3.delete_folder(s3_staging(settings, folder, t))
-        if own:
-            s3.delete_folder(own)
+            if is_s3(folder):
+                s3.delete_folder(s3_staging(settings, folder, t))
+            if is_marked(settings, folder, t, owner):
+                if t not in listed:
+                    _remove_files(table_folder(settings, folder, t))
+                unmark(settings, folder, t)
     except s3.S3Error as e:
         logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, e)
+
+
+def _remove_files(location: Path | str) -> None:
+    """Delete a table's data/ and metadata/. Anything else in its folder isn't ours."""
+    if is_s3(location):
+        iceberg_files.remove_table(location)
+        return
+    for part in ("data", "metadata"):
+        shutil.rmtree(location / part, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- applying changes

@@ -195,13 +195,13 @@ def test_a_schedule_that_is_busy(db, monkeypatch, stopped_before):
     s = db.settings
     db.cdc.init(["orders"], every_s=1)
     before = state.load(s.warehouse).created_at
-    going_on, really = threading.Event(), CDC.run_once
-    monkeypatch.setattr(CDC, "run_once", lambda self: (going_on.wait(60), really(self))[1])
+    capturing, going_on, really = threading.Event(), threading.Event(), CDC.run_once
+    monkeypatch.setattr(CDC, "run_once", lambda self: (capturing.set(), going_on.wait(60), really(self))[2])
     monkeypatch.setattr(background, "stop", lambda settings, stop=background.stop: stop(settings, 1))
     busy = threading.Thread(target=db.cdc.start)
     busy.start()
     try:
-        until(lambda: state.runner_active(s.warehouse))
+        assert capturing.wait(30)
         if stopped_before:
             state.request_stop(s.warehouse)
         with pytest.raises(ValueError, match="still busy"):

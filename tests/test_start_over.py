@@ -7,7 +7,7 @@ import pytest
 from test_cdc_postgres import FILL, S3, SIMPLE, URL, s3_folder, src  # noqa: F401  (src is a fixture)
 
 import pg2lake
-from pg2lake.cdc import CDC, CDCError, history, iceberg, move, replications, state
+from pg2lake.cdc import CDC, CDCError, destination, history, iceberg, move, replications, state
 from pg2lake.sources import logs
 from pg2lake.sources.changes import LogBroken
 
@@ -185,12 +185,13 @@ def test_killed_while_a_table_is_replaced(src, monkeypatch, tmp_path, step, agai
 @live
 @pytest.mark.parametrize("project", ["same", "another"])
 @pytest.mark.parametrize("ends", ["again", "drop"])
-def test_a_folder_that_someone_else_uses_now(src, monkeypatch, tmp_path, project, ends):  # noqa: F811
+@pytest.mark.parametrize("step", ["write_snapshots", "create_table"])
+def test_a_folder_that_someone_else_uses_now(src, monkeypatch, tmp_path, project, ends, step):  # noqa: F811
     """A first copy was killed before anything was in the table's folder, and another replication took it. Its files stay."""
     src.sql(SIMPLE, FILL)
     folder = s3_folder(monkeypatch) if S3 else str(tmp_path / "there")
     with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="killed"):
-        patch.setattr(iceberg, "write_snapshots", lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))
+        patch.setattr(iceberg, step, lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))
         patch.setattr(src.cdc, "_undone", lambda *_: False)
         src.cdc.init(["t"], folder=folder)
     with pg2lake.connect(URL, schema=src.schema, home=tmp_path / "other") if project == "another" else nullcontext(src.lake) as lake:
@@ -206,6 +207,50 @@ def test_a_folder_that_someone_else_uses_now(src, monkeypatch, tmp_path, project
         target = "iceberg" if project == "another" else "iceberg@other"
         assert all(r["ok"] for r in lake.verify(["t"], targets=[target], engines="duckdb"))
         other.drop()
+
+
+@live
+def test_a_folder_that_is_taken_during_the_copy(src, monkeypatch, tmp_path):  # noqa: F811
+    """Copying can take long. A folder that another project began to use meanwhile is noticed before anything there is touched."""
+    src.sql(SIMPLE, FILL)
+    folder, real = s3_folder(monkeypatch) if S3 else str(tmp_path / "there"), iceberg.write_snapshots
+    with pg2lake.connect(URL, schema=src.schema, home=tmp_path / "other") as lake:
+        other = lake.cdc()
+
+        def meanwhile(*args):
+            """The other project is faster."""
+            patch.undo()
+            other.init(["t"], folder=folder)
+            return real(*args)
+
+        with monkeypatch.context() as patch, pytest.raises(ValueError, match="already has files"):
+            patch.setattr(iceberg, "write_snapshots", meanwhile)
+            src.cdc.init(["t"], folder=folder)
+        assert state.load(src.lake.settings.warehouse) is None
+        src.sql("DELETE FROM t WHERE id < 9")
+        other.run_once()
+        assert all(r["ok"] for r in lake.verify(["t"], engines="duckdb"))
+        other.drop()
+
+
+@live
+@pytest.mark.parametrize("step", ["drop_table", "register_table"])
+def test_a_folder_that_was_being_filled(src, monkeypatch, tmp_path, step):  # noqa: F811
+    """The first copy was killed after it marked the folder: others can't take it, and trying again leaves no mark."""
+    src.sql(SIMPLE, FILL)
+    folder = s3_folder(monkeypatch) if S3 else str(tmp_path / "there")
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="killed"):
+        patch.setattr(iceberg, step, lambda *_, **__: (_ for _ in ()).throw(RuntimeError("killed")))
+        patch.setattr(src.cdc, "_undone", lambda *_: False)
+        src.cdc.init(["t"], folder=folder)
+    s = src.lake.settings
+    with pg2lake.connect(URL, schema=src.schema, home=tmp_path / "other") as lake:
+        with pytest.raises(ValueError, match="already has files"):
+            lake.cdc().init(["t"], folder=folder)
+    assert destination.is_marked(s, destination.saved_folder(s, folder), "t", state.load(s.warehouse).mark)
+    src.cdc.init(["t"], folder=folder)
+    assert not destination.is_marked(s, destination.saved_folder(s, folder), "t", state.load(s.warehouse).mark)
+    src.check("t")
 
 
 @live
