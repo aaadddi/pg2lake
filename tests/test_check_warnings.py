@@ -49,6 +49,8 @@ def test_the_next_command_can_be_run(capsys, monkeypatch, tables, publication):
     monkeypatch.setitem(cdc_actions.ACTIONS, "check", lambda settings, args: seen.append((args.tables, args.publication)))
     main.main(["cdc", "--url", "postgresql://me@db/x", *command[2:]])
     assert command[0] == "pg2lake" and seen == [(tables, publication)]
+    if "--" in command and publication:                       # Python 3.9 and others don't read the tables in the other order
+        assert command.index(f"--publication={publication}") < command.index("check")
 
 
 @pytest.mark.parametrize("chosen, expected", [(["a"], 1), (["a", "b"], 2)])

@@ -99,8 +99,9 @@ def _print_setup_sql(cdc: CDC, args) -> None:
         options = " (with the same connection options as now)" if args.url or args.ask_password or args.schema or args.home else ""
         named = [f"--publication={publication}"] if publication else []             # with "=", a name can begin with a dash
         dashed = any(table.startswith("-") for table in args.tables)
-        rest = [*named, "--", *args.tables] if dashed else [*args.tables, *named]
-        print(f"\nThen check again{options}: " + shlex.join(["pg2lake", "cdc", "check", *rest]))
+        # Older versions of argparse don't read tables that come after both the action and an option.
+        rest = [*named, "check", "--", *args.tables] if dashed else ["check", *args.tables, *named]
+        print(f"\nThen check again{options}: " + shlex.join(["pg2lake", "cdc", *rest]))
 
 
 def _init(settings: Settings, args) -> None:
