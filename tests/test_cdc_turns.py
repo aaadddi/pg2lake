@@ -33,6 +33,8 @@ def test_captures_that_follow_each_other_leave_a_turn(settings, monkeypatch):
     schedule = threading.Thread(target=cdc.start)
     schedule.start()
     try:
+        while not captures:                                          # start() itself holds the lock for a moment before that
+            time.sleep(0.01)
         for _ in range(8):
             while not state.is_held(settings.warehouse / "cdc.lock"):
                 time.sleep(0.01)
