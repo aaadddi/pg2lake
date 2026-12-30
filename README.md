@@ -21,8 +21,8 @@ the copies up to date. Run your analytics on the copy instead of on your product
 | Compare disk use per format | ✅ | ✅ |
 | Keep copies in Amazon S3 (not Vortex or Delta) | ✅ | ✅ |
 | Find and fix badly laid out Iceberg tables (the doctor) | ✅ | ✅ |
-| Keep Iceberg copies up to date, on this computer or in S3 | ✅ | planned |
-| See what changed, row by row, and go back to older snapshots | ✅ | planned |
+| Keep Iceberg copies up to date, on this computer or in S3 | ✅ | ✅ MySQL only |
+| See what changed, row by row, and go back to older snapshots | ✅ | ✅ MySQL only |
 | Time a query on the database and on every copy | ✅ | planned |
 
 Use it from the browser, the command line or Python. Copies can be queried with DuckDB, ClickHouse and Spark; copies in S3

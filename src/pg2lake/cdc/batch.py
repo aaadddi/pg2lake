@@ -38,6 +38,7 @@ class LogEntry:
     commit_time_us  when the source committed it, in microseconds since 1970
     number          its place inside the transaction, from 1
     raw             the original message, byte for byte
+    description     the original message that describes the table's columns, if the source needs that to read `raw` again
     """
     lsn: int
     commit_lsn: int
@@ -45,6 +46,7 @@ class LogEntry:
     transaction_id: int
     number: int
     raw: bytes
+    description: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,7 @@ class Batch:
         self.end_lsn: int | None = None        # end of the last whole transaction
         self.transactions = 0
         self._relations: dict[int, str] = {}
+        self._descriptions: dict[int, bytes] = {}                # relation -> the original bytes of its description
         self._unusable: dict[str, str] = {}    # table -> why its changes can't be applied, as it is defined now
         self._transaction = Begin(0)
         self._number = 0                       # changes seen in the current transaction
@@ -123,6 +126,7 @@ class Batch:
             self.transactions += 1
         elif isinstance(msg, Relation):
             self._relation(msg)
+            self._descriptions[msg.id] = raw or self._descriptions.get(msg.id, b"")
         elif isinstance(msg, OutOfDate):
             for table in msg.tables:
                 if self._transaction.commit_lsn >= self.applied[table]:
@@ -133,7 +137,7 @@ class Batch:
                 if table := self._table(relation):
                     _truncate(table, entry)
         elif isinstance(msg, (Insert, Update, Delete)):
-            entry = self._next_entry(lsn, raw)
+            entry = self._next_entry(lsn, raw, self._descriptions.get(msg.relation, b""))
             if table := self._table(msg.relation):
                 name = self._relations[msg.relation]
                 key_at = self.keys[name]
@@ -143,11 +147,11 @@ class Batch:
                 else:
                     _apply_whole_row(table, msg, entry)
 
-    def _next_entry(self, lsn: int, raw: bytes) -> LogEntry:
+    def _next_entry(self, lsn: int, raw: bytes, description: bytes = b"") -> LogEntry:
         """The log details of the next change in the current transaction."""
         self._number += 1
         t = self._transaction
-        return LogEntry(lsn, t.commit_lsn, t.commit_time_us, t.transaction_id, self._number, raw)
+        return LogEntry(lsn, t.commit_lsn, t.commit_time_us, t.transaction_id, self._number, raw, description)
 
     def _relation(self, msg: Relation) -> None:
         """Remember a table's id, and stop if its columns are no longer the ones the copy has."""

@@ -13,8 +13,8 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from ..changes import LogBroken, LogStatus, LogTexts, LogWaits
-from . import binlog, cascades, collector, messages, replication, spool
+from ..changes import Delete, Insert, LogBroken, LogStatus, LogTexts, LogWaits, Truncate, Update
+from . import binlog, cascades, collector, messages, replication, row_values, spool
 from .binlog import position, position_number, position_text
 from .replication import CONNECTION_ERRORS, check, describe_table
 
@@ -37,6 +37,9 @@ TEXTS = LogTexts(
     stopped="MySQL deletes its log after a time, and changes that it deletes before you start it again are lost.",
     removes="Deletes the changes that are saved on this computer. Nothing changes in MySQL.",
     keep="Otherwise its schedule could no longer be stopped here.",
+    sends="MySQL sends every changed row with all its old and new values. The old values shown in \"before\" come from the copy, so the "
+          "two can be compared.",
+    sends_rows="MySQL sends every changed row with all its old and new values.",
     unlogged="MySQL doesn't log what foreign keys change in some of these tables. They are then copied again as a whole, which reads "
              "every row. At once the first time, then at most this often.")
 WATCH_S = 15                                 # how long the collector gets to follow a new foreign key
@@ -287,9 +290,19 @@ def converter(type_name: str, type_id: int):
     """row_values.py gives every value the way the copy expects it."""
 
 
-def decode(raw: bytes):
-    """Not possible yet: the bytes of one row don't say which columns it has."""
-    raise ValueError("MySQL's original messages can't be shown again yet")
+def decode(raw: bytes, description: bytes, operation: str):
+    """The change in the bytes of one row, read again by the code that replication uses; or a TRUNCATE. None without a description."""
+    if operation == "truncate":
+        return Truncate(())
+    if not description:
+        return None
+    old, new = row_values.decode_row(raw, description, operation)
+    return Insert(0, new) if old is None else Delete(0, old) if new is None else Update(0, old, new)
+
+
+def column_names(description: bytes) -> list[str]:
+    """The names of the columns in a description, in the order of decode()'s values."""
+    return row_values.names_in(description) if description else []
 
 
 # ---------------------------------------------------------------- one moment, for verify

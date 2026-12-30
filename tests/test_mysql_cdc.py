@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import duckdb
 import pytest
 
 pymysql = pytest.importorskip("pymysql")
@@ -24,7 +25,7 @@ import test_mysql_values as values  # noqa: E402
 from s3_server import URL as S3_URL  # noqa: E402
 from s3_server import s3_folder  # noqa: E402
 from test_mysql_collector import until  # noqa: E402
-from test_mysql_first_copy import DB, TABLES, Writers, copied, database, needs_mysql, rows_of  # noqa: E402
+from test_mysql_first_copy import DB, TABLES, Writers, copied, database, login, needs_mysql, rows_of  # noqa: E402
 
 from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replications, state, versions  # noqa: E402
 from pg2lake.cdc.main import NotReady, S3Unavailable  # noqa: E402
@@ -503,8 +504,19 @@ def test_an_error_between_the_steps(db, monkeypatch, step):
 
 
 @needs_mysql
-def test_every_type_arrives(db):
-    """Random rows of every type, inserted, changed and deleted after the first copy, with a key and without one."""
+def test_every_type_arrives(db, monkeypatch):
+    """Random rows of every type, inserted, changed and deleted after the first copy, with a key and without one. The change log's
+    original bytes, read again, give the same values as replication read."""
+    read, really = {}, messages.row_values.rows_with_bytes
+
+    def remember(event):
+        """rows_with_bytes, keeping what it gave."""
+        for old, new, original in really(event):
+            operation = "insert" if old is None else "delete" if new is None else "update"
+            read[operation, original] = (old, new)          # an insert and a delete can have the same bytes
+            yield old, new, original
+
+    monkeypatch.setattr(messages.row_values, "rows_with_bytes", remember)
     names = [f"c{i}" for i in range(len(values.TYPES))]
     columns = ", ".join(f"{n} {t}" for n, t in zip(names, values.TYPES))
     db.execute("SET sql_mode = '', time_zone = '+00:00'")
@@ -528,7 +540,57 @@ def test_every_type_arrives(db):
         db.execute(f"DELETE FROM {table} WHERE id % 7 = 0")
     done = db.cdc.run_once()["tables"]
     assert done["every"]["changes"] == done["every2"]["changes"] > 250
+    monkeypatch.undo()
+    for table in ("every", "every2"):
+        found = change_log.read(db.settings, table, limit=1000)
+        assert len(found) == done[table]["changes"] and len({c.description for c in found}) == 1        # one description per file
+        for change in found:
+            sent, (old, new) = change_log.explain_message(change, "mysql"), read[change.operation, change.raw_message]
+            assert sent["message"].lower() == change.operation
+            assert [list(v.values()) if v else None for v in (sent["old"], sent["new"])] == [old, new]
+            assert list(sent["new"] or sent["old"]) == ["id", *names, "twice"]
     same(db, ["every", "every2"])
+
+
+@needs_mysql
+def test_messages_can_be_read_again(db):
+    """With and without checksums, in a table with more than 250 columns, after files were merged, and next to files from before the
+    descriptions were saved."""
+    db.execute(f"CREATE TABLE wide (id INT PRIMARY KEY, {', '.join(f'c{i} INT' for i in range(300))})")
+    db.execute("INSERT INTO wide (id, c299) VALUES (1, 5)")
+    db.cdc.init(["orders", "wide"])
+    db.execute("SELECT @@GLOBAL.binlog_checksum")
+    checksum, = db.fetchone()
+    try:
+        for n, setting in enumerate(("NONE", "CRC32")):
+            db.execute(f"SET GLOBAL binlog_checksum = '{setting}'")
+            other = pymysql.connect(**{**login(), "database": DB}, autocommit=True)          # an open session keeps the old setting
+            with other.cursor() as cursor:
+                cursor.execute("UPDATE wide SET c299 = %s WHERE id = 1", [70 + n])
+                cursor.execute("DELETE FROM orders WHERE id = %s", [-1 - n])
+            other.close()
+            db.cdc.run_once()
+    finally:
+        db.execute(f"SET GLOBAL binlog_checksum = '{checksum}'")
+    s = db.settings
+    after, before = [change_log.explain_message(c, "mysql") for c in change_log.read(s, "wide")]
+    assert [m["old"]["c299"] for m in (before, after)] == ["5", "70"] and after["new"]["c299"] == "71" and after["new"]["c0"] is None
+    assert change_log.explain_message(change_log.read(s, "orders")[0], "mysql") == {"message": "DELETE", "old": {"id": "-2", "v": "2"}, "new": None}
+
+    oldest = history.change_files(s.warehouse, "orders")[-1].path
+    with duckdb.connect() as con:                                       # as an earlier version wrote it
+        con.execute(f"CREATE TABLE f AS SELECT * EXCLUDE (description) FROM read_parquet('{oldest}')")
+        con.execute(f"COPY f TO '{oldest}' (FORMAT parquet)")
+    for merged in (False, True):
+        if merged:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(change_log, "MERGE_AT", 2)
+                change_log.merge_small_files(s, "orders")
+            assert len(history.change_files(s.warehouse, "orders")) == 1
+        new, old = change_log.read(s, "orders")
+        assert new.description and old.description is None and old.before == {"id": "-1", "v": "1"}
+        assert change_log.explain_message(new, "mysql")["message"] == "DELETE"
+        assert change_log.explain_message(old, "mysql") == {"message": "", "old": None, "new": None}
 
 
 @needs_mysql

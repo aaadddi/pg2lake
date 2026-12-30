@@ -44,7 +44,9 @@ state.Pipeline, and positions are whole numbers that only go up:
                                                call adopt() to see it. left() gives the seconds that remain. May raise TooSlow
     adopt(con, snapshot)                       begin a transaction on a DuckDB connection that shows this snapshot of `src`
     converter(type_name, type_id)              how a value from the log becomes the text the copy expects; None: as it is
-    decode(raw)                                the message in these original bytes, to show it again later
+    decode(raw, description, operation)        the message in the original bytes of a change, to show it again later. `description`: the
+                                               original bytes of the table's Relation before it. None if they aren't enough
+    column_names(description)                  the names of the columns decode() gives values for; [] if they aren't known
     position_text(position), position_number(text)      a position the way the source writes it, and back
 """
 

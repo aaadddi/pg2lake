@@ -1,5 +1,6 @@
 """The Snapshots and Changes pages, and what other databases get instead, clicked through with AppTest."""
 
+import sqlite3
 import time
 from pathlib import Path
 
@@ -155,10 +156,35 @@ def test_settings_are_saved(src, press):  # noqa: F811
     assert "Coming soon" in text_of(at)
 
 
-@pytest.mark.parametrize("path", ["snapshots", "history", "changes", "query", "benchmark"])
+@pytest.mark.parametrize("path", ["query", "benchmark"])
 def test_mysql_pages_say_coming_soon(tmp_path, path):
     settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
     assert "Coming soon for MySQL" in text_of(open_page(settings, path))
+
+
+@pytest.mark.parametrize("path, says", [("snapshots", "no snapshots yet"), ("history", "comes from the database's log"),
+                                        ("changes", "No changes have been captured")])
+def test_mysql_pages_before_replication(tmp_path, path, says):
+    """They are the same pages, also when nothing was set up yet."""
+    settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
+    text = text_of(open_page(settings, path))
+    assert says in text and "Coming soon" not in text
+
+
+def test_the_notice_after_an_update_of_pg2lake(tmp_path):
+    """Snapshots from before "copied again" had a list of its own fill it, once: what is forgotten later stays forgotten."""
+    settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
+    tables = {"parts": history.TableState(copied=True), "orders": history.TableState()}
+    saved = history.save(settings.warehouse, history.Snapshot(history.SCHEDULED, 1000.0, 5, status=history.DONE, tables=tables))
+    with sqlite3.connect(settings.warehouse / "pg2lake.db") as con:
+        con.execute("DROP TABLE cdc_copied_again")                  # as an earlier version left it
+    con.close()
+    assert "Not everything is listed for parts:" in text_of(open_page(settings, "history"))
+    assert history.copied_again(settings.warehouse) == {"parts": 1000.0} and history.snapshot(settings.warehouse, saved.id) == saved
+    history.forget_copied_again(settings.warehouse, 2000)
+    with history._database(settings.warehouse) as con:
+        history._create_copied_again(con)                           # a process that saw it missing, but was slower
+    assert not history.copied_again(settings.warehouse)
 
 
 def test_the_replication_page_without_the_mysql_packages(tmp_path, monkeypatch):

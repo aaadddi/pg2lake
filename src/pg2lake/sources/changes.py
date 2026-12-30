@@ -158,6 +158,8 @@ class LogTexts:
     removes     what removing a replication deletes
     unlogged    what can change a table without being logged, and what is done then; "" if nothing can
     keep        why a connection isn't taken off the list while it has a replication
+    sends       which values of a changed row the source sends, and
+    sends_rows  the same for a table without a primary key
     """
     log: str
     about: str
@@ -168,6 +170,8 @@ class LogTexts:
     stopped: str
     removes: str
     keep: str
+    sends: str
+    sends_rows: str
     unlogged: str = ""
 
 

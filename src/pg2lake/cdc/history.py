@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS cdc_change_files (
     newest_commit_us INTEGER NOT NULL
 );
 """
+COPIED_AGAIN = """
+CREATE TABLE cdc_copied_again (
+    table_name  TEXT NOT NULL,
+    snapshot_id INTEGER NOT NULL,
+    captured_at REAL NOT NULL,
+    PRIMARY KEY (table_name, snapshot_id)
+)"""
 
 
 @dataclass
@@ -108,10 +115,29 @@ def _database(warehouse: Path):
     con = sqlite3.connect(warehouse / "pg2lake.db", timeout=10)
     try:
         con.executescript(SCHEMA)
+        if not _has_copied_again(con):
+            _create_copied_again(con)
         with con:
             yield con
     finally:
         con.close()
+
+
+def _has_copied_again(con: sqlite3.Connection) -> bool:
+    """Whether the list of tables that were copied again exists."""
+    return con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cdc_copied_again'").fetchone() is not None
+
+
+def _create_copied_again(con: sqlite3.Connection) -> None:
+    """Create the list of tables that were copied again, with what the snapshots of earlier versions say. In one step and only once:
+    what is forgotten later must not come back."""
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if _has_copied_again(con):              # another process was faster, and may have forgotten some since
+            return
+        con.execute(COPIED_AGAIN)
+        con.execute("INSERT INTO cdc_copied_again SELECT t.key, s.id, s.captured_at FROM cdc_snapshots s, "
+                    "json_each(s.body, '$.tables') t WHERE json_extract(t.value, '$.copied')")
 
 
 # ---------------------------------------------------------------- snapshots
@@ -126,6 +152,8 @@ def save(warehouse: Path, snapshot: Snapshot) -> Snapshot:
             "INSERT OR REPLACE INTO cdc_snapshots (id, captured_at, keep, status, body) VALUES (?, ?, ?, ?, ?)",
             (snapshot.id, snapshot.captured_at, snapshot.keep, snapshot.status, json.dumps(body)))
         snapshot.id = cursor.lastrowid
+        con.executemany("INSERT OR REPLACE INTO cdc_copied_again VALUES (?, ?, ?)",
+                        [(table, snapshot.id, snapshot.captured_at) for table, now in snapshot.tables.items() if now.copied])
     return snapshot
 
 
@@ -171,6 +199,20 @@ def delete_snapshots_before(warehouse: Path, captured_before: float) -> None:
     with _database(warehouse) as con:
         con.execute("DELETE FROM cdc_snapshots WHERE captured_at < ? AND NOT keep AND status <> ?",
                     (captured_before, RUNNING))
+
+
+def copied_again(warehouse: Path) -> dict[str, float]:
+    """The tables that were copied again as a whole, and when last. Their lists of changes aren't complete. Kept apart from the
+    snapshots, because a snapshot can be deleted while its changes stay."""
+    with _database(warehouse) as con:
+        return dict(con.execute("SELECT table_name, max(captured_at) FROM cdc_copied_again GROUP BY table_name ORDER BY table_name"))
+
+
+def forget_copied_again(warehouse: Path, captured_before: float) -> None:
+    """Forget that tables were copied again before this time, unless the change log still has changes from then or earlier."""
+    with _database(warehouse) as con:
+        con.execute("DELETE FROM cdc_copied_again AS c WHERE captured_at < ? AND NOT EXISTS (SELECT 1 FROM cdc_change_files f "
+                    "WHERE f.table_name = c.table_name AND f.first_snapshot <= c.snapshot_id)", (captured_before,))
 
 
 def after_move(warehouse: Path, versions: dict[str, dict], what_happened: str) -> None:

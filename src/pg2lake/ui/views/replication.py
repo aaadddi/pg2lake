@@ -24,7 +24,6 @@ from ...connection.config import DEFAULT_KIND, Settings, redact
 from ...copies.catalog import is_s3
 from ...doctor.health import parse_size
 from ...formatting import counted, duration_label, human, local_time, shorten, time_ago
-from ...query.compare import LIVE_QUERY_KINDS
 from ...query.runner import target_label
 from ...sources import logs
 from ..parts.s3_login import s3_trouble
@@ -221,8 +220,7 @@ def _start_or_stop(settings: Settings) -> None:
     """The button for the scheduled run."""
     running = state.runner_active(settings.warehouse)
     if not running:
-        by_hand = " or take a snapshot yourself on the Snapshots page" if settings.kind in LIVE_QUERY_KINDS else ""
-        st.caption(f"Nothing is captured until you start the schedule{by_hand}.")
+        st.caption("Nothing is captured until you start the schedule or take a snapshot yourself on the Snapshots page.")
     if not st.button("Stop the schedule" if running else "Start the schedule", type="secondary" if running else "primary"):
         return
     try:

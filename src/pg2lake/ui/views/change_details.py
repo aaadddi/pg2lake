@@ -10,6 +10,7 @@ from ...cdc import change_log, history
 from ...cdc.change_log import Change
 from ...connection.config import Settings
 from ...formatting import exact_time, local_time
+from ...sources import LABELS as SOURCES
 from ...sources import logs
 from ...sources.changes import UNCHANGED
 
@@ -47,7 +48,7 @@ def _contents(settings: Settings, change: Change, open_row: Callable[[Change], N
     if change.key and st.button("History of this row"):       # without a key, a row can't be followed
         open_row(change)
         st.rerun()
-    with st.expander("Proof from Postgres's log"):
+    with st.expander(f"Proof from {SOURCES[settings.kind]}'s log"):
         _log_entry(settings, change)
 
 
@@ -56,8 +57,13 @@ def _values(change: Change) -> None:
     if change.operation == "truncate":
         st.write("All rows were removed.")
         return
-    if change.operation != "update":
-        row = change.after if change.operation == "insert" else change.before
+    if unknown := change.before is None and change.operation != "insert":
+        st.write("The copy didn't have this row, so its values before the change aren't known from there. The log entry below shows "
+                 "what was sent.")
+    if change.operation != "update" or unknown:
+        row = change.after if unknown or change.operation == "insert" else change.before
+        if not row:
+            return
         st.dataframe(pd.DataFrame([{"column": c, "value": value_text(v)} for c, v in row.items()]), hide_index=True,
                      width="stretch")
         return
@@ -73,13 +79,13 @@ def _values(change: Change) -> None:
 
 
 def _log_entry(settings: Settings, change: Change) -> None:
-    """The evidence: Postgres's times and positions, and its original message."""
+    """The evidence: the source's times and positions, and its original message."""
     snapshot = history.snapshot(settings.warehouse, change.snapshot_id)
-    position_text = logs.of(settings).position_text
+    source, position_text, texts = SOURCES[settings.kind], logs.of(settings).position_text, logs.of(settings).TEXTS
     captured = exact_time(snapshot.captured_at) if snapshot else "its record has expired"
     st.dataframe(pd.DataFrame([
-        ("Committed at (Postgres's clock)", exact_time(change.committed_at)),
-        ("Transaction", str(change.transaction_id)),
+        (f"Committed at ({source}'s clock)", exact_time(change.committed_at)),
+        *([("Transaction", str(change.transaction_id))] if change.transaction_id else []),
         ("Change number in the transaction", str(change.number)),
         ("Position in the log", position_text(change.lsn)),
         ("Position of the commit", position_text(change.commit_lsn)),
@@ -87,11 +93,12 @@ def _log_entry(settings: Settings, change: Change) -> None:
     ], columns=["", "value"]), hide_index=True, width="stretch")
 
     sent = change_log.explain_message(change, settings.kind)
-    st.markdown(f"**What Postgres sent: {sent['message']}**")
-    st.caption("Decoded just now from the original message, which is stored byte for byte. " + (
-        "Postgres sends the new values, and only the key of a deleted row. The old values shown in \"before\" come from "
-        "the copy." if change.key else "This table is replicated without a primary key, so Postgres sends the complete "
-        "old row as well."))
+    if sent["message"]:
+        st.markdown(f"**What {source} sent: {sent['message']}**")
+        st.caption("Decoded just now from the original message, which is stored byte for byte. " + (
+            "" if change.operation == "truncate" else texts.sends if change.key else texts.sends_rows))
+    else:
+        st.caption("This change was captured before pg2lake saved what is needed to decode its message again, so only the bytes can be shown.")
     versions = {name: sent[name] for name in ("old", "new") if sent[name]}
     if versions:
         columns = list(next(iter(versions.values())))
@@ -109,7 +116,8 @@ def _as_json(settings: Settings, change: Change) -> str:
     return json.dumps({
         "table": change.table, "operation": change.operation, "key": change.key, "old_key": change.old_key,
         "before": change.before, "after": change.after, "committed_at": change.committed_at.isoformat(),
-        "transaction_id": change.transaction_id, "number_in_transaction": change.number,
+        "transaction_id": change.transaction_id or None, "number_in_transaction": change.number,
         "lsn": position_text(change.lsn), "commit_lsn": position_text(change.commit_lsn), "snapshot": change.snapshot_id,
         "original_message_hex": change.raw_message.hex(),
+        "table_description_hex": (change.description or b"").hex(),
     }, indent=2, ensure_ascii=False)

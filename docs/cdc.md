@@ -191,7 +191,7 @@ this computer, S3 folders and buckets, and in both directions between them.
 
 ## Snapshots and the change log
 
-A **snapshot** is all replicated tables at one position in Postgres's log. Its time is Postgres's clock, read together
+A **snapshot** is all replicated tables at one position in the database's log. Its time is the database's clock, read together
 with that position. There are three kinds: the *first* full copy, *scheduled* ones (listed only if something changed),
 and *manual* ones (always listed). A snapshot stores no second copy of the data: it points to an Iceberg version of each table.
 
@@ -202,13 +202,16 @@ and *manual* ones (always listed). A snapshot stores no second copy of the data:
 | Records of scheduled snapshots, and the change log | 30 days | `--history` |
 
 **The change log** has one row per change, including several changes to one row between two snapshots: table, operation,
-key, the complete row before and after, commit time, transaction id, position (LSN), and **the original message from
-Postgres, byte for byte**. The log entry decodes that message again when you open it.
+key, the complete row before and after, commit time, transaction id (Postgres only), position, and **the original message from
+the database, byte for byte**. The log entry decodes that message again when you open it.
 
-- Commit time, transaction id, position and the new values come from Postgres. It sends no old values, except the key
-  of a deleted row or a changed key, so "before" comes from the copy as it was just before the change.
+- Commit time, transaction id, position and the new values come from the database. "Before" comes from the copy as it was just before
+  the change: Postgres sends no old values, except the key of a deleted row or a changed key. MySQL sends the complete old row too, so
+  the log entry shows both, to compare.
+- MySQL's message holds many rows, so only the bytes of the changed row are kept. They don't say which columns they belong to: MySQL's
+  description of the table is saved with them, and takes space only once per file.
 - The proof is only as good as the disk: whoever can write to `warehouse/` can edit the files. They aren't signed.
-- **Old values stay on this disk**, also of rows deleted in Postgres, for as long as `--history` says. Set it shorter if
+- **Old values stay on this disk**, also of rows deleted in the database, for as long as `--history` says. Set it shorter if
   deleted personal data must not stay.
 - Files: `warehouse/cdc-log/<table>/*.parquet`, listed in `warehouse/pg2lake.db`. Written before the table's commit and
   listed after it; after a crash, the table's position decides whether a file is adopted or deleted.
@@ -308,16 +311,16 @@ What to know about it:
 - **If it fails**, such as because a long transaction uses the table, everything else goes on, and it is tried again after 10 minutes. Each try can hold up
   writes to the table for up to 5 seconds.
 - **The parent doesn't have to be replicated.** pg2lake then saves a note that something was deleted or changed in it, without any value.
-- **The rows that the foreign key changed aren't in the change log**, only that the table was copied again. Earlier snapshots can still be opened.
+- **The rows that the foreign key changed aren't in the change log**, only that the table was copied again. The pages History, Changes and Snapshots say so. History and Changes say it as long as the change log has changes from then, also if the snapshot was deleted. Earlier snapshots can still be opened.
 - **Not noticed:** a foreign key that was added and removed again between two rounds; and what is above a parent that the login may not look at (`check` says so).
 - A foreign key that is new and comes from a table that isn't replicated makes pg2lake copy the child table once, because its parent wasn't watched before.
 
 ### What is missing for MySQL
 
 - **`verify` can't compare a replicated table yet**: it says so and doesn't compare.
-- **The pages** Snapshots, History and Changes are for Postgres only.
 - **Starting by itself after a restart of the computer** ([#90](https://github.com/aaadddi/pg2lake/issues/90)): open pg2lake and choose what goes on.
-- The change log has no transaction ids for MySQL, and its original messages can't be shown again.
+- The change log has no transaction ids for MySQL. Changes captured before 2026-12-30 only show the bytes of their original message, not
+  what they mean.
 
 Measured on a laptop with MySQL 8.0 in Docker: 1.2 million waiting changes applied in 11 s, 0.9 GB of memory at most.
 A transaction is held in memory while it is applied, so a very large one needs much more.
@@ -449,7 +452,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_recovery.py`: the background process ended by the system and killed, then recovered, on Postgres and MySQL; a deleted
   slot and binlog; a wrong password. `tests/test_app_recovery.py`: the list on the home page, without a server.
 - `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
-  `tests/test_app_mysql_replication.py`: the Replication page against MySQL.
+  `tests/test_app_mysql_replication.py`, `tests/test_app_mysql_history.py`: the same pages against MySQL.
 - `tests/test_start_over.py`: copying all tables again: after `ALTER TABLE`, a lost slot, a new copy that failed, and while the schedule runs.
 
 Not tested: Spark reading a replicated table, Postgres versions other than 17, and managed services.
