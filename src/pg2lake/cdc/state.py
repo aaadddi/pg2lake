@@ -191,6 +191,19 @@ def clear_running(warehouse: Path) -> None:
     (warehouse / RUNNING_FILE).unlink(missing_ok=True)
 
 
+def noted_running(warehouse: Path) -> bool:
+    """Has a repeating `cdc run` begun that hasn't decided to end? See deciding()."""
+    return (warehouse / RUNNING_FILE).exists()
+
+
+@contextmanager
+def deciding(warehouse: Path):
+    """Held for the moment in which a run looks for the last time whether it has to end, and clears its note if so, and in which a
+    request to stop is withdrawn. So whoever withdraws one knows whether the run still sees that."""
+    with exclusive(warehouse / "cdc-stop.lock", "Another process is starting or stopping this replication; try again", 10):
+        yield
+
+
 def interrupted(warehouse: Path) -> bool:
     """Did a repeating `cdc run` end without anyone stopping it, such as with the computer?"""
     return (warehouse / RUNNING_FILE).exists() and not stop_requested(warehouse) and not runner_active(warehouse)

@@ -259,6 +259,91 @@ def test_a_schedule_that_ends_slowly(db, monkeypatch, withdrawn):
 
 
 @needs_mysql
+def test_a_stop_that_is_withdrawn_too_late(db, monkeypatch):
+    """The run has decided to end, and only takes long to do it. So it is started again, as a process of its own."""
+    from pg2lake.cdc import background
+
+    s = db.settings
+    db.cdc.init(["orders"], every_s=1)
+    decided, may_end, ends = threading.Event(), threading.Event(), CDC._ends
+    monkeypatch.setattr(CDC, "_ends", lambda self: (ends(self), decided.set(), may_end.wait(60))[0])
+    schedule = threading.Thread(target=db.cdc.start)
+    schedule.start()
+    try:
+        until(lambda: state.load(s.warehouse).last_run)
+        assert not background.stop(s, 1) and decided.wait(30)
+        withdrawing = threading.Thread(target=background.withdraw_stop, args=(s,))
+        withdrawing.start()
+        time.sleep(4)
+        assert withdrawing.is_alive()                                    # it waits for the end, however long that takes
+        db.execute("INSERT INTO orders VALUES (78, 7)")
+        may_end.set()
+        schedule.join(20), withdrawing.join(40)
+        assert not schedule.is_alive() and not withdrawing.is_alive() and state.runner_active(s.warehouse)
+        until(lambda: copied(s, "orders") == rows_of(db, "orders"))
+    finally:
+        may_end.set(), db.cdc.stop(), schedule.join(30)
+        assert background.stop(s, 30)
+
+
+@needs_mysql
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_a_schedule_that_only_saves_the_log(db, monkeypatch, withdrawn):
+    """Applying failed, so it only saves the log until it is stopped, and then raises the error. If the stop is withdrawn while it is
+    ending, it goes on, and tries to apply again."""
+    from pg2lake.cdc import background
+
+    s = db.settings
+    db.cdc.init(["orders"], every_s=1)
+    failing, ending, may_end, saving, really = [True], threading.Event(), threading.Event(), CDC._saving, CDC.run_once
+    errors, failed = [], threading.Event()
+
+    def run_once(self):
+        """Fails while `failing`."""
+        if failing[0]:
+            failed.set()
+            raise ValueError("can't apply this")
+        return really(self)
+
+    @contextmanager
+    def slowly(self, on_run):
+        """_saving, whose end takes until `may_end`, also after an error."""
+        with saving(self, on_run) as found:
+            try:
+                yield found
+            finally:
+                ending.set()
+                may_end.wait(60)
+
+    def run():
+        """start(), keeping its error."""
+        try:
+            db.cdc.start()
+        except ValueError as e:
+            errors.append(str(e))
+
+    monkeypatch.setattr(CDC, "run_once", run_once)
+    monkeypatch.setattr(CDC, "_saving", slowly)
+    schedule = threading.Thread(target=run)
+    schedule.start()
+    try:
+        assert failed.wait(30) and not background.stop(s, 2) and ending.wait(30)
+        db.execute("INSERT INTO orders VALUES (79, 7)")
+        failing[0] = False
+        if withdrawn:
+            background.withdraw_stop(s)
+        may_end.set()
+        if withdrawn:
+            until(lambda: copied(s, "orders") == rows_of(db, "orders"))
+            assert schedule.is_alive() and not errors
+        else:
+            schedule.join(20)
+            assert errors == ["can't apply this"] and not state.interrupted(s.warehouse)
+    finally:
+        may_end.set(), db.cdc.stop(), schedule.join(30)
+
+
+@needs_mysql
 def test_a_new_copy_that_was_killed(db, monkeypatch):
     """The page offers to copy again with the same settings, not a new setup. While it is being copied, it says so."""
     s = db.settings

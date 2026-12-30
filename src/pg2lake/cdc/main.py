@@ -722,14 +722,26 @@ class CDC:
             state.forget_stop_request(warehouse, earlier)
             state.mark_running(warehouse)
             try:
-                self._repeat(on_run)
-                while not self._stopping():               # the request was withdrawn while this was ending: background.withdraw_stop
+                error = self._repeat(on_run)
+                while not self._ends():                   # the request was withdrawn while this was ending: background.withdraw_stop
                     self.logger.info("the stop was withdrawn")
-                    self._repeat(on_run)
+                    error = self._repeat(on_run)
+                if error:
+                    raise error
             finally:
                 if not self._by_system or state.stop_requested(warehouse):
                     state.clear_running(warehouse)
         self.logger.info("CDC stopped")
+
+    def _ends(self) -> bool:
+        """Look for the last time whether start() has to end. If so, the note that it runs is cleared in the same moment."""
+        warehouse = self.settings.warehouse
+        with state.deciding(warehouse):
+            if not self._stopping():
+                return False
+            if not self._by_system or state.stop_requested(warehouse):
+                state.clear_running(warehouse)
+            return True
 
     @contextmanager
     def _saving(self, on_run):
@@ -749,8 +761,8 @@ class CDC:
                     self._stop.wait(BUSY_RETRY_S)
             yield saving
 
-    def _repeat(self, on_run) -> None:
-        """start(), with the lock."""
+    def _repeat(self, on_run) -> Exception | None:
+        """start(), with the lock, until it is asked to stop. Returns the error for which only the log was saved until then, if any."""
         warehouse, name = self.settings.warehouse, LABELS[self.settings.kind]
         with self._saving(on_run) as saving:
             self.logger.info("CDC started")
@@ -775,19 +787,23 @@ class CDC:
                 except Exception as e:
                     if saving is None or not saving.alive or state.load(warehouse) is None:
                         raise
-                    self._only_save(saving, e)
+                    if self._only_save(saving, e):
+                        return e
                     raise
                 if on_run:
                     on_run(result)
                 self._wait_for_next(began, wait_s, saving)
 
-    def _only_save(self, saving, error: Exception) -> None:
-        """After applying failed: go on saving the source's log here until stop(), or until that fails too."""
+    def _only_save(self, saving, error: Exception) -> bool:
+        """After applying failed: go on saving the source's log here until stop() (True), or until that fails too (False)."""
         self.logger.error("Applying changes stopped: %s\nNew changes are still saved on this computer. When the problem is solved, stop "
                           "this and start it again.", redact(str(error) or type(error).__name__, self.settings.dsn, self.settings.kind))
-        while not self._stopping() and saving.alive:
+        while saving.alive:
+            if self._stopping():
+                return True
             self._tell_warnings()
             self._stop.wait(POLL_S)
+        return False
 
     def _warnings(self, p: state.Pipeline | None) -> dict[str, str]:
         """What the user should know about the source's log and the copies."""
