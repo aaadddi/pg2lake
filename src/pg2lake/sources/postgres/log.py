@@ -12,10 +12,11 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from ...connection.duck import connect_with_source
 from ..changes import LogBroken, LogStatus, LogTexts, ReadElsewhere
 from . import replication
-from .pgoutput import decode, lsn_to_int, lsn_to_str
+from .pgoutput import decode as decode_message
+from .pgoutput import lsn_to_int, lsn_to_str
 from .replication import check, connect, converter, current_position, describe_table
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "converter", "current_position", "decode", "describe_table"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "converter", "current_position", "describe_table"]
 
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it
@@ -31,7 +32,9 @@ TEXTS = LogTexts(
     kept_help="Postgres keeps its log until every replication has read it. This is what the one furthest behind needs.",
     stopped="Postgres keeps its log until you start it again.",
     removes="Removes the publication and replication slot from Postgres.",
-    keep="Otherwise Postgres keeps its log for it.")
+    keep="Otherwise Postgres keeps its log for it.",
+    sends="Postgres sends the new values, and only the key of a deleted row. The old values shown in \"before\" come from the copy.",
+    sends_rows="This table is replicated without a primary key, so Postgres sends the complete old row as well.")
 # A reader waits this long for its table lock. It could wait for ever otherwise: behind an ALTER TABLE that itself waits
 # for the check to end.
 READER_LOCK_WAIT_S = 10
@@ -149,9 +152,14 @@ def read_round(settings, conn, p, until: int, limit: int | None = None):
     afterwards, because that could happen just before the reading."""
     size = () if limit is None else (limit,)
     for lsn, raw in replication.read_round(conn, p.slot, p.publication, until, *size):
-        if (message := decode(raw)) is not None:
+        if (message := decode_message(raw)) is not None:
             yield lsn, message, raw
     _check_ours(conn, p)
+
+
+def decode(raw: bytes, description: bytes, operation: str):
+    """The message in these bytes. Postgres's messages say themselves what they are."""
+    return decode_message(raw)
 
 
 def confirm(settings, conn, p, position: int) -> None:

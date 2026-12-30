@@ -10,7 +10,8 @@ from ...cdc.history import Snapshot
 from ...connection.config import Settings
 from ...copies import lakehouse
 from ...formatting import counted, exact_time, local_time, plain, time_ago
-from ...sources import logs
+from ...sources import LABELS, logs
+from ..parts.copied_again import copied_again
 from ..parts.replication_picker import choose
 from ..parts.s3_login import show_s3_error
 from ..parts.utils import PAGE_VIEW_KEY, figures, page_buttons, show_error, table_with_button
@@ -60,7 +61,7 @@ def _manual_snapshot_form(settings: Settings) -> None:
         if not st.form_submit_button("Take snapshot", type="primary"):
             return
     try:
-        with st.spinner("Reading Postgres's log…"):
+        with st.spinner(f"Reading {LABELS[settings.kind]}'s log…"):
             snapshot = CDC(settings).snapshot(name)
     except Exception as error:
         show_error(error, settings)
@@ -77,17 +78,19 @@ def _summary(snapshots: list[Snapshot]) -> None:
             {"Kept": "Manual snapshots. Their data can be opened until you delete them."})
     page = st.session_state.setdefault(PAGE_KEY, 0)
     shown = snapshots[page * PER_PAGE:(page + 1) * PER_PAGE]
-    clicked = table_with_button([_table_row(s) for s in shown], "Details", key="snapshot_list")
+    with_copies = bool(copied_again(shown))
+    clicked = table_with_button([_table_row(s, with_copies) for s in shown], "Details", key="snapshot_list")
     if clicked is not None:
         _open(shown[clicked].id)
         st.rerun()
     page_buttons(PAGE_KEY, more=len(snapshots) > (page + 1) * PER_PAGE)
 
 
-def _table_row(snapshot: Snapshot) -> dict:
-    """One snapshot as a table row."""
+def _table_row(snapshot: Snapshot, with_copies: bool) -> dict:
+    """One snapshot as a table row. `with_copies`: also the tables that were copied again, because some of the list have any."""
     return {"#": snapshot.id, "name": snapshot.name or "—", "type": KINDS[snapshot.kind],
-            "taken at": local_time(snapshot.captured_at), "changes": snapshot.changes}
+            "taken at": local_time(snapshot.captured_at), "changes": snapshot.changes,
+            **({"copied again": ", ".join(copied_again([snapshot])) or "—"} if with_copies else {})}
 
 
 def _data_state(settings: Settings, snapshot: Snapshot) -> str:
@@ -114,6 +117,10 @@ def _snapshot_details(settings: Settings, snapshot: Snapshot, open_changes: Call
     figures({"Rows": f"{sum(t.rows for t in tables):,}", "Inserted": f"{sum(t.inserts for t in tables):,}",
              "Updated": f"{sum(t.updates for t in tables):,}", "Deleted": f"{sum(t.deletes for t in tables):,}"})
 
+    if again := copied_again([snapshot]):
+        st.caption(f"Copied again as a whole: {plain(', '.join(again))}. {LABELS[settings.kind]} may have changed rows there without "
+                   "logging it, so there can be more differences than the changes listed.")
+
     see_changes, delete, _ = st.columns([1, 1, 1])
     if see_changes.button("See its changes", disabled=not snapshot.changes, width="stretch"):
         open_changes(snapshot.id)
@@ -131,8 +138,9 @@ def _snapshot_details(settings: Settings, snapshot: Snapshot, open_changes: Call
 
 def _technical_details(settings: Settings, snapshot: Snapshot) -> None:
     """Exact time, position in the log, and the numbers per table."""
-    st.markdown(f"**Taken at:** {exact_time(snapshot.captured_at)}, by Postgres's clock  \n"
-                f"**Position in Postgres's log:** `{logs.of(settings).position_text(snapshot.position)}`. "
+    source = LABELS[settings.kind]
+    st.markdown(f"**Taken at:** {exact_time(snapshot.captured_at)}, by {source}'s clock  \n"
+                f"**Position in {source}'s log:** `{logs.of(settings).position_text(snapshot.position)}`. "
                 "Everything committed before it is included.  \n"
                 f"**Took:** {snapshot.seconds:.1f} s for {counted(snapshot.transactions, 'transaction')}")
     st.dataframe(pd.DataFrame([{

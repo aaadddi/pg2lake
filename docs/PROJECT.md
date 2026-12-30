@@ -319,6 +319,7 @@ These need a server, and are skipped without one:
 | `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
 | `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_app_mysql_replication.py` (the Replication page for MySQL: setup, settings, warnings, copying again after a confirmation) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
+| `test_app_mysql_history.py` (Snapshots, History and Changes for MySQL: a change's proof, tables copied again) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
 | `test_start_over.py` (copying all tables of a replication again, also after a failure) | `PG2LAKE_TEST_CDC_PG` |
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
 | `test_load_tpch_cli.py` (the questions of `scripts/load_tpch_cli.py`, a wrong password, no terminal, passwords never shown) | `PG2LAKE_TEST_PG` and `PG2LAKE_TEST_MYSQL`, for the two real loads |
@@ -413,7 +414,7 @@ names looked the same). The note now also holds the connection's id.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
-  replication from MySQL. Missing: the pages Snapshots, History and Changes, `verify`, and
+  replication from MySQL. Missing: `verify`, and
   starting by itself after a restart (K29).
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
 - **Doctor for Delta**, and automatic or scheduled maintenance.

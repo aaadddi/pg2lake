@@ -8,7 +8,6 @@ from test_app_history import go_to, metrics, open_page, text_of
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
 
 from pg2lake.cdc import change_log
-from pg2lake.connection.config import make_settings
 
 
 def listed(at):
@@ -78,8 +77,3 @@ def test_a_long_history_has_pages(src):  # noqa: F811
     click(at, "Older")
     seen += [r[2] for r in listed(at)]
     assert sorted(map(int, seen)) == list(range(1, 121)) and next(b for b in at.button if b.label == "Older").disabled
-
-
-def test_other_databases_say_so(tmp_path):
-    at = open_page(make_settings("mysql://me@localhost:1/x", schema="x", home=tmp_path, kind="mysql"), "history")
-    assert "Coming soon for MySQL" in text_of(at)

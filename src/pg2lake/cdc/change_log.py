@@ -29,12 +29,15 @@ MERGE_AT = 50                    # ...once a table has this many
 FILES_PER_READ = 32
 
 FIELDS = ("snapshot_id, operation, key, old_key, before, after, epoch_us(committed_at), commit_lsn, lsn, "
-          "transaction_id, number, raw_message")
+          "transaction_id, number, raw_message, description")
+# The files' rows. Those written before the descriptions were saved have no column for them.
+FILES = "(SELECT NULL::BLOB AS description WHERE false UNION ALL BY NAME SELECT * FROM read_parquet(?, union_by_name = true))"
 
 
 @dataclass(frozen=True)
 class Change:
-    """One change as shown to a user. `before` and `after` are {column: exact text or None}."""
+    """One change as shown to a user. `before` and `after` are {column: exact text or None}. `description` are the source's original
+    bytes that describe the table, None if they weren't saved."""
     table: str
     snapshot_id: int
     operation: str
@@ -48,6 +51,7 @@ class Change:
     transaction_id: int
     number: int
     raw_message: bytes
+    description: bytes | None = None
 
     @property
     def changed_columns(self) -> list[str]:
@@ -127,7 +131,7 @@ def write(con: duckdb.DuckDBPyConnection, path: Path, snapshot_id: int, batch: T
                         WHEN c.found THEN {copied_version} END AS before,
                    CASE WHEN a.position IS NOT NULL THEN {new_version} END AS after,
                    make_timestamptz(l.commit_time_us) AS committed_at,
-                   l.commit_lsn, l.lsn, l.transaction_id, l.number, l.raw_message
+                   l.commit_lsn, l.lsn, l.transaction_id, l.number, l.raw_message, l.description
             FROM log_input l
             LEFT JOIN after_versions a ON a.position = l.position
             LEFT JOIN after_versions p ON p.position = l.before_change
@@ -157,6 +161,7 @@ def _input_table(log: list[LoggedChange], layout: TableLayout) -> pa.Table:
         "transaction_id": pa.array([e.transaction_id for e in entries], pa.int64()),
         "number": pa.array([e.number for e in entries], pa.int64()),
         "raw_message": pa.array([e.raw for e in entries], pa.binary()),
+        "description": pa.array([e.description or None for e in entries], pa.binary()),       # the same in every row: takes no space
         "has_before_sent": pa.array([change.before_sent is not None for change in log], pa.bool_()),
         "has_after": pa.array([change.after is not None for change in log], pa.bool_()),
     }
@@ -274,7 +279,7 @@ def _read(settings, table, snapshot_id, operations, key, limit, since, until) ->
         for start in range(0, len(files), FILES_PER_READ):
             paths = [f.path for f in files[start:start + FILES_PER_READ]]
             rows = con.execute(
-                f"SELECT {FIELDS} FROM read_parquet(?) WHERE {' AND '.join(conditions)} "
+                f"SELECT {FIELDS} FROM {FILES} WHERE {' AND '.join(conditions)} "
                 "ORDER BY commit_lsn DESC, number DESC LIMIT ?", [paths, *values, limit - len(found)]).fetchall()
             found += [_to_change(table, row) for row in rows]
             if len(found) >= limit:
@@ -321,9 +326,11 @@ def explain_message(change: Change, kind: str = DEFAULT_KIND) -> dict:
     """The original message, decoded again from its stored bytes: {"message", "old", "new"}.
 
     `kind` is the source's. old and new are what it sent itself, by column. Shown next to `before` and `after`, which
-    also use the copy, this lets a reader check one against the other.
+    also use the copy, this lets a reader check one against the other. "message" is "" if what is needed to read it wasn't saved.
     """
-    message = logs.get(kind).decode(change.raw_message)
+    message = logs.get(kind).decode(change.raw_message, change.description or b"", change.operation)
+    if message is None:
+        return {"message": "", "old": None, "new": None}
     if isinstance(message, Truncate):
         return {"message": "TRUNCATE", "old": None, "new": None}
     columns = list((change.after or change.before or {}))
@@ -348,7 +355,7 @@ def merge_small_files(settings: Settings, table: str) -> None:
     path = folder(settings, table) / f"merged-{oldest.first_snapshot}-{newest.end_position}.parquet"
     destination = str(path).replace("'", "''")
     with connect_duckdb() as con:
-        con.execute("COPY (SELECT * FROM read_parquet(?) ORDER BY commit_lsn, number) "
+        con.execute("COPY (SELECT * FROM read_parquet(?, union_by_name = true) ORDER BY commit_lsn, number) "
                     f"TO '{destination}' (FORMAT parquet, COMPRESSION zstd)", [[f.path for f in small]])
     merged, _ = describe_file(table, path, newest.end_position)
     history.replace_change_files(settings.warehouse, small, merged)

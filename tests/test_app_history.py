@@ -155,10 +155,19 @@ def test_settings_are_saved(src, press):  # noqa: F811
     assert "Coming soon" in text_of(at)
 
 
-@pytest.mark.parametrize("path", ["snapshots", "history", "changes", "query", "benchmark"])
+@pytest.mark.parametrize("path", ["query", "benchmark"])
 def test_mysql_pages_say_coming_soon(tmp_path, path):
     settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
     assert "Coming soon for MySQL" in text_of(open_page(settings, path))
+
+
+@pytest.mark.parametrize("path, says", [("snapshots", "no snapshots yet"), ("history", "comes from the database's log"),
+                                        ("changes", "No changes have been captured")])
+def test_mysql_pages_before_replication(tmp_path, path, says):
+    """They are the same pages, also when nothing was set up yet."""
+    settings = make_settings("mysql://root@127.0.0.1:1", "x", schema="shop", home=tmp_path, kind="mysql")
+    text = text_of(open_page(settings, path))
+    assert says in text and "Coming soon" not in text
 
 
 def test_the_replication_page_without_the_mysql_packages(tmp_path, monkeypatch):

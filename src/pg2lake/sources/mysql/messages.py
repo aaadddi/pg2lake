@@ -24,7 +24,8 @@ _NUMBER_OF = {
 
 def read(folder: Path, schema: str, p, until: int, limit: int | None = None):
     """(position, message, original bytes) of the transactions after `p.position`, up to `until`. Ends after the transaction in
-    which `limit` changes are reached. LogBroken for what can't be repeated in a copy."""
+    which `limit` changes are reached. LogBroken for what can't be repeated in a copy. The bytes of a changed row are the row only,
+    without the event it came in. Those of a Relation are what is needed to read them (row_values.describe)."""
     ids = {table: n for n, table in enumerate(p.tables)}
     said, count, description, decoder, finder = set(), 0, None, None, cascades.Finder(p.cascades)
     for head, end, events in spool.transactions(folder, p.position, until):
@@ -51,7 +52,7 @@ def read(folder: Path, schema: str, p, until: int, limit: int | None = None):
                     held = []
                 found = _of_statement(sql, binlog.database(event), binlog.sql_mode(event), schema, p, ids)
             elif event.kind in binlog.ROWS or event.kind == binlog.TABLE_MAP:
-                found = _of_rows(decoder.event(raw), raw, p, ids, finder)
+                found = _of_rows(decoder.event(raw), raw, bytes.fromhex(description), p, ids, finder)
             elif event.kind == binlog.NOTE:
                 found = _out_of_date(cascades.read_note(raw), schema, ids, finder)
             else:
@@ -63,10 +64,11 @@ def read(folder: Path, schema: str, p, until: int, limit: int | None = None):
                 continue
             for at, message, original in released:
                 if isinstance(message, (OutOfDate, Relation)):         # once is enough: in a transaction, and in a round
-                    seen = said if isinstance(message, Relation) else warned
-                    if message in seen:
+                    seen, what = ((said, (message, original and row_values.columns_in(original))) if isinstance(message, Relation)
+                                  else (warned, message))
+                    if what in seen:
                         continue
-                    seen.add(message)
+                    seen.add(what)
                 else:
                     count += 1
                 yield at, message, original
@@ -81,13 +83,14 @@ def _place(before: int, event: binlog.Event) -> int:
     return (ends if ends >= before else ends + _LOW + 1) - event.size
 
 
-def _of_rows(event, raw: bytes, p, ids: dict[str, int], finder: cascades.Finder):
-    """The changes in an event with rows, or the description of a table before them. Then what they may have changed elsewhere."""
+def _of_rows(event, raw: bytes, file_start: bytes, p, ids: dict[str, int], finder: cascades.Finder):
+    """The changes in an event with rows, or the description of a table before them. Then what they may have changed elsewhere.
+    `file_start` is the event at the start of the binlog file."""
     if event.table not in ids:
         return
     n = ids[event.table]
     if raw[4] == binlog.TABLE_MAP:
-        yield Relation(n, event.schema, event.table, _columns(event, p)), event.packet.packet.get_all_data()[1:]
+        yield Relation(n, event.schema, event.table, _columns(event, p)), row_values.describe(file_start, raw)
         return
     parent, names, hits = (event.schema, event.table), [c.name for c in event.columns], set()
     needs_rows = finder.needs_rows(parent, raw)

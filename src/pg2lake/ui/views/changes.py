@@ -15,6 +15,7 @@ from ...cdc import change_log, history
 from ...cdc.change_log import Change
 from ...connection.config import Settings
 from ...formatting import PERIODS, period_start, time_ago
+from ..parts import copied_again
 from ..parts.charts import series_colors
 from ..parts.replication_picker import choose
 from ..parts.utils import PAGE_VIEW_KEY, figures, table_with_button
@@ -35,6 +36,7 @@ def render(settings: Settings) -> None:
     if not tables:
         st.info("No changes have been captured yet. They appear here after a snapshot finds some.")
         return
+    copied_again.note(settings)
     if (filters := st.session_state.pop(REQUEST_KEY, None)) is not None:
         change_list.set_filters(**filters)
         st.session_state[PAGE_VIEW_KEY] = LIST

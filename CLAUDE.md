@@ -197,8 +197,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Its messages never forecast when the disk is full or the log deleted (user's decision).
 - MySQL replication (2026-12-29): `logs.LOGS["mysql"]`, `cdc init|run|...` from the CLI and Python. `messages.py` turns the spool into `changes.py` messages,
   `statements.py` says what an SQL statement does (unknown → stop). `CDC.start` holds `source.collecting()` all the time, `_run` starts one itself if
-  none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. Not built: the pages,
-  `present_moment` (verify). The UI still hides replication for MySQL (`LIVE_QUERY_KINDS`).
+  none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. Not built:
+  `present_moment` (verify).
 - Recovery after a restart (2026-12-30): `state.interrupted` = the `cdc-running` file is there, no stop was requested, nothing runs. SIGTERM is
   the system (`CDC.stop(by_system=True)`), SIGINT and the stop file are the user. `cdc/recovery.py` + `ui/views/recovery.py` (home page). Each log
   module has `check_restart`. Never copy tables again there. Starting at boot is #90, design first.
@@ -220,8 +220,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   (user's decision). Tests: `tests/test_mysql_cascades.py`; compare after every stop, because a later copy hides a missed mark.
 - Replication page for every source (2026-12-30): the user wants one interface, so the same four numbers and sections for MySQL as for Postgres. Where they
   differ: `TEXTS` (`changes.LogTexts`), `SAVES_LOG`, `LOGS_ALL_CHANGES` of the log module; never `if kind ==`. `CDC.start_over` copies all tables again
-  (`main.NeedsNewCopy`, its `reason` is saved in `last_error`); only after the user confirmed (`ui/views/replication_copy_again.py`). Snapshots, History and
-  Changes for MySQL are the next pull request. Tests: `tests/test_app_mysql_replication.py`, `tests/test_start_over.py`.
+  (`main.NeedsNewCopy`, its `reason` is saved in `last_error`); only after the user confirmed (`ui/views/replication_copy_again.py`). Tests:
+  `tests/test_app_mysql_replication.py`, `tests/test_start_over.py`.
+- Snapshots, History and Changes for every source (2026-12-30): a change's proof is decoded again from its stored bytes with `logs.get(kind).decode(raw,
+  description, operation)`. MySQL's bytes of one row need `row_values.describe`, saved in the change log's column `description` (older files don't have it:
+  read them through `change_log.FILES`). Rows that a foreign key changed are in no list: `ui/parts/copied_again.py` says so. Tests: `tests/test_app_mysql_history.py`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

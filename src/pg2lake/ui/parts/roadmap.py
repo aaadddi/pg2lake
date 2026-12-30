@@ -16,9 +16,6 @@ COMING_SOON = {
         ("Schema changes", "Follow added columns without a new first snapshot."),
         ("More tables", "Add a table without starting over, and replicate partitioned tables."),
     ],
-    "snapshots": [("MySQL", "Take snapshots of a MySQL database's changes.")],
-    "changes": [("MySQL", "Read changes from a MySQL database's log.")],
-    "history": [("MySQL", "Follow the changes in a MySQL database.")],
     "query": [("MySQL", "Run queries on a live MySQL database next to its copies.")],
     "benchmark": [
         ("Layout benchmark", "Compare a plain export with pg2lake's file layout."),
@@ -49,4 +46,4 @@ def show_coming_soon_page(title: str, source: str) -> None:
     st.title(title)
     with st.container(border=True):
         st.markdown(f"**Coming soon for {source}**")
-        st.caption(f"{title} works with Postgres for now. Tables, Replication, Convert, Storage and Doctor work with {source} today.")
+        st.caption(f"{title} works with Postgres for now. The other pages work with {source} today.")

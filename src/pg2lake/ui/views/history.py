@@ -12,6 +12,7 @@ from ...cdc import change_log, history, state
 from ...cdc.change_log import Change
 from ...connection.config import Settings
 from ...formatting import PERIODS, local_time, period_start, shorten, time_ago
+from ..parts import copied_again
 from ..parts.replication_picker import choose
 from ..parts.utils import figures, page_buttons, table_with_button
 from . import change_details
@@ -32,8 +33,9 @@ def render(settings: Settings, open_replication) -> None:
         _nothing_yet(settings, open_replication)
         return
     newest = history.snapshots(settings.warehouse, 1)
-    st.caption("Every change in the replicated tables, from the database's own log" + (
+    st.caption("Changes in the replicated tables, from the database's own log" + (
         f". Last captured {time_ago(newest[0].captured_at)}: later changes appear after the next snapshot." if newest else "."))
+    copied_again.note(settings)
     if request := st.session_state.pop(ROW_REQUEST, None):
         st.session_state.update(history_table=request[0], history_key=request[1], history_period="All",
                                 history_kinds=[], **{PAGE_KEY: 0})

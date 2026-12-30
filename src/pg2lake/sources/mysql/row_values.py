@@ -16,7 +16,9 @@ from pymysqlreplication.packet import BinLogPacketWrapper
 from pymysqlreplication.row_event import DeleteRowsEvent, TableMapEvent, UpdateRowsEvent, WriteRowsEvent
 
 from . import json_binary
+from .binlog import HEADER
 
+_HEADER = HEADER.size
 ROW_EVENTS = [WriteRowsEvent, UpdateRowsEvent, DeleteRowsEvent]
 
 # MySQL's character sets that Python reads the same way: each letter was compared.
@@ -75,6 +77,40 @@ class Decoder:
         if isinstance(found, TableMapEvent):
             self._tables[found.table_id] = found.get_table()
         return found
+
+
+def describe(file_start: bytes, table_map: bytes) -> bytes:
+    """What decode_row needs to know about a table, as MySQL sent it: the event at the start of the binlog file, and the description
+    of the table."""
+    return len(file_start).to_bytes(4, "little") + file_start + table_map
+
+
+def _described(description: bytes) -> tuple[bytes, bytes]:
+    """The two events in a description."""
+    end = 4 + int.from_bytes(description[:4], "little")
+    return description[4:end], description[end:]
+
+
+def columns_in(description: bytes) -> bytes:
+    """The part of a description that is the same as long as the table's columns are: without times, places and the table's number."""
+    file_start, table_map = _described(description)
+    return table_map[_HEADER + 6:len(table_map) - 4 * (file_start[-5] == 1)]
+
+
+def decode_row(original: bytes, description: bytes, operation: str) -> tuple[list | None, list | None]:
+    """(old, new) from the bytes of one row (see rows_with_bytes): it is put in an event of its own and read like any other."""
+    file_start, table_map = _described(description)
+    decoder = Decoder(file_start)
+    columns = len(decoder.event(table_map).get_table().columns)
+    kind, images = {"insert": (30, 1), "update": (31, 2), "delete": (32, 1)}[operation]
+    count = bytes([columns]) if columns < 251 else b"\xfc" + columns.to_bytes(2, "little")
+    body = (table_map[_HEADER:_HEADER + 6] + b"\0\0" + b"\2\0" + count + b"\xff" * ((columns + 7) // 8 * images) + original
+            + b"\0" * (4 * (file_start[-5] == 1)))                                       # room for a checksum, which nobody looks at
+    event = decoder.event(HEADER.pack(0, kind, 0, _HEADER + len(body), 0, 0) + body)
+    (old, new, again), = rows_with_bytes(event)
+    if again != original:
+        raise ValueError("The saved bytes of this row don't fit the table's columns")
+    return old, new
 
 
 def read_rows(event):

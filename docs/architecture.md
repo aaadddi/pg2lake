@@ -85,6 +85,7 @@ stay at the top.
 | `ui/views/recovery.py` | On the home page: interrupted replications, their passwords, and what became of each. |
 | `ui/views/replication.py`, `replication_setup.py`, `replication_move.py` | Its Replication page: the list, and one replication's status, schedule and log; the setup steps; and moving to another folder. |
 | `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
+| `ui/parts/copied_again.py` | Which tables were copied again as a whole, so that the lists of changes aren't complete for them. |
 | `ui/parts/replication_picker.py` | The "Replication" field of the History, Snapshots and Changes pages. |
 | `ui/views/tables.py`, `ui/views/table_query.py` | Its Tables page: every table, one table's columns, rows and copies, one copy's details; and the query field with the comparison. |
 | `ui/views/history.py` | Its History page: the change log as a timeline, with filters. |
@@ -119,7 +120,8 @@ a module provides. Changes arrive as the messages of `sources/changes.py`, and p
 turns into text. There are two: `sources/postgres/log.py`, on top of `replication.py` (SQL) and `pgoutput.py` (message format), and
 `sources/mysql/log.py`, on top of `collector.py` (saves the log here) and `messages.py` (turns it into messages). `tests/test_cdc_logs.py` fails if other code reaches into the folder of one source. 
 The Replication page is the same for every kind of source: where they differ, it shows the words of the module's `TEXTS`, and asks for settings by
-`SAVES_LOG` and `LOGS_ALL_CHANGES`, never by the name of the kind. The pages Snapshots, History and Changes still speak of Postgres.
+`SAVES_LOG` and `LOGS_ALL_CHANGES`, never by the name of the kind. The same goes for Snapshots, History and Changes. A log module's `decode` reads the stored
+bytes of a change again, for its log entry.
 
 ### Interface pattern
 
