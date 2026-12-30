@@ -182,6 +182,8 @@ def test_the_notice_after_an_update_of_pg2lake(tmp_path):
     assert "Not everything is listed for parts:" in text_of(open_page(settings, "history"))
     assert history.copied_again(settings.warehouse) == {"parts": 1000.0} and history.snapshot(settings.warehouse, saved.id) == saved
     history.forget_copied_again(settings.warehouse, 2000)
+    with history._database(settings.warehouse) as con:
+        history._create_copied_again(con)                           # a process that saw it missing, but was slower
     assert not history.copied_again(settings.warehouse)
 
 
