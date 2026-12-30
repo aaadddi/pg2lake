@@ -26,6 +26,16 @@ def test_the_command_line_shows_warnings(cdc, capsys, tmp_path):
     assert lines[1] == "  ⚠ the log is kept for 3 days" and lines[-1] == "  ⚠ b may be out of date" and len(lines) == 5
 
 
+@pytest.mark.parametrize("given", [{}, {"url": "postgresql://me:secret@db/x"}, {"ask_password": True}, {"schema": "shop"}, {"home": "x"}])
+def test_the_next_command_mentions_connection_options(capsys, given):
+    """Without them it could ask another database, or fail to log in. They aren't repeated, because an address can have a password."""
+    cdc = SimpleNamespace(setup_sql=lambda tables, publication: (["GRANT ...;"], "p"))
+    args = {"tables": ["a"], "publication": "p", "url": None, "ask_password": False, "schema": None, "home": None} | given
+    cdc_actions._print_setup_sql(cdc, SimpleNamespace(**args))
+    out = capsys.readouterr().out
+    assert ("same connection options" in out) == bool(given) and "pg2lake cdc check a --publication p" in out and "secret" not in out
+
+
 @pytest.mark.parametrize("chosen, expected", [(["a"], 1), (["a", "b"], 2)])
 def test_the_page_shows_warnings(cdc, monkeypatch, tmp_path, chosen, expected):
     """Those of the server always, those of a table only when it is chosen."""
