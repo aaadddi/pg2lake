@@ -10,7 +10,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from ...connection.duck import connect_with_source
-from ..changes import LogBroken, LogStatus, LogTexts, ReadElsewhere
+from ..changes import LogBroken, LogStatus, LogTexts, Present, ReadElsewhere
 from . import replication
 from .pgoutput import decode as decode_message
 from .pgoutput import lsn_to_int, lsn_to_str
@@ -202,7 +202,7 @@ def present_moment(settings, table: str, left):
               replication.temporary_slot(settings, left()) as (position, snapshot)):
             name = held.enter_context(replication.hold_snapshot(settings, snapshot, table))
         options = f"{conninfo_to_dict(settings.dsn).get('options') or ''} -c lock_timeout={READER_LOCK_WAIT_S}s"
-        yield position, name, make_conninfo(settings.dsn, options=options.strip())
+        yield Present(position, make_conninfo(settings.dsn, options=options.strip()), snapshot=name)
 
 
 def adopt(con, snapshot: str) -> None:

@@ -325,8 +325,8 @@ def open_copy(con: duckdb.DuckDBPyConnection, settings: Settings, target: str, t
 
 
 def connect_all(settings: Settings, problems: dict | None = None, only: str | None = None,
-                pinned: dict[str, str] | None = None, wanted: set[str] | None = None, waiting: set | None = None
-                ) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
+                pinned: dict[str, str] | None = None, wanted: set[str] | None = None, waiting: set | None = None,
+                con: duckdb.DuckDBPyConnection | None = None) -> tuple[duckdb.DuckDBPyConnection, dict[str, list[str]]]:
     """One DuckDB connection that can read every converted dataset.
 
     Each target gets a schema with views named like the Postgres tables:
@@ -342,12 +342,13 @@ def connect_all(settings: Settings, problems: dict | None = None, only: str | No
     Run the same unqualified SQL against a target with `SET search_path = '<target>'`.
     Never put a table's views in `main`: DuckDB always looks there too, so a query on a target without the
     table would read that copy instead of failing.
+    `con` is a connection to use instead of a new one.
     Query this connection directly, not through cursors: ORC and Arrow IPC are pyarrow
     datasets registered on this connection only.
     Returns (connection, {target: [tables]}).
     """
     problems = {} if problems is None else problems
-    con = connect_duckdb()
+    con = con or connect_duckdb()
     targets: dict[str, list[str]] = {}
     for target, table, place in _every_copy(settings, only):
         if wanted is not None and target not in wanted:

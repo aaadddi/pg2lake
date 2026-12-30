@@ -65,7 +65,8 @@ class RowCheck:
     """One source table, hashed once, to check any number of copies against. A context manager.
 
     It opens its own DuckDB connection with only this table's copies, so it never touches the
-    connections the query engines (or another UI session) are using.
+    connections the query engines (or another UI session) are using. Unless the moment has the only one that shows the source
+    then: that is used, and an error in it means that the source can't be read any more.
     """
 
     def __init__(self, settings: Settings, table: str, moment=None, targets: set[str] | None = None):
@@ -73,11 +74,18 @@ class RowCheck:
         `targets` are the copies that will be checked (default: all): no other is opened."""
         self.settings, self.table, self.moment = moment.settings if moment else settings, table, moment
         self.problems: dict[str, str] = {}
-        self.con, self.targets = connect_all(settings, self.problems, only=table, pinned=moment and {moment.target: moment.metadata},
-                                              wanted=targets)
+        self._copies = dict(settings=settings, problems=self.problems, only=table, pinned=moment and {moment.target: moment.metadata},
+                            wanted=targets)
+        if moment and moment.con:
+            # A copy that can't be opened may end the transaction that shows the source. So those are found with another connection.
+            con, targets = connect_all(**self._copies)
+            con.close()
+            self._copies["wanted"] = set(targets)
+        self.con, self.targets = connect_all(**self._copies, con=moment and moment.con)
         try:
-            sources.attach(self.con, self.settings)
-            self._adopt_snapshot()
+            if not (moment and moment.con):
+                sources.attach(self.con, self.settings)
+                self._adopt_snapshot()
             src = f"src.{_quote(settings.schema)}.{_quote(table)}"
             convert, _ = portable_columns(self.con, src, dict(sources.columns(settings, table)))
             self.source = f"({source_query(src, None, 'month', None, convert)})"
@@ -106,6 +114,16 @@ class RowCheck:
 
             logs.of(self.settings).adopt(self.con, self.moment.snapshot)
 
+    def _after_error(self) -> None:
+        """An error ends the transaction, and the next copy needs one. If only this one showed the source, the rest is compared with what
+        was read before: its rows were counted and hashed already."""
+        if self.moment and self.moment.con:
+            self.source = ""
+            self.con, self.targets = connect_all(**self._copies)
+        elif self.moment:
+            self.con.execute("ROLLBACK")
+            self._adopt_snapshot()
+
     def check(self, target: str) -> tuple[str, str, str]:
         """(MATCHED, OUTDATED, DIFFERENT or FAILED, why, example of rows that differ): does `target`'s copy hold exactly the source's
         rows? Never raises."""
@@ -118,13 +136,13 @@ class RowCheck:
             status, reason = self._what_changed(target)
             return status, f"{reason} {message}".lstrip(), example
         except Exception as e:
-            if self.moment:                       # an error can end the transaction, and the next copy needs one
-                self.con.execute("ROLLBACK")
-                self._adopt_snapshot()
+            self._after_error()
             return FAILED, redact(f"row check failed: {type(e).__name__}: {e}", self.settings.dsn, self.settings.kind), ""
 
     def _what_changed(self, target: str) -> tuple[str, str]:
         """For a copy that isn't like the source: (OUTDATED or DIFFERENT, which of the two changed)."""
+        if self.moment and target == self.moment.target and self.moment.unlogged:
+            return OUTDATED, f"{self.moment.unlogged} If it still differs after that, the copy is wrong."
         written, made_at = fingerprint.of_copy(self.settings, self.table, target)
         if written is None:
             return DIFFERENT, ("" if not made_at else
@@ -150,6 +168,9 @@ class RowCheck:
 
     def _explain(self, copy: str, exprs: list[str], rows: int) -> tuple[str, str]:
         """How many rows differ, and one from each side (sorted, so they usually pair up)."""
+        if not self.source:
+            return (f"{self.rows:,} rows in the source, {rows:,} in the copy, and they aren't the same. Which ones can't be shown after the "
+                    "error with another copy: check this one alone."), ""
         names = [_quote(c) for c, _ in self.columns]
         typed = ", ".join(f"{e} AS {n}" for e, n in zip(exprs, names))
         h = row_hash(names)

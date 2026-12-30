@@ -317,6 +317,7 @@ These need a server, and are skipped without one:
 | `test_cdc_new_files.py` (a write that fails leaves no data files, also none that were written at the same time) | Nothing |
 | `test_mysql_collector.py` (saving MySQL's log: killed and cut off at random, silent connections, a deleted, reset or shortened log, a full disk, large transactions) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
+| `test_mysql_verify.py` (`verify` on tables replicated from MySQL, while an application writes) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
 | `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_app_mysql_replication.py` (the Replication page for MySQL: setup, settings, warnings, copying again after a confirmation) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_app_mysql_history.py` (Snapshots, History and Changes for MySQL: a change's proof, tables copied again) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
@@ -414,8 +415,7 @@ names looked the same). The note now also holds the connection's id.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
-  replication from MySQL. Missing: `verify`, and
-  starting by itself after a restart (K29).
+  replication from MySQL. Missing: starting by itself after a restart (K29).
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
 - **Doctor for Delta**, and automatic or scheduled maintenance.
 - A full type-mapping report.

@@ -197,8 +197,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Its messages never forecast when the disk is full or the log deleted (user's decision).
 - MySQL replication (2026-12-29): `logs.LOGS["mysql"]`, `cdc init|run|...` from the CLI and Python. `messages.py` turns the spool into `changes.py` messages,
   `statements.py` says what an SQL statement does (unknown → stop). `CDC.start` holds `source.collecting()` all the time, `_run` starts one itself if
-  none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. Not built:
-  `present_moment` (verify).
+  none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. `verify`: see 2026-12-30 below.
 - Recovery after a restart (2026-12-30): `state.interrupted` = the `cdc-running` file is there, no stop was requested, nothing runs. SIGTERM is
   the system (`CDC.stop(by_system=True)`), SIGINT and the stop file are the user. `cdc/recovery.py` + `ui/views/recovery.py` (home page). Each log
   module has `check_restart`. Never copy tables again there. Starting at boot is #90, design first.
@@ -225,6 +224,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Snapshots, History and Changes for every source (2026-12-30): a change's proof is decoded again from its stored bytes with `logs.get(kind).decode(raw,
   description, operation)`. MySQL's bytes of one row need `row_values.describe`, saved in the change log's column `description` (older files don't have it:
   read them through `change_log.FILES`). Rows that a foreign key changed are in no list: `ui/parts/copied_again.py` says so. Tests: `tests/test_app_mysql_history.py`.
+- `verify` for replicated MySQL tables (2026-12-30): `changes.Present`. Postgres's snapshot has a name that others adopt; MySQL's is only in the DuckDB
+  connection `Present.con`, so `RowCheck` opens the copies there, and nothing may use `con.cursor()` on it (another session shows live data: a real bug the
+  tests found). The table is locked for ~1 ms: without a lock nearly every position was wrong. `Moment.unlogged` turns a difference into `outdated`.
+  Tests: `tests/test_mysql_verify.py`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

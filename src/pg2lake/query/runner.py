@@ -300,7 +300,8 @@ def _verify(settings: Settings, engines: dict[str, Engine], table: str, keys: li
                                snapshot=moment.snapshot if moment else "")
         else:
             cols = [(c, fingerprint_type(t)) for c, t in check.columns]
-            ref = run_lakehouse(check.con, verify_sql(cols, f"{check.source} AS s"), runs=1)
+            # With a target it runs on check.con itself: another session would show the source as it is now, not at the moment.
+            ref = run_lakehouse(check.con, verify_sql(cols, f"{check.source} AS s"), runs=1, target="main")
         sql = verify_sql(cols, _quote(table))
         for key in keys:
             engine, target = split_key(key)
