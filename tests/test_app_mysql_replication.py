@@ -4,6 +4,7 @@
 import shlex
 import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -216,6 +217,45 @@ def test_a_schedule_that_is_busy(db, monkeypatch, stopped_before):
             assert busy.is_alive()
     finally:
         going_on.set(), db.cdc.stop(), busy.join(30)
+
+
+@needs_mysql
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_a_schedule_that_ends_slowly(db, monkeypatch, withdrawn):
+    """It has seen the request, and saving the log takes long to end. If the request is withdrawn meanwhile, it goes on."""
+    from pg2lake.cdc import background
+
+    s = db.settings
+    db.cdc.init(["orders"], every_s=1)
+    ending, may_end, saving = threading.Event(), threading.Event(), CDC._saving
+
+    @contextmanager
+    def slowly(self, on_run):
+        """_saving, whose end takes until `may_end`."""
+        with saving(self, on_run) as found:
+            yield found
+            ending.set()
+            may_end.wait(60)
+
+    monkeypatch.setattr(CDC, "_saving", slowly)
+    schedule = threading.Thread(target=db.cdc.start)
+    schedule.start()
+    try:
+        until(lambda: state.load(s.warehouse).last_run)
+        assert not background.stop(s, 1) and ending.wait(30)
+        if withdrawn:
+            background.withdraw_stop(s)                          # returns although it is still ending
+        before = state.load(s.warehouse).last_run["at"]
+        db.execute("INSERT INTO orders VALUES (77, 7)")
+        may_end.set()
+        if withdrawn:
+            until(lambda: state.load(s.warehouse).last_run["at"] > before and copied(s, "orders") == rows_of(db, "orders"))
+            assert schedule.is_alive() and state.runner_active(s.warehouse)
+        else:
+            schedule.join(20)
+            assert not schedule.is_alive() and not state.interrupted(s.warehouse)
+    finally:
+        may_end.set(), db.cdc.stop(), schedule.join(30)
 
 
 @needs_mysql

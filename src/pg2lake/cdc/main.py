@@ -723,6 +723,9 @@ class CDC:
             state.mark_running(warehouse)
             try:
                 self._repeat(on_run)
+                while not self._stopping():               # the request was withdrawn while this was ending: background.withdraw_stop
+                    self.logger.info("the stop was withdrawn")
+                    self._repeat(on_run)
             finally:
                 if not self._by_system or state.stop_requested(warehouse):
                     state.clear_running(warehouse)

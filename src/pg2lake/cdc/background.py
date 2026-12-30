@@ -70,12 +70,12 @@ def stop(settings: Settings, timeout_s: float = STOP_TIMEOUT_S) -> bool:
 
 
 def withdraw_stop(settings: Settings) -> None:
-    """After a stop() that returned False: let the scheduled run go on after all. If it saw the request at the last moment, it ends,
-    and is started again."""
+    """After a stop() that returned False: let the scheduled run go on after all. If it has seen the request and is ending, which can
+    take long, it notices at the end that there is none any more (CDC.start). Only if it was past that is it started again here."""
     state.clear_stop_request(settings.warehouse)
     deadline = time.monotonic() + WITHDRAW_TIMEOUT_S
     while state.runner_active(settings.warehouse):
-        if time.monotonic() > deadline:                 # it is still at its capture, so it hasn't seen the request
+        if time.monotonic() > deadline:                 # from here on, it goes on by itself
             return
         time.sleep(0.2)
     start(settings)
