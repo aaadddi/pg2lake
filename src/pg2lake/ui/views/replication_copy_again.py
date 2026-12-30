@@ -18,7 +18,7 @@ def reason(pipeline: state.Pipeline, now: dict | None) -> str:
     """Why the tables have to be copied again, or "" if they don't. `now` is CDC.status(), if the source could be asked."""
     if now and now["read_elsewhere"]:                    # a new copy here would end the other one's replication
         return ""
-    return (now or {}).get("why_lost") or (pipeline.last_error or {}).get("reason", "")
+    return (now or {}).get("why_lost") or pipeline.needs_new_copy
 
 
 def section(settings: Settings, pipeline: state.Pipeline, why: str) -> None:

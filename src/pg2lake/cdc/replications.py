@@ -75,7 +75,7 @@ def listing(settings: Settings) -> tuple[list[Replication], str]:
         if now and now.is_behind(log.confirmed):
             status = ELSEWHERE
         elif p.state != "replicating":
-            status = UNFINISHED
+            status = FAILED if p.needs_new_copy and not state.locked(found[name].warehouse) else UNFINISHED
         elif not problem and log.lost:
             status = LOST
         elif state.interrupted(found[name].warehouse):          # first: an error from while the computer shut down explains nothing

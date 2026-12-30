@@ -147,26 +147,30 @@ class CDC:
         tables completely. Returns rows per table. The schedule must be stopped.
 
         The present copies are replaced at the end, and with them the rows of earlier snapshots; the lists of snapshots and changes
-        stay. If it fails, the replication is still there, to try again."""
-        p = self._pipeline()
-        return self._init(p.tables, p.format, p.destination, p.folder, p.every_s, p.retention_s, p.history_s, self._file_size(p.tables),
-                          True, p.log_limit if self.source.SAVES_LOG else None,
-                          None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, again=True)
+        stay. If it fails or is killed, the replication is still there, to try again."""
+        s = self.settings
+        with _s3_explained(), state.lock(s.warehouse), self.source.connect(s) as conn:
+            self._can_start_over(conn)
+            p = state.load(s.warehouse)                # only now: finishing a move changes its folder and interval
+            return self._init(p.tables, p.format, p.destination, p.folder, p.every_s, p.retention_s, p.history_s, self._file_size(p), True,
+                              p.log_limit if self.source.SAVES_LOG else None,
+                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, again=conn)
 
-    def _file_size(self, tables: list[str]) -> str | None:
-        """The target file size the tables were made with. None, for the default, if none of them is there."""
+    def _file_size(self, p: state.Pipeline) -> str | None:
+        """The target file size of the tables, else the one they were set up with. None, for the default, if neither is known."""
         with _s3_explained():
-            for t in tables:
+            for t in p.tables:
                 try:
                     return f"{iceberg.target_bytes(self.settings, t)}B"
-                except (NoSuchTableError, FileNotFoundError):
+                except (NoSuchTableError, FileNotFoundError, KeyError):         # KeyError: its copy failed before this was saved
                     pass
-        return None
+        return f"{p.target_bytes}B" if p.target_bytes else None
 
     def _init(self, tables: list[str], format: str, destination: str, folder: str, every_s: float | None, retention_s: float,
               history_s: float, target_file_size: str | None, replace: bool, log_limit: int | None,
-              copy_again_s: float | None, again: bool = False) -> dict[str, int]:
-        """init, without removing a new workspace after a failure. `again`: in place of the replication that is there."""
+              copy_again_s: float | None, again=None) -> dict[str, int]:
+        """init, without removing a new workspace after a failure. `again`: in place of the replication that is there. It is then the
+        connection to the source, and the caller holds state.lock and has checked _can_start_over."""
         from ..copies import catalog
 
         s, tables = self.settings, list(dict.fromkeys(tables))
@@ -191,17 +195,16 @@ class CDC:
         target_bytes = parse_size(target_file_size)
         root = resolve_folder(s, folder)
 
-        with _s3_explained(), state.lock(s.warehouse), self.source.connect(s) as conn:
-            if again:
-                self._can_start_over(conn)
+        with (_s3_explained(), nullcontext() if again else state.lock(s.warehouse),
+              nullcontext(again) if again else self.source.connect(s) as conn):
             old = state.load(s.warehouse)
             if old and old.state == "replicating" and not again:
                 raise CDCError(f"The replication {self.name} is already set up for {', '.join(old.tables)}. "
                                f"Run `{self.command('drop')}` first to change the tables, or give the new one a name of its "
                                "own (--replication NAME).")
-            if old and not again:                     # a first snapshot that was killed
+            if old and old.state != "replicating":    # a copy that was killed
                 self.check_newest(conn)
-                self._undo(conn, old)
+                self._undo(conn, old, not again)
             if failed := [c for c in self.source.check(conn, s.schema, tables) if not c.ok and not (again and c.freed_by_removal)]:
                 raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed))
             exist = sorted(set(tables) & set(list_tables(s)))
@@ -218,13 +221,16 @@ class CDC:
             p = state.Pipeline(columns={t.name: t.columns for t in found},
                                types={t.name: t.types for t in found}, keys={t.name: t.keys for t in found},
                                format=format, destination=destination, folder=str(root), every_s=every_s, retention_s=retention_s,
-                               history_s=history_s)
+                               history_s=history_s, target_bytes=target_bytes)
             p.log_limit = log_limit or p.log_limit
             p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
             try:
                 began = time.perf_counter()
-                if again:
-                    self._undo(conn, old)
+                if again:                             # whichever of the two plans a kill leaves, start_over can go on from it
+                    unfinished = NeedsNewCopy("Copying the tables again wasn't finished", self._start_over())
+                    old.last_error = p.last_error = self._saved_error(unfinished)
+                    state.save(s.warehouse, old)
+                    self._undo(conn, old, False)
                 with state.setup_lock(project.warehouse):
                     self.source.plan(conn, s.schema, p, self._name(), self._other_plans())
                     p.cascades, _ = self.source.unlogged(s, conn, p)
@@ -241,22 +247,27 @@ class CDC:
                     iceberg.upload_snapshots(s, tables, root)
                 for t in tables:
                     iceberg.create_table(s, t, root, position, target_bytes, keep_versions=metadata_to_keep(p.every_s, p.retention_s))
-                p.state, p.position = "replicating", position
+                p.state, p.position, p.last_error = "replicating", position, None
                 state.save(s.warehouse, p)
                 record_first_snapshot(s, rows, captured_at, position, time.perf_counter() - began)
             except BaseException as e:
-                self._undo(conn, p)
+                undone = self._undone(conn, p, not again)
                 if again:                             # still there, but only to be copied again
                     why = str(e).rstrip(".") or type(e).__name__
-                    old.last_error = self._saved_error(NeedsNewCopy(f"Copying the tables again failed: {why}", self._start_over()))
-                    state.save(s.warehouse, old)
-                for warehouse in claimed:
+                    left = old if undone else state.load(s.warehouse) or old          # what couldn't be undone is in the saved plan
+                    left.last_error = self._saved_error(NeedsNewCopy(f"Copying the tables again failed: {why}", self._start_over()))
+                    state.save(s.warehouse, left)
+                for warehouse in claimed if undone else ():       # a plan that is still there needs its folder
                     catalog.release(warehouse)
                 raise
         return rows
 
     def _can_start_over(self, conn) -> None:
-        """Refuse while something still works with the present copies. The caller holds state.lock."""
+        """Refuse if there is nothing to copy again, or while something still works with the present copies. The caller holds
+        state.lock."""
+        p = state.load(self.settings.warehouse)
+        if p is None or not p.needs_new_copy:
+            self._pipeline()
         if state.runner_active(self.settings.warehouse):
             raise CDCError("The schedule is still running. Stop it first")
         if move_record.active(self.settings.warehouse):
@@ -292,15 +303,25 @@ class CDC:
         return [p for s in workspaces.every(self.settings).values()
                 if s.warehouse != self.settings.warehouse and (p := state.load(s.warehouse))]
 
-    def _undo(self, conn, p: state.Pipeline) -> None:
-        """Take back what was prepared in the source and forget the pipeline. The Iceberg tables
+    def _undone(self, conn, p: state.Pipeline, forget: bool) -> bool:
+        """_undo after something failed. If that fails too, such as without a connection, it is only logged, so that the first error
+        is the one that is shown. The saved plan then still has what is left in the source, and the next try removes it."""
+        try:
+            self._undo(conn, p, forget)
+            return True
+        except Exception as error:
+            self.logger.warning("could not clean up yet: %s", redact(str(error), self.settings.dsn, self.settings.kind))
+            return False
+
+    def _undo(self, conn, p: state.Pipeline, forget: bool = True) -> None:
+        """Take back what was prepared in the source and `forget` the pipeline. The Iceberg tables
         stay, as ordinary ones."""
         with state.setup_lock(workspaces.project(self.settings).warehouse):
             self.source.undo(self.settings, conn, p)
         iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating")
         for t in p.tables:
             iceberg.release(self.settings, t)
-        state.delete(self.settings.warehouse)
+        (state.delete if forget else state.clear_running)(self.settings.warehouse)
 
     def _same_columns(self, conn, table: str, columns: list) -> None:
         """Stop if the source table no longer has these columns."""
@@ -366,10 +387,13 @@ class CDC:
         text = {"message": str(e) or type(e).__name__} | ({"reason": e.reason} if isinstance(e, NeedsNewCopy) else {})
         return {"at": time.time()} | {name: redact(value, self.settings.dsn, self.settings.kind) for name, value in text.items()}
 
-    def note_broken(self, error: LogBroken) -> None:
-        """Save that the log can't be continued, found by someone else than a run, so that status() shows it."""
+    def note_broken(self, error: LogBroken, checked: state.Pipeline) -> None:
+        """Save that the log can't be continued, found by someone else than a run, so that status() shows it. Not if the tables
+        were copied again since the plan `checked` was loaded."""
         with state.lock(self.settings.warehouse, 2):
             p = self._pipeline()
+            if p.created_at != checked.created_at:
+                return
             p.last_error = self._saved_error(self._broken(error))
             state.save(self.settings.warehouse, p)
 
@@ -800,6 +824,8 @@ class CDC:
     def _pipeline(self) -> state.Pipeline:
         """The saved pipeline, or an error if there is none that finished its first snapshot."""
         p = state.load(self.settings.warehouse)
+        if p and p.state != "replicating" and p.needs_new_copy:
+            raise NeedsNewCopy(p.needs_new_copy, self._start_over())
         if p is None or p.state != "replicating":
             raise CDCError(f"CDC is not set up here. Run `{self.command('init')} TABLE ...` first.")
         return p

@@ -1,10 +1,13 @@
 """CDC.start_over: all tables are copied again in place of the old copies, for each kind of source."""
 
+from contextlib import contextmanager
+
 import pytest
 from test_cdc_postgres import FILL, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
 
-from pg2lake.cdc import CDCError, history, iceberg, state
+from pg2lake.cdc import CDC, CDCError, history, iceberg, move, replications, state
 from pg2lake.sources import logs
+from pg2lake.sources.changes import LogBroken
 
 live = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 
@@ -90,6 +93,109 @@ def test_nothing_is_touched_if_it_cannot_begin(src):  # noqa: F811
     src.sql("ALTER TABLE t DROP COLUMN odd", "DELETE FROM t WHERE id = 1")
     src.cdc.run_once()
     src.same("t")
+
+
+@live
+@pytest.mark.parametrize("step", ["plan", "write_snapshots", "create_table"])
+@pytest.mark.parametrize("cut", ["killed", "connection lost"])
+def test_cut_off_anywhere(src, monkeypatch, step, cut):  # noqa: F811
+    """`killed`: nothing is cleaned up. Without a connection, cleaning up fails. The settings stay, and trying again leaves one slot."""
+    src.sql(SIMPLE, FILL, "CREATE TABLE u (v int)", "INSERT INTO u VALUES (1)")            # u: REPLICA IDENTITY FULL is set
+    src.cdc.init(["t", "u"], every_s=77, target_file_size="3MB")
+    s, where = src.lake.settings, src.cdc.source if step == "plan" else iceberg
+    real, calls, connect, pids = getattr(where, step), [], src.cdc.source.connect, []
+
+    @contextmanager
+    def noted(settings):
+        """The source's connect, noting which connection it is."""
+        with connect(settings) as conn:
+            pids.append(conn.info.backend_pid)
+            yield conn
+
+    def cut_off(*args, **more):
+        """It ends here, for create_table with one of two tables done."""
+        calls.append(1)
+        if step == "create_table" and len(calls) == 1:
+            return real(*args, **more)
+        if cut == "connection lost":
+            src.sql(f"SELECT pg_terminate_backend({pids[0]})")
+        raise RuntimeError("the real cause")
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="the real cause"):
+        patch.setattr(where, step, cut_off)
+        patch.setattr(src.cdc.source, "connect", noted)
+        if cut == "killed":
+            patch.setattr(src.cdc, "_undone", lambda *_: False)
+        src.cdc.start_over()
+    p = state.load(s.warehouse)
+    assert p.needs_new_copy and (p.tables, p.every_s) == (["t", "u"], 77)
+    assert replications.listing(s)[0][0].status in (replications.FAILED, replications.LOST)
+    assert "Copying the tables again" in p.needs_new_copy and (p.state == "snapshot") == (step != "plan")      # what is left is noted
+    with pytest.raises(CDCError, match="Copying the tables again|is gone"):
+        src.cdc.run_once()
+    src.sql("INSERT INTO u VALUES (2)")
+    CDC(s).start_over()
+    p = state.load(s.warehouse)
+    assert (p.every_s, p.last_error, p.state, src.slots()) == (77, None, "replicating", 1)
+    assert iceberg.target_bytes(s, "t") == iceberg.target_bytes(s, "u") == 3 << 20
+    src.sql("DELETE FROM u WHERE v = 1")
+    src.check("t", "u")
+    src.cdc.drop()
+    assert src.identity("u") == "d" and src.slots() == 0
+
+
+@live
+def test_a_table_without_its_properties(src, monkeypatch):  # noqa: F811
+    """The table was made, but saving its properties failed: the file size comes from the plan."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"], target_file_size="3MB")
+    s, real = src.lake.settings, iceberg.create_table
+
+    def without(*args, **more):
+        """As if the last step of create_table failed."""
+        real(*args, **more)
+        tbl = iceberg.get_catalog(s).load_table((s.namespace, "t"))
+        with tbl.transaction() as tx:
+            tx.remove_properties("write.target-file-size-bytes", iceberg.POSITION)
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch, pytest.raises(OSError):
+        patch.setattr(iceberg, "create_table", without)
+        src.cdc.start_over()
+    src.cdc.start_over()
+    assert iceberg.target_bytes(s, "t") == 3 << 20
+    src.check("t")
+
+
+@live
+def test_after_a_move_that_was_cut_off(src, monkeypatch, tmp_path):  # noqa: F811
+    """The tables were switched to the new folder, but the plan didn't know yet. The new copies go to the new folder."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"], folder=str(tmp_path / "old"))
+    s, new = src.lake.settings, str(tmp_path / "new")
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="crash"):
+        patch.setattr(move, "_finish", lambda *_: (_ for _ in ()).throw(RuntimeError("crash")))
+        patch.setattr(move, "_settle_after", lambda *_: None)
+        src.cdc.move(new, every_s=99, delete_old=True)
+    assert state.load(s.warehouse).folder != new
+    src.cdc.start_over()
+    p = state.load(s.warehouse)
+    assert (p.folder, p.every_s) == (new, 99) and new in dict(iceberg.versions_now(s))["t"]
+    src.check("t")
+
+
+@live
+def test_an_old_error_is_not_saved_with_new_copies(src):  # noqa: F811
+    """The home page found the log lost, and meanwhile the tables were copied again."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"])
+    s = src.lake.settings
+    before = state.load(s.warehouse)
+    src.cdc.start_over()
+    src.cdc.note_broken(LogBroken("The slot is gone"), before)
+    assert state.load(s.warehouse).last_error is None
+    src.cdc.note_broken(LogBroken("The slot is gone"), state.load(s.warehouse))
+    assert state.load(s.warehouse).needs_new_copy == "The slot is gone"
 
 
 @pytest.mark.parametrize("kind", logs.LOGS)

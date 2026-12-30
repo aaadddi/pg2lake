@@ -75,7 +75,8 @@ tables again**. It is never done by itself, because it reads every row:
 2. The schedule is stopped, the tables are copied with the same settings, and the schedule starts again.
 
 Until the new copies are complete, the present ones can be read. The lists of snapshots and changes stay; the rows of earlier snapshots
-can't be opened any more. If the new copy fails, the page says so and you can try again. It is also in a closed section of every
+can't be opened any more. If the new copy fails or is interrupted, the page says so and you can try again,
+with the same settings. It is also in a closed section of every
 replication, for copies that may be wrong, such as after changes in MySQL with logging turned off (`sql_log_bin`).
 
 In Python it is `lake.cdc().start_over()`, with the schedule stopped. On the command line, use `cdc drop` and then `cdc init ... --replace`, with

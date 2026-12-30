@@ -105,6 +105,13 @@ def _one(settings: Settings, tables: list[str]) -> None:
     if pipeline.state == "replicating":
         _status(settings, pipeline)
         return
+    if pipeline.needs_new_copy:
+        if state.locked(settings.warehouse):
+            st.info("The tables are being copied again. Until the new copies are complete, the present ones can be read.")
+            return
+        replication_copy_again.section(settings, pipeline, pipeline.needs_new_copy)
+        _stop_replicating(settings)
+        return
     st.warning("The first snapshot is still being taken, or was interrupted. If it was, set this replication up again: "
                "what is left of it is removed first.")
     replication_setup.start_button(tables, "Set it up again", name)
@@ -253,7 +260,7 @@ def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
         if not st.form_submit_button("Save"):
             return
     try:
-        if text := options.pop("limit", None):
+        if (text := options.pop("limit", None)) is not None:
             options["log_limit"] = _size(text)
         CDC(settings).configure(every, retention, keep_history, **options)
     except Exception as error:

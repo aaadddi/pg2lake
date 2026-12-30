@@ -14,7 +14,7 @@ from test_app_cdc import app, click  # noqa: E402
 from test_mysql_collector import until  # noqa: E402
 from test_mysql_first_copy import TABLES, copied, database, needs_mysql, rows_of  # noqa: E402
 
-from pg2lake.cdc import CDC, CDCError, state  # noqa: E402
+from pg2lake.cdc import CDC, CDCError, iceberg, state  # noqa: E402
 from pg2lake.connection.config import make_settings  # noqa: E402
 from pg2lake.sources.mysql import replication as checks  # noqa: E402
 from pg2lake.sources.mysql.source import _parse  # noqa: E402
@@ -85,9 +85,10 @@ def test_setup_run_and_stop(db, press):
     positions = next(d.value for d in at.run().dataframe if "value" in d.value)
     assert "of the 40.0 MB it may take" in positions.set_index("").loc["Saved on this computer", "value"]
 
-    next(t for t in at.text_input if t.label == "Disk for saved changes").input("much")
-    click(at, "Save")
-    assert "isn't a size" in at.error[0].value and state.load(s.warehouse).log_limit == 40 * MB
+    for wrong in ("much", ""):
+        next(t for t in at.text_input if t.label == "Disk for saved changes").input(wrong)
+        click(at, "Save")
+        assert "isn't a size" in at.error[0].value and state.load(s.warehouse).log_limit == 40 * MB
     next(t for t in at.text_input if t.label == "Disk for saved changes").input("50MB")
     click(at, "Save")
     assert state.load(s.warehouse).log_limit == 50 * MB
@@ -154,6 +155,28 @@ def test_copying_again_after_a_confirmation(db, what):
     assert not at.error and at.metric[0].value == "Running" and "copied again" in at.success[0].value
     p = state.load(s.warehouse)
     assert (p.log_limit, p.copy_again_s) == (30 * MB, 900) and p.position > position
+    assert copied(s, "orders") == rows_of(db, "orders")
+
+
+@needs_mysql
+def test_a_new_copy_that_was_killed(db, monkeypatch):
+    """The page offers to copy again with the same settings, not a new setup. While it is being copied, it says so."""
+    s = db.settings
+    db.cdc.init(["orders"], log_limit=30 * MB)
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(iceberg, "write_snapshots", lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))
+        patch.setattr(db.cdc, "_undone", lambda *_: False)
+        db.cdc.start_over()
+    at = app(s)
+    at.session_state["page_view"] = "main"
+    with state.lock(s.warehouse):
+        assert "being copied again" in at.run().info[0].value and not at.error
+    at.run()
+    assert "can't go on" in at.error[0].value and not any(b.label == "Set it up again" for b in at.button)
+    click(at, "Copy the tables again…")
+    next(c for c in at.checkbox if "loads the database" in c.label).check().run()
+    click(at, "Copy now")
+    assert not at.error and at.metric[0].value == "Running" and state.load(s.warehouse).log_limit == 30 * MB
     assert copied(s, "orders") == rows_of(db, "orders")
 
 

@@ -42,7 +42,9 @@ class Pipeline:
     out_of_date  table -> why its copy may be wrong until it is copied again (see out_of_date.py)
     copied_at   table -> when it was last copied again
     copy_again_s  the least time between two such copies of a table
-    state       "snapshot" while the first copy is being made, then "replicating"
+    target_bytes  the size of the tables' files; 0 if it was set up before this was saved
+    state       "snapshot" while the first copy is being made, then "replicating". "snapshot" with a `reason` in last_error: all
+                tables were being copied again, which isn't finished
     position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
                 ahead of it if another copy of this folder has read on
     last_error  why the latest run failed ({at, message}), with a `reason` if the tables have to be copied again; None after a run
@@ -68,6 +70,7 @@ class Pipeline:
     out_of_date: dict[str, dict] = field(default_factory=dict)
     copied_at: dict[str, float] = field(default_factory=dict)
     copy_again_s: float = 3600
+    target_bytes: int = 0
     state: str = "snapshot"
     position: int = 0
     created_at: float = field(default_factory=time.time)
@@ -78,6 +81,11 @@ class Pipeline:
     def tables(self) -> list[str]:
         """The replicated tables."""
         return list(self.columns)
+
+    @property
+    def needs_new_copy(self) -> str:
+        """Why the tables have to be copied again, as far as it is saved; "" if they don't."""
+        return (self.last_error or {}).get("reason", "")
 
     def is_behind(self, confirmed: int) -> bool:
         """Was the source told that everything up to `confirmed` is stored, although it isn't stored here? Then another copy of

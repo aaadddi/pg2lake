@@ -68,7 +68,7 @@ def recover(settings: Settings) -> Outcome:
         return Outcome(FAILED, f"{error}. Use the newest copy of the project, on one computer only.")
     except LogBroken as error:
         with suppress(state.Busy, CDCError):          # so that its page offers a new copy
-            CDC(settings).note_broken(error)
+            CDC(settings).note_broken(error, p)
         return Outcome(LOST, f"{error}.")
     except Exception as error:
         return Outcome(FAILED, redact(str(error) or type(error).__name__, settings.dsn, settings.kind))
