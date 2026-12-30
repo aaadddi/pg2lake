@@ -313,6 +313,34 @@ def test_files_that_can_not_be_deleted(tmp_path):
 
 
 @live
+@pytest.mark.parametrize("again", [True, False])
+def test_an_earlier_copy_that_can_not_be_cleaned_up(src, monkeypatch, tmp_path, again):  # noqa: F811
+    """No new plan takes its place: only the old one knows the mark. When cleaning up works again, so does the copy."""
+    src.sql(SIMPLE, FILL)
+    folder = s3_folder(monkeypatch) if S3 else str(tmp_path / "there")
+    s = src.lake.settings
+    if again:
+        src.cdc.init(["t"], folder=folder)
+    copy = src.cdc.start_over if again else lambda: src.cdc.init(["t"], folder=folder, replace=True)
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="killed"):
+        patch.setattr(iceberg, "unmark", lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))   # the table is listed by then
+        patch.setattr(CDC, "_undone", lambda *_: False)
+        copy()
+    left = state.load(s.warehouse)
+    with monkeypatch.context() as patch:
+        patch.setattr(iceberg, "unmark", lambda *_: (_ for _ in ()).throw(PermissionError("not allowed")))
+        for _ in range(2):
+            with pytest.raises(CDCError, match="couldn't be deleted from .*cdc drop"):
+                copy()
+            assert state.load(s.warehouse).mark == left.mark
+    root = destination.saved_folder(s, left.folder)
+    assert destination.mark_of(s, root, "t", left.mark) == destination.FILLING
+    copy()
+    src.same("t")
+    assert destination.mark_of(s, root, "t", left.mark) is None and src.slots() == 1
+
+
+@live
 def test_two_projects_at_the_same_moment(src, monkeypatch, tmp_path):  # noqa: F811
     """The second makes its mark while the first is between its own mark and its check: it gives way, and only its mark goes."""
     folder = s3_folder(monkeypatch) if S3 else tmp_path / "there"

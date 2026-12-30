@@ -204,7 +204,8 @@ class CDC:
                                "own (--replication NAME).")
             if old and old.state != "replicating":    # a copy that was killed
                 self.check_newest(conn)
-                if self._undo(conn, old, False) and not again:          # else its files in S3 are still there: remember them
+                self._undo_earlier(conn, old)
+                if not again:
                     state.delete(s.warehouse)
             if failed := [c for c in self.source.check(conn, s.schema, tables) if not c.ok and not (again and c.freed_by_removal)]:
                 raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed))
@@ -231,7 +232,7 @@ class CDC:
                     unfinished = NeedsNewCopy("Copying the tables again wasn't finished", self._start_over())
                     old.last_error = p.last_error = self._saved_error(unfinished)
                     state.save(s.warehouse, old)
-                    self._undo(conn, old, False)
+                    self._undo_earlier(conn, old)
                 with state.setup_lock(project.warehouse):
                     self.source.plan(conn, s.schema, p, self._name(), self._other_plans())
                     p.cascades, _ = self.source.unlogged(s, conn, p)
@@ -316,9 +317,17 @@ class CDC:
             self.logger.warning("could not clean up yet: %s", redact(str(error), self.settings.dsn, self.settings.kind))
             return False
 
+    def _undo_earlier(self, conn, p: state.Pipeline) -> None:
+        """_undo before a new plan takes the place of `p`. If files of an unfinished copy are left, stop here: only `p` knows the mark that
+        allows to delete them (destination.mark)."""
+        if not self._undo(conn, p, False):
+            message = (f"Files of a copy that wasn't finished couldn't be deleted from {saved_folder(self.settings, p.folder)}. Try again "
+                       f"when that is possible, or run `{self.command('drop')}` to leave them there")
+            raise (S3Unavailable if is_s3(p.folder) else CDCError)(message)
+
     def _undo(self, conn, p: state.Pipeline, forget: bool = True) -> bool:
         """Take back what was prepared in the source and `forget` the pipeline. The Iceberg tables
-        stay, as ordinary ones. False if S3 is away, so that files of an unfinished copy are left there."""
+        stay, as ordinary ones. False if files of an unfinished copy are left, because S3 is away or they can't be deleted."""
         with state.setup_lock(workspaces.project(self.settings).warehouse):
             self.source.undo(self.settings, conn, p)
         clean = iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating",
