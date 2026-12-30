@@ -94,11 +94,11 @@ def database(isolation, home):
 
 
 class Writers:
-    """Sessions that change all three tables in every transaction, without pause."""
+    """Sessions that change all three tables in every transaction, without pause or with one of `pause_s` after each."""
 
-    def __init__(self, count=4):
+    def __init__(self, count=4, pause_s=0.0):
         """Start them, and wait until all have written something."""
-        self.stop, self.done, self.errors = threading.Event(), [0] * count, []
+        self.stop, self.done, self.errors, self.pause_s = threading.Event(), [0] * count, [], pause_s
         self.threads = [threading.Thread(target=self._write, args=(i,)) for i in range(count)]
         for thread in self.threads:
             thread.start()
@@ -114,6 +114,8 @@ class Writers:
                 try:
                     self._transaction(conn, r, me)
                     self.done[me] += 1
+                    if self.pause_s:
+                        self.stop.wait(self.pause_s)
                 except pymysql.err.OperationalError as error:
                     if error.args[0] != pymysql.constants.ER.LOCK_DEADLOCK:
                         raise

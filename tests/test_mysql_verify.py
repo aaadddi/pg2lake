@@ -25,6 +25,9 @@ from pg2lake.sources.mysql import replication as checks  # noqa: E402
 
 pytestmark = [needs_mysql, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
 ENGINES = ["duckdb", "clickhouse"]
+# Without a pause, the application writes faster than a small computer reads the log. Each check then has more to catch up on than the
+# one before, until it can't in its time.
+PAUSE_S = 0.02
 
 
 @pytest.fixture(params=["REPEATABLE-READ", "READ-COMMITTED"])
@@ -49,7 +52,7 @@ def statuses(results):
 
 def test_no_false_difference_while_the_application_writes(db):
     db.cdc.init(TABLES)
-    with Writers() as writers:
+    with Writers(pause_s=PAUSE_S) as writers:
         for _ in range(3):
             before = sum(writers.done)
             results = db.lake.verify(engines=ENGINES)
@@ -89,7 +92,7 @@ def test_a_change_that_was_not_logged_is_found(db, table):
         cursor.execute("SET sql_log_bin = 0")
         cursor.execute(f"UPDATE `{table}` SET v = 777 WHERE id = -5")
     other.close()
-    with Writers():
+    with Writers(pause_s=PAUSE_S):
         results = db.lake.verify(table, engines=ENGINES)
     assert statuses(results) == {"different"}, results
     assert all("1 source rows are not in the copy, 1 copy rows are not in the source" in r["detail"] and "(-5, 777)" in r["detail"]
@@ -156,9 +159,12 @@ def test_the_table_cannot_be_changed_under_the_check(db, monkeypatch):
 
 def truncate_from_elsewhere():
     """TRUNCATE in another session, which gives up after 20 seconds. Returns when it is waiting."""
+    session = []
+
     def work():
         with connection() as other, other.cursor() as cursor:
             cursor.execute("SET SESSION lock_wait_timeout = 20")
+            session.append(other.thread_id())
             try:
                 cursor.execute("TRUNCATE orders")
             except pymysql.err.OperationalError:
@@ -167,7 +173,8 @@ def truncate_from_elsewhere():
     thread.start()
     with connection() as watcher, watcher.cursor() as cursor:
         until = time.monotonic() + 10
-        while not cursor.execute("SELECT 1 FROM information_schema.processlist WHERE info LIKE 'TRUNCATE%%' AND state LIKE '%%metadata lock%%'"):
+        while not (session and cursor.execute("SELECT 1 FROM information_schema.processlist WHERE id = %s AND info LIKE 'TRUNCATE%%' "
+                                              "AND state LIKE '%%metadata lock%%'", session)):
             assert time.monotonic() < until
             time.sleep(0.02)
     return thread
@@ -191,7 +198,8 @@ def test_a_waiting_truncate_does_not_hold_up_the_check(db, monkeypatch):
 
 
 def test_a_truncate_between_the_lock_and_the_snapshot(db, monkeypatch):
-    """It waits for the lock, the snapshot waits behind it, and the lock is only released after that. So the check gives up in time."""
+    """It waits for the lock, the snapshot waits behind it, and the lock is only released after that. So the snapshot gives up after a
+    second, whatever the time limit is, and the check begins again when the table is empty."""
     db.cdc.init(["orders"])
     send, threads = log._send, []
 
@@ -202,10 +210,28 @@ def test_a_truncate_between_the_lock_and_the_snapshot(db, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(log, "_send", after_truncate)
         began = time.monotonic()
-        result, = db.lake.verify("orders", timeout_s=2)
-        assert time.monotonic() - began < 15 and result["status"] == "waiting", result
+        result, = db.lake.verify("orders")
+        assert time.monotonic() - began < 10 and result["status"] == "matched" and "0 rows identical" in result["detail"], result
     threads[0].join(30)
-    assert "0 rows identical" in db.lake.verify("orders")[0]["detail"]
+
+
+def test_someone_who_changes_the_table_again_and_again(db, monkeypatch):
+    """Then the check ends with its time limit."""
+    db.cdc.init(["orders"])
+    send, threads = log._send, []
+
+    def after_truncate(con, statement):
+        if statement.startswith("SELECT 1"):
+            threads.append(truncate_from_elsewhere())
+        return send(con, statement)
+    with monkeypatch.context() as m:
+        m.setattr(log, "_send", after_truncate)
+        began = time.monotonic()
+        result, = db.lake.verify("orders", timeout_s=4)
+        assert time.monotonic() - began < 10 and result["status"] == "waiting" and len(threads) > 1, result
+    for thread in threads:
+        thread.join(30)
+    assert statuses(db.lake.verify("orders")) == {"matched"}
 
 
 def test_a_new_column_fails_with_the_reason(db):
@@ -264,7 +290,7 @@ def test_a_table_that_foreign_keys_changed(db, capsys, monkeypatch):
 def test_a_copy_in_s3(db, monkeypatch):
     """Its files are opened on the connection that shows the source."""
     db.cdc.init(["orders", "no key"], folder=s3_folder(monkeypatch))
-    with Writers():
+    with Writers(pause_s=PAUSE_S):
         results = db.lake.verify()
     assert statuses(results) == {"matched"} and len(results) == 2 and all(r["location"].startswith("s3://") for r in results), results
 
@@ -283,7 +309,7 @@ def test_while_a_schedule_runs(db):
     running = threading.Thread(target=schedule)
     running.start()
     try:
-        with Writers():
+        with Writers(pause_s=PAUSE_S):
             for _ in range(3):
                 before = len(rounds)
                 results = Lake(db.settings).verify()

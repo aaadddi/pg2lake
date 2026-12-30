@@ -54,6 +54,10 @@ class _TableBusy(ValueError):
     """The tables couldn't be locked in time."""
 
 
+class _TableChanging(_TableBusy):
+    """An ALTER TABLE or the like came between the lock and the snapshot. It can go on now, and the next try waits for it."""
+
+
 @contextmanager
 def connect(settings):
     """A connection. A wrong password is an error that isn't tried again, because that could lock the account."""
@@ -124,15 +128,15 @@ def _snapshot(settings, conn, tables: list[str], wait_s: float = LOCK_WAIT_S, to
         _open_reader(con)
         with conn.cursor() as cursor:
             cursor.execute("SET SESSION wait_timeout = %s", [LONG_COPY_S])
-        # An ALTER TABLE that comes after the lock waits for it, and the reader would wait behind that: not for longer than for the lock.
-        _send(con, f"SET SESSION lock_wait_timeout = {max(1, int(wait_s))}")
+        # An ALTER TABLE that comes after the lock waits for it, and the reader would wait behind that. Until it gives up, nobody can write.
+        _send(con, "SET SESSION lock_wait_timeout = 1")
         with _locked(conn, settings.schema, tables, wait_s):
             try:
                 _send(con, f"SELECT 1 FROM {_name(settings.schema, tables[0])} LIMIT 1")          # opens the snapshot, of all tables
             except duckdb.Error as error:
                 if _WAITED_TOO_LONG not in str(error):
                     raise
-                raise _TableBusy("Another session began to change one of the tables just now, such as with ALTER TABLE. Try again when "
+                raise _TableChanging("Another session began to change one of the tables just now, such as with ALTER TABLE. Try again when "
                                  "it has finished.") from None
             start, clock = current_position(conn)
         _send(con, "SET SESSION lock_wait_timeout = DEFAULT")
@@ -328,12 +332,20 @@ def column_names(description: bytes) -> list[str]:
 def present_moment(settings, table: str, left):
     """The table is locked against writes for about a millisecond, as for the first copy. Until the block ends, only ALTER TABLE, TRUNCATE
     and the like must wait, and what comes after them."""
-    try:
-        with connect(settings) as conn, _snapshot(settings, conn, [table], left(), to_continue=False) as (now, _, con):
-            yield Present(now, settings.dsn, con=con)
-    except _TableBusy:
-        raise TooSlow(f"another session has had a transaction with changes to {table} open all this time, is changing the table itself, "
-                      "or writes to it without a pause") from None
+    with ExitStack() as held:
+        conn = held.enter_context(connect(settings))
+        while True:
+            try:
+                now, _, con = held.enter_context(_snapshot(settings, conn, [table], left(), to_continue=False))
+                break
+            except _TableChanging:
+                if left() > 1:
+                    continue
+            except _TableBusy:
+                pass
+            raise TooSlow(f"another session has had a transaction with changes to {table} open all this time, is changing the table itself, "
+                          "or writes to it without a pause") from None
+        yield Present(now, settings.dsn, con=con)
 
 
 def adopt(con, snapshot: str) -> None:
