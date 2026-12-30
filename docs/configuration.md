@@ -17,6 +17,8 @@ pg2lake ui      # click New connection to start
 pg2lake tables --kind mysql --url "mysql://me@db.example.com:3306/shop?ssl_mode=required" -W
 ```
 
+Which rights the user needs, and how to create one: [Create a database user](database-user.md).
+
 To avoid repeating `--url` and `-W`, put them in a settings file: see [Settings file](#settings-file). `PGPASSWORD`
 and `~/.pgpass` work as they do for `psql` (Postgres only). `--schema` picks a schema (Postgres) or database
 (MySQL) other than `public`, or than the one in a MySQL URL.

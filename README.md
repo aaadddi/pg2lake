@@ -125,6 +125,8 @@ uv run pg2lake sync orders
 
 A copy reads the whole table, so for a busy database, use a replica. More in [docs/configuration.md](docs/configuration.md).
 
+For a database that matters, [create a user for pg2lake](docs/database-user.md) with only the rights it needs.
+
 ## How fast, how small?
 
 TPC-H at scale 1 (6 million rows in `lineitem`), on a laptop, each result checked against Postgres:
@@ -139,7 +141,7 @@ Postgres wins when you look up single rows, so keep your app on it. [All results
 
 ## Documentation
 
-[Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Interface](docs/interface.md) · [Formats](docs/formats.md) ·
+[Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Database user](docs/database-user.md) · [Interface](docs/interface.md) · [Formats](docs/formats.md) ·
 [Replication](docs/cdc.md) · [Verification](docs/verification.md) · [Doctor](docs/doctor.md) · [Engines](docs/engines.md)
 
 ## Contribute

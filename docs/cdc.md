@@ -206,7 +206,7 @@ pg2lake cdc set --every 15m --retention 1d --history 90d
 
 ## What it needs from Postgres
 
-`cdc check` reports each of these:
+How to set up a user for it: [Create a database user](database-user.md#postgres). `cdc check` reports each of these:
 
 - `wal_level = logical` and a free replication slot.
 - A role with `REPLICATION` (or `rds_replication` on Amazon RDS), that owns the tables and may create a publication.
@@ -250,6 +250,8 @@ pg2lake cdc run -W
 ```
 
 `-W` asks for the password. Instead of all this, the connection can be in [`pg2lake.toml`](configuration.md).
+
+How to set up a user for it: [Create a database user](database-user.md#mysql).
 
 It works as for Postgres, with one large difference: **MySQL deletes its log by age, whether or not it was read.** So `cdc run` saves the
 changes of the replicated tables on this computer as soon as MySQL logs them, in `warehouse/cdc-spool/`, and applies them from there

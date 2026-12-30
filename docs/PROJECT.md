@@ -312,6 +312,7 @@ These need a server, and are skipped without one:
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
 | `test_mysql_values.py` (values read from MySQL's binlog against the first copy: every type, JSON, refused types) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_setup.py` (what MySQL needs before replication; the commands shown are run and must repair it) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
+| `test_user_guide.py` (the SQL of `database-user.md`, run as written: exactly those rights are enough) | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_MYSQL` |
 | `test_mysql_first_copy.py` (the first copy plus the binlog after it is what MySQL has, while others write; both isolation levels) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
 | `test_cdc_new_files.py` (a write that fails leaves no data files, also none that were written at the same time) | Nothing |

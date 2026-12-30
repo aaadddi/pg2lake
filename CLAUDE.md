@@ -218,6 +218,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
   versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values
   (user's decision). Tests: `tests/test_mysql_cascades.py`; compare after every stop, because a later copy hides a missed mark.
+- Database user guide (2026-12-30): `docs/database-user.md`; `tests/test_user_guide.py` runs its SQL as written, found by its headings. If replication needs
+  a new right, that test fails: change the guide with it. Managed services are left out until tried; a ready-made Postgres publication is issue 101.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned
