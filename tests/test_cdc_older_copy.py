@@ -10,7 +10,7 @@ from test_app_cdc import app, click
 from test_cdc_postgres import FILL, S3, SIMPLE, pytestmark, src  # noqa: F401  (src is a fixture)
 
 import pg2lake
-from pg2lake.cdc import CDC, CDCError, iceberg, move, replications, state
+from pg2lake.cdc import CDC, CDCError, iceberg, move, recovery, replications, state
 from pg2lake.cdc.main import UsedElsewhere
 from pg2lake.cli.main import main
 from pg2lake.copies import lakehouse
@@ -56,6 +56,16 @@ def older(src, tmp_path):  # noqa: F811
     src.cdc.run_once()
     copies.use("older", instead="newest")
     return copies
+
+
+@on_disk
+def test_recovery_does_not_start_it(src, older):  # noqa: F811
+    """After a restart of the computer. It mustn't suggest a new copy either, which would take the newest one's slot."""
+    s = src.lake.settings
+    outcome = recovery.recover(s)
+    assert outcome.state == recovery.FAILED and STOPPED in outcome.message and "Use the newest copy" in outcome.message
+    assert not state.runner_active(s.warehouse)
+    older.use("newest", instead="older")
 
 
 @on_disk

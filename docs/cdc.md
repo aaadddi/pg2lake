@@ -1,8 +1,8 @@
 # CDC: keeping copies up to date from Postgres
 
 CDC (change data capture) copies a table once, then applies every later insert, update, delete and truncate by reading
-Postgres's write-ahead log (WAL). Code: `src/pg2lake/cdc/`. It covers **Postgres → Iceberg, on local disk
-or in S3**, from the interface, the command line and Python.
+the database's log: Postgres's write-ahead log (WAL), or [MySQL's binlog](#mysql). Code: `src/pg2lake/cdc/`. It covers **Postgres → Iceberg, on local disk
+or in S3**, from the interface, the command line and Python; for MySQL see below.
 
 ## The flow
 
@@ -43,10 +43,27 @@ connection → check → plan → create slot → first snapshot → ┌─ fetc
 - **Other pages** use the latest table version on the next click. Storage lists replicated tables.
 
 The schedule is a process of its own (`cdc/background.py`), so closing the page or the interface doesn't stop it. A
-restart of the computer does: start it again, or run `cdc run` as a service. It holds a lock file while it runs
+restart of the computer does: see below. It holds a lock file while it runs
 (`state.runner`), which is how the page knows, even if the process was killed.
 If snapshots take longer than the interval, they follow each other with a pause of a quarter of a second, so that a manual
 snapshot, a move or `doctor --apply` gets its turn.
+
+### After a restart of the computer
+
+Open pg2lake. The home page lists the replications that were running when the computer or pg2lake stopped, also those of archived
+connections. Those that you stopped, or that an error ended, aren't listed. Choose which ones go on:
+
+1. Passwords aren't saved, so one popup asks for those that are needed. A wrong one holds back only its own database.
+2. pg2lake checks that the database still has every change since the last read. If so, the replication goes on where it stopped.
+3. If changes were deleted meanwhile, it says so and starts nothing. A new copy reads the whole tables, so it is never made by itself. (MySQL tables
+   that a [foreign key](#mysql) changed are different: a replication that goes on copies those again, as always.)
+4. If S3 can't be used, such as after a login expired, the replication runs and the page asks for a new login.
+
+**Not now** hides the list until pg2lake is opened again. `cdc list` and `cdc status` say "interrupted" too, and `cdc run` goes on.
+Nothing starts before you open pg2lake ([#90](https://github.com/aaadddi/pg2lake/issues/90)). Until then, the database may delete changes.
+
+A file, `cdc-running`, tells the two apart (`state.interrupted`): it is made when `cdc run` starts, and removed when someone stops
+it or an error ends it, but not when the system ends it (SIGTERM, a crash, a power cut). So `kill` counts as an interruption.
 
 ### Several replications
 
@@ -221,6 +238,73 @@ Postgres then logs the complete old row, and complete rows are compared.
 **An unread slot makes Postgres keep its WAL until the disk fills.** `cdc status` and every run show how much is held.
 If you stop using CDC, run `cdc drop`.
 
+## MySQL
+
+*Since 2026-12-29, from the command line and Python. Not finished: see [what is missing](#what-is-missing-for-mysql).*
+
+```bash
+export PG2LAKE_KIND=mysql PG2LAKE_PG_DSN=mysql://me@db.example.com/shop      # every command needs them
+pg2lake cdc check orders customers -W
+pg2lake cdc init orders customers --log-limit 5GB -W
+pg2lake cdc run -W
+```
+
+`-W` asks for the password. Instead of all this, the connection can be in [`pg2lake.toml`](configuration.md).
+
+It works as for Postgres, with one large difference: **MySQL deletes its log by age, whether or not it was read.** So `cdc run` saves the
+changes of the replicated tables on this computer as soon as MySQL logs them, in `warehouse/cdc-spool/`, and applies them from there
+every `--every`. The first copy does that too, while it runs.
+
+- **Keep `cdc run` running.** While nothing runs, changes are only in MySQL's log. If they are deleted there before it runs again, they are lost.
+  `check` refuses a server that keeps its log for less than 24 hours and warns below 7 days.
+- **S3 away, or an error while applying:** changes are still saved. After an error that a retry doesn't solve, `cdc run` keeps saving and says so; solve the
+  problem, stop it and start it again.
+- **`--log-limit`** is the disk space the saved changes may take, 2 GB by default; `cdc set --log-limit` changes it at any time. 5 GB of the disk
+  always stay free. When it is full, saving waits until changes were applied. Nothing that wasn't applied is deleted. A transaction can
+  exceed the limit by some MB before that is noticed.
+- **`cdc status`** shows the space used and the warnings: MySQL can't be reached, little room, a log that may be deleted soon, changed settings, and
+  sessions with logging turned off (`sql_log_bin`).
+- **Lost changes stop replication.** The copy stays readable as it was. pg2lake never copies the tables again by itself after that, because it loads the
+  database: `cdc drop`, then `cdc init --replace`, when it suits you.
+- **What else stops it:** `ALTER TABLE` that changes columns or the primary key ([#68](https://github.com/aaadddi/pg2lake/issues/68)), `RENAME`, `DROP`, writes in statement format, a
+  distributed (XA) transaction in two steps, and another server that answers. Indexes, comments, defaults, triggers and `TRUNCATE` are fine.
+- **The saved changes are rows of your tables, not encrypted.** Only your own account can read the files.
+
+Problems for each version of MySQL are in [the report](https://github.com/aaadddi/pg2lake/issues/71).
+
+### Tables changed by foreign keys
+
+Before 9.6, MySQL doesn't log the rows that a foreign key changes in other tables (`ON DELETE CASCADE`, `ON UPDATE CASCADE`, `SET NULL`). From 9.6 on it
+does, unless `innodb_native_foreign_keys` is on. If your server doesn't, pg2lake does this:
+
+1. `cdc check` names the tables that this can happen to, and the parents it comes from.
+2. When a parent row is deleted, or a key that children refer to is changed, the child tables and all tables below them are marked: they may be out of date.
+3. `cdc run` copies the marked tables again as a whole, all at one moment, and removes the marks. **At once the first time, then at most once an hour for each table.**
+   `--copy-again-every 6h` changes that, with `init` or `set`.
+4. `cdc status`, `cdc list` and `cdc run` say which tables are marked, since when, why, and when they may be copied again. `cdc history` shows when it was done.
+
+What to know about it:
+
+- **A new copy reads the whole table from MySQL.** Its tables are locked against writes for a moment, as for the first copy, and `ALTER TABLE` on them has to wait until
+  the copy is finished. The other tables aren't updated meanwhile, but their changes are saved.
+- **It is also done if no child row was affected**: MySQL doesn't say, and pg2lake doesn't look.
+- **If it fails**, such as because a long transaction uses the table, everything else goes on, and it is tried again after 10 minutes. Each try can hold up
+  writes to the table for up to 5 seconds.
+- **The parent doesn't have to be replicated.** pg2lake then saves a note that something was deleted or changed in it, without any value.
+- **The rows that the foreign key changed aren't in the change log**, only that the table was copied again. Earlier snapshots can still be opened.
+- **Not noticed:** a foreign key that was added and removed again between two rounds; and what is above a parent that the login may not look at (`check` says so).
+- A foreign key that is new and comes from a table that isn't replicated makes pg2lake copy the child table once, because its parent wasn't watched before.
+
+### What is missing for MySQL
+
+- **`verify` can't compare a replicated table yet**: it says so and doesn't compare.
+- **The pages** Replication, Snapshots, History and Changes are for Postgres only.
+- **Starting by itself after a restart of the computer** ([#90](https://github.com/aaadddi/pg2lake/issues/90)): open pg2lake and choose what goes on.
+- The change log has no transaction ids for MySQL, and its original messages can't be shown again.
+
+Measured on a laptop with MySQL 8.0 in Docker: 1.2 million waiting changes applied in 11 s, 0.9 GB of memory at most.
+A transaction is held in memory while it is applied, so a very large one needs much more.
+
 ## How it works
 
 **Snapshot.** `CREATE_REPLICATION_SLOT … EXPORT_SNAPSHOT` returns a position and a snapshot. DuckDB's transaction adopts
@@ -345,11 +429,12 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
   `PG2LAKE_TEST_S3`. With `PG2LAKE_TEST_CDC_S3=1`, the Postgres, no-key and history tests keep their tables there too.
 - `tests/test_cdc_history.py`: snapshots and the change log against the statements the test ran: values, times,
   transaction ids, crashes at three points, merging and expiry, kept versions, the background process, the commands.
+- `tests/test_cdc_recovery.py`: the background process ended by the system and killed, then recovered, on Postgres and MySQL; a deleted
+  slot and binlog; a wrong password. `tests/test_app_recovery.py`: the list on the home page, without a server.
 - `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
 
 Not tested: Spark reading a replicated table, Postgres versions other than 17, and managed services.
 
 ## Next
 
-Partitioned tables, reading S3 tables with ClickHouse and Spark, Google Cloud Storage, MySQL (its binlog is a separate
-connector), adding a table without starting over, and simple schema changes (added columns).
+Partitioned tables, reading S3 tables with ClickHouse and Spark, Google Cloud Storage, what is missing [for MySQL](#mysql), adding a table without starting over, and simple schema changes (added columns).

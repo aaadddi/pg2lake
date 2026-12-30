@@ -17,17 +17,18 @@ import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import pymysql
 
 from ...formatting import human, local_time
-from . import binlog, replication, spool
+from . import binlog, cascades, replication, row_values, spool, statements
 
 FOLDER = "cdc-spool"
-STATUS_FILE = "status.json"
-DEFAULT_LIMIT = 2 << 30                      # bytes the saved log may take, unless the user chose another limit
+STATUS_FILE, LOCK_FILE, STOP_FILE = "status.json", "lock", "stop"
+START_S = 5
+STOP_S = 45                                  # how long end_all() waits for it: longer than SILENCE_S
 KEEP_FREE = 5 << 30                          # bytes that are always left on the disk
 HEARTBEAT_S = 1                              # MySQL says that there is nothing new. Then what was read is saved, too
 SILENCE_S = 30                               # without even that, the connection is dead
@@ -40,7 +41,7 @@ FULL_POLL_S = 5
 REFUSALS = 3                                 # MySQL may refuse the log for a passing reason, but not again and again
 
 # Errors that stay until a person does something. Trying a wrong password again and again can lock the account.
-_ONLY_A_PERSON = {1044, 1045, 1049, 1129, 1130, 1142, 1227, 1251, 1524, 1698, 1820, 1862, 3118, 3159, 3955}
+ONLY_A_PERSON = {1044, 1045, 1049, 1129, 1130, 1142, 1227, 1251, 1524, 1698, 1820, 1862, 3118, 3159, 3955}
 _REFUSED = 1236
 
 CONNECTING, COLLECTING, FULL, STOPPED = "connecting", "collecting", "full", "stopped"
@@ -50,7 +51,7 @@ class LogLost(Exception):
     """Part of the log is gone, or belongs to something else: the tables have to be copied again."""
 
 
-class NeedsHelp(Exception):
+class NeedsHelp(ValueError):
     """Collecting can't go on until someone changes something. Nothing is lost yet."""
 
 
@@ -72,6 +73,7 @@ class Status:
     retention_s     MySQL's setting for how long it keeps its log; None if it keeps it, or that isn't known
     hidden_at       when a session last turned logging off or on, after the first copy
     settings        what is wrong with MySQL's settings of the log
+    rules           which foreign keys it follows (cascades.version)
     """
     state: str
     since: float
@@ -86,6 +88,7 @@ class Status:
     retention_s: float | None = None
     hidden_at: float | None = None
     settings: str = ""
+    rules: str = ""
 
 
 def folder(warehouse: Path) -> Path:
@@ -101,53 +104,129 @@ def status(warehouse: Path) -> Status | None:
         return None
 
 
-def warnings(s: Status, now: float) -> list[str]:
-    """What the user should know, each with what to do. Only what was measured: nobody knows how fast the log will grow, and
+def warnings(s: Status, now: float) -> dict[str, str]:
+    """What the user should know, each with what to do, by the kind of trouble. Only what was measured: nobody knows how fast the log will grow, and
     MySQL's setting is no promise, because its log can also be deleted by hand."""
-    out, behind = [], now - s.current_at
+    out, behind = {}, now - s.current_at
     waiting = f"Changes are saved up to {local_time(s.current_at)}. " if s.current_at else ""
     kept = (f"MySQL is set to keep its log for {replication._duration(s.retention_s)}, but it can be deleted earlier"
             if s.retention_s else "What isn't saved here is only in MySQL's own log")
     used = f"The saved log takes {human(s.bytes)} of the {human(s.limit)} it may; {human(s.grown)} were added in the last hour"
     if s.state == STOPPED and s.message:
-        out.append(f"{s.message}. " + ("" if s.lost else f"{waiting}{kept}."))
+        out["stopped"] = f"{s.message}. " + ("" if s.lost else f"{waiting}{kept}.")
     elif s.state == FULL:
-        out.append(f"{s.message}. {waiting}{kept}. {used}. Collecting goes on by itself when saved changes were applied, or "
-                   "when the limit is raised.")
+        out["full"] = (f"{s.message}. {waiting}{kept}. {used}. Collecting goes on by itself when saved changes were applied, or "
+                       "when there is more room.")
     elif s.state == CONNECTING and now - s.since > TROUBLE_S:
-        out.append(f"MySQL can't be reached since {local_time(s.since)}: {s.message}. pg2lake keeps trying. {waiting}{kept}.")
+        out["connection"] = f"MySQL can't be reached since {local_time(s.since)}: {s.message}. pg2lake keeps trying. {waiting}{kept}."
     if s.state != FULL and (level := next((n for n in (80, 50) if s.bytes >= s.limit * n / 100), None)):
-        out.append(f"More than {level}% of the space for the saved log is used. {used}. Find out why changes aren't being "
-                   "applied, or raise the limit.")
+        out[f"{level}%"] = (f"More than {level}% of the space for the saved log is used. {used}. Find out why changes aren't being "
+                            "applied, or raise the limit.")
     if s.retention_s and s.current_at and not s.lost and behind > s.retention_s / 2:
-        out.append(f"{'Changes may be lost very soon' if behind > s.retention_s * 0.75 else 'Changes may be lost soon'}: nothing "
-                   f"was saved for {replication._duration(behind)}. {kept}.")
+        soon = "very soon" if behind > s.retention_s * 0.75 else "soon"
+        out[soon] = f"Changes may be lost {soon}: nothing was saved for {replication._duration(behind)}. {kept}."
     if s.hidden_at:
-        out.append(f"Someone turned logging off or on for a session in MySQL, last at {local_time(s.hidden_at)} (sql_log_bin). "
-                   "Changes made with logging off aren't in the log. Run verify, and copy the tables that differ again.")
+        out[f"hidden {s.hidden_at:.0f}"] = (
+            f"Someone turned logging off or on for a session in MySQL, last at {local_time(s.hidden_at)} (sql_log_bin). Changes "
+            "made with logging off aren't in the log, so the copies may miss them. Then copy the tables again.")
     if s.settings:
-        out.append(f"MySQL's settings changed: {s.settings}")
+        out["settings"] = f"MySQL's settings changed: {s.settings}"
     return out
+
+
+def active(warehouse: Path) -> bool:
+    """Is any process collecting for this replication?"""
+    from ...cdc import state
+
+    return state.is_held(folder(warehouse) / LOCK_FILE)
+
+
+def check_log(conn, plan, resume: int) -> None:
+    """Is this the same server, and does it still have the log from `resume`? LogLost if not."""
+    server = replication._rows(conn, "SELECT @@server_uuid")[0][0]
+    if server != plan.server:
+        raise LogLost("Another MySQL server answers now, such as after a failover or a restored backup. Positions in its log "
+                      "mean something else, so the tables have to be copied again")
+    number, offset = binlog.split(resume)
+    name = file_name(plan, number)
+    there = {row[0]: int(row[1]) for row in replication._rows(conn, "SHOW BINARY LOGS")}
+    if name not in there:
+        raise LogLost(f"MySQL deleted its log file {name} before all of it was saved. Changes are missing, so "
+                      "the tables have to be copied again")
+    if there[name] < offset:
+        raise LogLost("MySQL's log is shorter than what was already read from it, such as after a crash or RESET BINARY LOGS. "
+                      "The tables have to be copied again")
+
+
+def file_name(plan, number: int) -> str:
+    """A binlog file's full name."""
+    return f"{plan.log_name}.{number:06d}"
+
+
+def check_restart(settings, plan, conn) -> None:
+    """Could a collector go on from where the last one ended? LogLost if not. state.Busy if one is running."""
+    from ...cdc import state
+
+    folder(settings.warehouse).mkdir(parents=True, exist_ok=True)
+    with state.exclusive(folder(settings.warehouse) / LOCK_FILE, "The log is being saved already", 2):
+        saved = spool.Spool(folder(settings.warehouse), plan.position)
+        saved.close()
+        check_log(conn, plan, saved.resume)
+
+
+def end_all(warehouse: Path) -> None:
+    """Make the collector end, in whichever process it is, and delete everything that was saved."""
+    from ...cdc import state
+
+    if not folder(warehouse).exists():
+        return
+    (folder(warehouse) / STOP_FILE).touch()
+    try:
+        with state.exclusive(folder(warehouse) / LOCK_FILE, "Another process is still saving MySQL's log for this replication. Stop "
+                             "its `pg2lake cdc run`, then try again", STOP_S):
+            pass
+    except state.Busy:
+        (folder(warehouse) / STOP_FILE).unlink(missing_ok=True)
+        raise
+    spool.delete(folder(warehouse))
 
 
 class Collector:
     """Keeps the spool of one replication up to date, in a thread of its own or with run()."""
 
-    def __init__(self, settings, plan, limit: int = DEFAULT_LIMIT, watched: list[str] | None = None):
-        """`plan` is the state.Pipeline: which server, which log, and the position its copies hold. `limit` can be changed
-        while it runs. `watched` are the tables whose changes are kept, by default the replicated ones."""
-        self.settings, self.plan, self.limit = settings, plan, limit
+    def __init__(self, settings, plan, limit: int | None = None, watched: list[str] | None = None):
+        """`plan` is the state.Pipeline: which server, which log, and the position its copies hold. Without a `limit`, the plan's
+        is followed, also when it is changed later. `watched` are the tables whose changes are kept, by default the replicated ones."""
+        self.settings, self.plan, self.limit, self._own_limit = settings, plan, limit or plan.log_limit, limit is not None
         self.tables = set(plan.tables if watched is None else watched)
         self.folder = folder(settings.warehouse)
+        self._watch(plan.cascades)
         self.error: Exception | None = None
-        self._stop, self._thread = threading.Event(), None
+        self._stop, self._begun, self._thread = threading.Event(), threading.Event(), None
+
+    def _watch(self, rules: list[dict]) -> None:
+        """Which tables that aren't replicated have to be looked at, too."""
+        self.finder = cascades.Finder(rules)
+        self.watching = cascades.outside(rules, self.settings.schema, self.tables)
 
     # ---- starting and stopping
 
-    def start(self) -> None:
-        """Begin in a thread of its own."""
-        self._thread = threading.Thread(target=self.run, name="pg2lake-mysql-log", daemon=True)
+    def start(self, wait_s: float = 2) -> None:
+        """Begin in a thread of its own. If another process is collecting, wait up to `wait_s` for it to end: then `error` is
+        state.Busy. Returns when it has begun, so that its status is no longer an old one. If it hasn't a few seconds after that, it
+        never will, and `error` says so."""
+        from ...cdc import state
+
+        self._thread = threading.Thread(target=self.run, args=(wait_s,), name="pg2lake-mysql-log", daemon=True)
         self._thread.start()
+        if not self._begun.wait(wait_s + START_S):
+            self._stop.set()                         # the caller may no longer hold off a new plan, so it must not begin later
+            self.error = state.Busy("Saving MySQL's log didn't begin in time. Try again")
+
+    @property
+    def alive(self) -> bool:
+        """Is it still at work?"""
+        return self._thread is not None and self._thread.is_alive()
 
     def stop(self) -> None:
         """End it, with everything saved that has arrived in whole transactions."""
@@ -155,19 +234,34 @@ class Collector:
         if self._thread:
             self._thread.join()
 
-    def run(self) -> None:
+    def run(self, wait_s: float = 2) -> None:
         """Collect until stop(), or until only a person can help: then `error` and the status say why."""
         from ...cdc import state
 
+        try:
+            self._run(wait_s)
+        except state.Busy as error:
+            self.error = error
+        finally:
+            self._begun.set()
+
+    def _run(self, wait_s: float) -> None:
+        """run, with the lock."""
+        from ...cdc import state
+
         self.folder.mkdir(parents=True, exist_ok=True)
-        with state.exclusive(self.folder / "lock", "Another process is saving this replication's log already"):
+        with state.exclusive(self.folder / LOCK_FILE, "Another process is saving this replication's log already", wait_s):
+            if self._stop.is_set():                  # too late: see start()
+                return
             before = status(self.settings.warehouse)
             now = time.time()
             self.status = Status(CONNECTING, now, now, self.plan.position, self.limit,
                                  current_at=before.current_at if before else self.plan.created_at,
-                                 hidden_at=before.hidden_at if before else None)
+                                 hidden_at=before.hidden_at if before else None, bytes=spool.size(self.folder))
             self._grown, self._told, self._looked = deque(), 0.0, 0.0
             self._spool, self._tries, self._refused = None, 0, 0
+            self._say(CONNECTING, "")
+            self._begun.set()
             try:
                 self._collect()
                 self._say(STOPPED, "")
@@ -206,7 +300,7 @@ class Collector:
     def _check_error(self, error: Exception) -> None:
         """End it if trying again is no use."""
         code, text = error.args[0] if error.args else None, str(error.args[-1]) if error.args else ""
-        if code in _ONLY_A_PERSON:
+        if code in ONLY_A_PERSON:
             raise NeedsHelp(f"MySQL doesn't let pg2lake in: {text}") from error
         if code == _REFUSED and "same server" not in text:             # that one means our own old connection
             self._refused += 1
@@ -217,7 +311,9 @@ class Collector:
         """Wait longer each time, up to a minute."""
         self._tidy()
         self._say(CONNECTING, why, since=self.status.since if self.status.state == CONNECTING else None)
-        self._stop.wait(min(LONGEST_WAIT_S, 2 ** self._tries) * random.uniform(0.8, 1))
+        ends = time.monotonic() + min(LONGEST_WAIT_S, 2 ** self._tries) * random.uniform(0.8, 1)
+        while (left := ends - time.monotonic()) > 0 and not self._stop.wait(min(1, left)):
+            self._follow()
         self._tries = min(self._tries + 1, 10)
 
     def _tidy(self) -> None:
@@ -245,10 +341,21 @@ class Collector:
         """Wait until there is clearly more room. `needed` is what one transaction already took when it didn't fit."""
         if needed > 0 and spool.size(self.folder) < self.limit / 10:
             why += f". A single transaction needs more than {human(needed)}, so the limit or the free space must be raised"
+        self._new_file_when_full()
         self._say(FULL, why)
         while not self._stop.is_set() and self._room() < max(min(self.limit, KEEP_FREE) / 10, 1.5 * needed):
             self._stop.wait(FULL_POLL_S)
             self._say(FULL, why, since=self.status.since)
+
+    def _new_file_when_full(self) -> None:
+        """Everything that is saved can then be deleted once it is applied. The newest file never is, and it could take nearly
+        all the room."""
+        s = self._spool
+        if s and s.head and s.position > s.head.start and binlog.split(s.position)[1] < binlog.REACHABLE:
+            try:
+                s.new_file(replace(s.head, previous=s.position, start=s.position))
+            except spool.WriteFailed:
+                self._spool = None
 
     # ---- one connection
 
@@ -257,7 +364,7 @@ class Collector:
         if self._room() <= 0:
             raise _Full(0, self._why_full())
         with replication.connect(self.settings, SILENCE_S) as conn:
-            self._check_log(conn)
+            check_log(conn, self.plan, self._spool.resume)
             self._look(conn)
             file, offset = binlog.split(self._spool.resume)
             reader = _Reader(self, self._spool, file, offset)
@@ -276,7 +383,7 @@ class Collector:
 
     def _name(self, number: int) -> str:
         """A binlog file's full name."""
-        return f"{self.plan.log_name}.{number:06d}"
+        return file_name(self.plan, number)
 
     def _identity(self) -> uuid.UUID:
         """What this replication calls itself. MySQL ends a connection when another comes with the same name: right for our own
@@ -285,21 +392,6 @@ class Collector:
         if not path.exists():
             path.write_text(str(uuid.uuid4()))
         return uuid.UUID(path.read_text().strip())
-
-    def _check_log(self, conn) -> None:
-        """Is this the same server, and does it still have the log from where we ended?"""
-        server = replication._rows(conn, "SELECT @@server_uuid")[0][0]
-        if server != self.plan.server:
-            raise LogLost("Another MySQL server answers now, such as after a failover or a restored backup. Positions in its log "
-                          "mean something else, so the tables have to be copied again")
-        number, offset = binlog.split(self._spool.resume)
-        there = {row[0]: int(row[1]) for row in replication._rows(conn, "SHOW BINARY LOGS")}
-        if self._name(number) not in there:
-            raise LogLost(f"MySQL deleted its log file {self._name(number)} before all of it was saved. Changes are missing, so "
-                          "the tables have to be copied again")
-        if there[self._name(number)] < offset:
-            raise LogLost("MySQL's log is shorter than what was already read from it, such as after a crash or RESET BINARY LOGS. "
-                          "The tables have to be copied again")
 
     def _look(self, conn) -> None:
         """Read again what an administrator can change at any time."""
@@ -346,8 +438,20 @@ class Collector:
         if self._room() <= 0:
             raise _Full(written, self._why_full())
 
+    def _follow(self) -> None:
+        """Take over what was changed outside: the limit, the foreign keys, or that the replication is being removed."""
+        from ...cdc import state
+
+        if (self.folder / STOP_FILE).exists():
+            self._stop.set()
+        if plan := state.load(self.settings.warehouse):
+            self.limit = self.limit if self._own_limit else plan.log_limit
+            if plan.cascades != self.finder.rules:
+                self._watch(plan.cascades)
+
     def _say(self, state: str, message: str, since: float | None = None, lost: bool = False) -> None:
         """Save the status, replacing the file at once so that nobody reads half of it."""
+        self._follow()
         self._told, now = time.monotonic(), time.time()
         s = self.status
         size = spool.size(self.folder)
@@ -357,6 +461,7 @@ class Collector:
         s.state, s.message, s.lost, s.since, s.updated = state, message, lost, since or now, now
         s.bytes, s.limit, s.grown = size, self.limit, sum(n for _, n in self._grown)
         s.position = self._spool.saved if self._spool else s.position
+        s.rules = cascades.version(self.finder.rules)
         path = self.folder / STATUS_FILE
         try:
             path.with_suffix(".new").write_text(json.dumps(asdict(s)))
@@ -374,12 +479,15 @@ class _Reader:
         self.schema, self.tables = collector.settings.schema, collector.tables
         self.file, self.offset = file, offset
         self.begun = False                           # MySQL has sent the first file's name
+        self._decoder = self._described = None
         self._forget()
 
     def _forget(self) -> None:
         """Between transactions."""
         self.start, self.inside, self.waiting, self.kept = None, False, [], None
         self.written, self.looked, self.ids = 0, 0, set()
+        self.rows = False                            # is something of a replicated table among it?
+        self.parents, self.noted = {}, set()         # of the tables that are only watched: {id: name}, and what was noted
 
     def take(self, event: binlog.Event) -> None:
         """The next event."""
@@ -462,9 +570,12 @@ class _Reader:
                 self._keep(event)
             else:
                 self.ids.discard(binlog.table_id(event))
+                self._see_parent(event, (schema, table))
         elif kind in binlog.ROWS:
             if binlog.table_id(event) in self.ids:
                 self._keep(event)
+            elif parent := self.parents.get(binlog.table_id(event)):
+                self._note(event, parent)
         elif kind == binlog.QUERY:
             last = self._statement(event)
         elif kind in (binlog.XID, binlog.XA_PREPARE):
@@ -486,17 +597,74 @@ class _Reader:
                 self.waiting.append(event.raw)
                 return False
             # Such as ALTER TABLE, which is all by itself, or the end of an XA transaction that was prepared before.
+            self.rows = True
             if sql.startswith(b"XA ") or binlog.concerns(sql, self.schema, self.tables):
                 self._keep(event)
             return True
-        if sql.startswith(b"COMMIT") or (sql.startswith(b"ROLLBACK") and not sql.startswith(b"ROLLBACK TO")):
+        if sql.startswith(b"ROLLBACK") and not sql.startswith(b"ROLLBACK TO"):
+            self.spool.discard()                     # it also changed a table that can't be undone, so MySQL logged it anyway
+            self.written = 0
             return True
-        if binlog.concerns(sql, self.schema, self.tables):
+        if sql.startswith(b"COMMIT"):
+            return True
+        if (self.rows and sql.startswith(b"ROLLBACK TO")) or self._changes_ours(event, sql):
             self._keep(event)
+        else:
+            self._note_statement(event, sql)
         return False
+
+    def _changes_ours(self, event: binlog.Event, sql: bytes) -> bool:
+        """Does a statement within a transaction change a replicated table? The names of our tables can also be part of other names or of
+        values, so it is read the same way as when it is applied."""
+        return binlog.concerns(sql, self.schema, self.tables) and statements.effect(
+            sql.decode("utf-8", "replace"), binlog.database(event), self.schema, self.tables, binlog.sql_mode(event),
+            self.collector.plan.any_case) is not None
+
+    def _see_parent(self, event: binlog.Event, name: tuple[str, str]) -> None:
+        """The description of a table that isn't replicated: only interesting if foreign keys lead from it to one that is."""
+        self.parents.pop(binlog.table_id(event), None)
+        if name in self.collector.watching:
+            self.parents[binlog.table_id(event)] = name
+            self._decode(event)
+
+    def _note(self, event: binlog.Event, parent: tuple[str, str]) -> None:
+        """Note once per transaction what a watched table's change can do to others. Its values are not saved."""
+        finder = self.collector.finder
+        if finder.needs_rows(parent, event.raw):
+            found = self._decode(event)
+            try:
+                hit = finder.find(parent, event.raw, [c.name for c in found.columns], row_values.read_rows(found))
+            except Exception:                        # a type we can't read. Rather copied once too often than never
+                hit = cascades.UPDATE, finder.columns(parent)
+        else:
+            hit = finder.find(parent, event.raw)
+        if hit and (parent, *hit) not in self.noted:
+            self.noted.add((parent, *hit))
+            self._keep(cascades.note(event, parent, *hit))
+
+    def _note_statement(self, event: binlog.Event, sql: bytes) -> None:
+        """The same for a session that logs statements instead of rows. What it did to a watched table isn't known, so everything that
+        follows that table may be out of date. The statement isn't saved: it can have values of that table."""
+        for schema, table in sorted(self.collector.watching):
+            if binlog.concerns(sql, schema, {table}):
+                for hit in ((cascades.DELETE, ()), (cascades.UPDATE, self.collector.finder.columns((schema, table)))):
+                    if ((schema, table), *hit) not in self.noted:
+                        self.noted.add(((schema, table), *hit))
+                        self._keep(cascades.note(event, (schema, table), *hit))
+
+    def _decode(self, event: binlog.Event):
+        """The library's event, or None if it can't be read."""
+        if self._described != self.spool.head.description:
+            self._described = self.spool.head.description
+            self._decoder = row_values.Decoder(bytes.fromhex(self._described))
+        try:
+            return self._decoder.event(event.raw)
+        except Exception:                            # then _note takes the safe side
+            return None
 
     def _keep(self, event: binlog.Event) -> None:
         """Save an event, after those that began the transaction."""
+        self.rows = self.rows or event.kind != binlog.NOTE
         for raw in self.waiting:
             self.spool.add(raw)
         self.waiting = []
@@ -514,7 +682,7 @@ class _Reader:
         reachable = next((o for o in (self.offset, start) if o < binlog.REACHABLE), None)
         resume = self.spool.resume if reachable is None else self._place(reachable)
         if self.written:
-            if self.kept is not event:               # how it ended: with a COMMIT or, rarely, a ROLLBACK
+            if self.kept is not event:               # how it ended
                 self.spool.add(event.raw)
             self.spool.commit(self._place(begins_at), place, resume, event.time)
         else:

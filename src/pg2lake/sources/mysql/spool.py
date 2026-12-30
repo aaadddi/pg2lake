@@ -2,7 +2,8 @@
 
 MySQL deletes its log by age, read or not, so collector.py saves the changes of the replicated tables here at once.
 
-A file has records: a kind, a length, a checksum, and the content. The first is a HEAD, then come EVENTs as MySQL sent them, and
+A file has records: a kind, a length, a checksum, and the content. The first is a HEAD, then come EVENTs as MySQL sent them (or a
+note instead, see cascades.py), and
 after each transaction an END with its places in the binlog. So where to go on is always known from the data itself: at the
 last END. Whatever follows it was cut short, and is read from MySQL again.
 """
@@ -90,45 +91,61 @@ def _records(file):
         yield kind, content, file.tell()
 
 
-def _ends(file):
-    """(End, where the record ends) for each, without reading or checking the events."""
+def _ends(path: Path, file):
+    """(End, where the record ends) for each, without reading or checking the events. ValueError if an End is damaged."""
     total = os.fstat(file.fileno()).st_size
     while len(top := file.read(_RECORD.size)) == _RECORD.size:
-        kind, length, _ = _RECORD.unpack(top)
+        kind, length, checksum = _RECORD.unpack(top)
         if kind not in (HEAD, EVENT, END) or file.tell() + length > total:
             return
         if kind == END:
-            yield End(*_END.unpack(file.read(length))), file.tell()
+            content = file.read(length)
+            if zlib.crc32(content, zlib.crc32(kind)) != checksum:
+                raise ValueError(f"{path} is damaged")
+            yield End(*_END.unpack(content)), file.tell()
         else:
             file.seek(length, os.SEEK_CUR)
 
 
-def read(folder: Path, after: int = 0):
-    """(Head, raw event) for each saved event that ends after this position, and (Head, End) after each transaction. Only
-    complete transactions, and never a whole one in memory. ValueError if a file is damaged."""
-    for path in files(folder):
-        with path.open("rb") as file:
-            begin = stop = None
-            for end, at in _ends(file):
-                if end.end <= after:
-                    begin = at
-                else:
-                    stop = at
-            if stop is None:
-                continue
-            file.seek(0)
-            _, content, at = next(_records(file), (None, None, None))
+def transactions(folder: Path, after: int, until: int | None = None):
+    """(Head, End, its events) for each complete one that ends after `after`, and not after `until`. The events are read while going
+    through them, so a large transaction is never in memory as a whole. ValueError if a file is damaged, or if what is there ends
+    before `until` or begins after `after`: the collector said that it had saved everything up to there."""
+    found, reached, last = files(folder), after, None                # last: where the one before ended
+    for path, following in zip(found, [*found[1:], None]):
+        if following and int(following.stem) <= after:
+            continue
+        if until is not None and reached >= until:   # not by the next file's name: something could be missing before it
+            return
+        with path.open("rb") as places, path.open("rb") as file:
+            _, content, begin = next(_records(file), (None, None, None))
             if content is None:
                 raise ValueError(f"{path} is damaged")
             head = Head(**json.loads(content))
-            if begin is not None:
-                file.seek(begin)
-            for kind, content, at in _records(file):
-                yield head, content if kind == EVENT else End(*_END.unpack(content))
-                if at == stop:
-                    break
-            else:
-                raise ValueError(f"{path} is damaged")
+            if head.previous > after if last is None else head.previous != last:
+                raise ValueError(f"The saved log in {folder} is damaged: a part before {path.name} is missing")
+            reached, last = max(reached, head.start), head.start
+            for end, stop in _ends(path, places):
+                if end.previous != last:             # a damaged length can lead past an END, to a later one that is intact
+                    raise ValueError(f"{path} is damaged")
+                last = end.end
+                if until is not None and end.end > until:
+                    return
+                if end.end > after:
+                    file.seek(begin)
+                    yield head, end, _events(path, file, stop)
+                begin, reached = stop, max(reached, end.end)
+    if until is not None and reached < until:
+        raise ValueError(f"The saved log in {folder} is damaged: a part at the end is missing")
+
+
+def _events(path: Path, file, stop: int):
+    """The events up to the END that ends at `stop`."""
+    for kind, content, at in _records(file):
+        if at == stop:
+            return
+        yield content
+    raise ValueError(f"{path} is damaged")
 
 
 # ---------------------------------------------------------------- writing
@@ -165,7 +182,7 @@ class Spool:
                         if end.previous != (last.end if last else head.start):
                             end, good = last, good - len(content) - _RECORD.size
                             break
-            if head is None or (self.head and head.previous != self.position):
+            if head is None or (head.previous != self.position if self.head else head.previous > start):
                 for wrong in found[number:]:
                     wrong.unlink()
                 break

@@ -1,6 +1,6 @@
-"""Shared helpers that turn values from Postgres's log into the types the copy stores.
+"""Shared helpers that turn values from the source's log into the types the copy stores.
 
-Postgres sends every value as text. DuckDB does the actual conversion, so the functions here either
+Every value arrives as text. DuckDB does the actual conversion, so the functions here either
 prepare that text or build the SQL expression that converts it.
 """
 

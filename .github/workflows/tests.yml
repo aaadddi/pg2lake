@@ -48,8 +48,12 @@ jobs:
           - name: replication to S3
             tests: tests/test_cdc_postgres.py tests/test_cdc_verify.py tests/test_cdc_history.py tests/test_cdc_no_key.py
             replicate_to_s3: "1"        # a few of these only make sense on a local disk, and are skipped
+          - name: replication from MySQL
+            tests: tests/test_mysql_cdc.py tests/test_mysql_cascades.py tests/test_mysql_collector.py
           - name: everything else
-            tests: tests --ignore-glob=tests/test_cdc_*.py --ignore-glob=tests/test_app_*.py
+            tests: >-
+              tests --ignore-glob=tests/test_cdc_*.py --ignore-glob=tests/test_app_*.py
+              --ignore=tests/test_mysql_cdc.py --ignore=tests/test_mysql_cascades.py --ignore=tests/test_mysql_collector.py
             spark: true
     runs-on: ubuntu-latest
     timeout-minutes: 30

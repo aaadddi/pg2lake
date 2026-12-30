@@ -28,6 +28,8 @@ INTERVALS = {"5s": "Every 5 seconds", "30s": "Every 30 seconds", "60s": "Every m
 DEFAULTS = {"name": workspaces.MAIN, "tables": [], "format": "iceberg", "destination": "local", "folder": "", "s3_folder": "", "every": "60s", "retention": "1h",
             "size": "64MB", "start": True}
 
+AFTER_A_RESTART = "After a restart of this computer, open pg2lake to go on: it lists what was interrupted."
+
 
 def start_button(tables: list[str], label: str, name: str = "") -> None:
     """The button that opens the setup, for a new replication or to repeat the one called `name`."""
@@ -303,4 +305,5 @@ def _snapshot(settings: Settings, tables: list[str], plan: dict) -> bool:
                                       help="Other copies, such as Parquet, are not touched.")
     plan["start"] = st.checkbox("Start the schedule right after the first snapshot", key=_seed(plan, "start"),
                                 help="It runs in the background, also when this page is closed.")
+    st.caption(AFTER_A_RESTART)
     return not exist or plan["replace"]

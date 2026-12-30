@@ -13,6 +13,7 @@ SCHEMA = "CREATE TABLE IF NOT EXISTS cdc (id INTEGER PRIMARY KEY CHECK (id = 1),
 
 
 STOP_FILE = "cdc-stop"
+RUNNING_FILE = "cdc-running"                 # there from when `cdc run` starts to repeat until someone stops it or an error ends it
 ORIGIN_FILE = "cdc-runner-origin"            # what ORIGIN_VARIABLE was in the process that repeats `cdc run`
 ORIGIN_VARIABLE = "PG2LAKE_RUN_ORIGIN"       # set by background.py for the processes it starts
 
@@ -30,11 +31,17 @@ class Pipeline:
     keys        table -> positions of the primary key columns; empty if complete rows are compared
     slot, publication           what was created in Postgres
     server, log_name            for MySQL: the server and the name of its binlog files, which positions belong to
+    any_case    for MySQL: are names that differ only in upper and lower case the same table there?
     identities  table -> the REPLICA IDENTITY to put back, for Postgres tables where setup turned on FULL
     folder      where the tables are written; empty for the project's warehouse folder
     every_s      seconds between scheduled snapshots
     retention_s  how long past versions of the data can be opened
     history_s    how long snapshot records and the change log are kept
+    log_limit    bytes the log may take on this computer, for a source whose log is saved here (MySQL)
+    cascades    what can change rows without being logged, as the source's log module describes it (MySQL: foreign keys)
+    out_of_date  table -> why its copy may be wrong until it is copied again (see out_of_date.py)
+    copied_at   table -> when it was last copied again
+    copy_again_s  the least time between two such copies of a table
     state       "snapshot" while the first copy is being made, then "replicating"
     position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
                 ahead of it if another copy of this folder has read on
@@ -47,6 +54,7 @@ class Pipeline:
     publication: str = ""
     server: str = ""
     log_name: str = ""
+    any_case: bool = True
     identities: dict[str, str] = field(default_factory=dict)
     format: str = "iceberg"
     destination: str = "local"
@@ -54,6 +62,11 @@ class Pipeline:
     every_s: float = 60
     retention_s: float = 3600
     history_s: float = 30 * 86400
+    log_limit: int = 2 << 30
+    cascades: list[dict] = field(default_factory=list)
+    out_of_date: dict[str, dict] = field(default_factory=dict)
+    copied_at: dict[str, float] = field(default_factory=dict)
+    copy_again_s: float = 3600
     state: str = "snapshot"
     position: int = 0
     created_at: float = field(default_factory=time.time)
@@ -96,6 +109,7 @@ def save(warehouse: Path, p: Pipeline) -> None:
 
 def delete(warehouse: Path) -> None:
     """Forget the pipeline."""
+    clear_running(warehouse)
     with _connect(warehouse) as con:
         con.execute("DELETE FROM cdc")
 
@@ -108,6 +122,11 @@ def lock(warehouse: Path, wait_s: float = 0):
     with exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
                                             f"{warehouse}; try again when it has finished", wait_s):
         yield
+
+
+def locked(warehouse: Path) -> bool:
+    """Is a process changing the replicated tables right now?"""
+    return is_held(warehouse / "cdc.lock")
 
 
 @contextmanager
@@ -150,6 +169,21 @@ def runner_active(warehouse: Path) -> bool:
     return is_held(warehouse / "cdc-runner.lock")
 
 
+def mark_running(warehouse: Path) -> None:
+    """Note that a repeating `cdc run` has begun. Unlike its lock, the note survives a restart of the computer."""
+    (warehouse / RUNNING_FILE).touch()
+
+
+def clear_running(warehouse: Path) -> None:
+    """It was ended on purpose, or by an error that is shown elsewhere."""
+    (warehouse / RUNNING_FILE).unlink(missing_ok=True)
+
+
+def interrupted(warehouse: Path) -> bool:
+    """Did a repeating `cdc run` end without anyone stopping it, such as with the computer?"""
+    return (warehouse / RUNNING_FILE).exists() and not stop_requested(warehouse) and not runner_active(warehouse)
+
+
 def request_stop(warehouse: Path) -> None:
     """Ask a repeating `cdc run` in another process to end after its current capture."""
     (warehouse / STOP_FILE).touch()
@@ -158,6 +192,30 @@ def request_stop(warehouse: Path) -> None:
 def clear_stop_request(warehouse: Path) -> None:
     """Forget an earlier request_stop()."""
     (warehouse / STOP_FILE).unlink(missing_ok=True)
+
+
+def last_stop_request(warehouse: Path) -> int | None:
+    """When request_stop() was last called (st_mtime_ns); None if that was forgotten."""
+    try:
+        return (warehouse / STOP_FILE).stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def forget_stop_request(warehouse: Path, earlier: int | None) -> None:
+    """Forget the request that last_stop_request() gave as `earlier`, but never a newer one, whenever it is made: the file is moved
+    away before it is looked at, so that a request from now on makes a file of its own."""
+    if earlier is None:
+        return
+    asked, moved = warehouse / STOP_FILE, warehouse / f"{STOP_FILE}.old"
+    try:
+        asked.replace(moved)
+    except FileNotFoundError:
+        return
+    if moved.stat().st_mtime_ns == earlier:
+        moved.unlink()
+    else:
+        moved.replace(asked)
 
 
 def stop_requested(warehouse: Path) -> bool:

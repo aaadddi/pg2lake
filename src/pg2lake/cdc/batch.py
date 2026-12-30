@@ -9,7 +9,7 @@ Pure: no database and no files, so the ordering rules can be tested with hand-wr
 
 from dataclasses import dataclass, field
 
-from ..sources.changes import UNCHANGED, Begin, Commit, Delete, Insert, Relation, Truncate, Update
+from ..sources.changes import UNCHANGED, Begin, Commit, Delete, Insert, OutOfDate, Relation, Truncate, Update
 
 
 class SchemaChanged(Exception):
@@ -106,6 +106,7 @@ class Batch:
         """`applied` holds the position each table already has: earlier changes are skipped."""
         self.schema, self.columns, self.keys, self.applied = schema, columns, keys, applied
         self.tables: dict[str, TableBatch] = {}
+        self.out_of_date: dict[str, tuple[str, float]] = {}      # table -> (why, since) if rows changed that aren't in the log
         self.end_lsn: int | None = None        # end of the last whole transaction
         self.transactions = 0
         self._relations: dict[int, str] = {}
@@ -122,6 +123,10 @@ class Batch:
             self.transactions += 1
         elif isinstance(msg, Relation):
             self._relation(msg)
+        elif isinstance(msg, OutOfDate):
+            for table in msg.tables:
+                if self._transaction.commit_lsn >= self.applied[table]:
+                    self.out_of_date.setdefault(table, (msg.why, self._transaction.commit_time_us / 1e6))
         elif isinstance(msg, Truncate):
             entry = self._next_entry(lsn, raw)
             for relation in msg.relations:

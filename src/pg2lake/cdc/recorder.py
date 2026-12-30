@@ -8,10 +8,11 @@ recover() repairs a capture that stopped in between, by comparing files with the
 """
 
 import re
+import uuid
 from pathlib import Path
 
 from ..connection.config import Settings
-from . import change_log, history, versions
+from . import change_log, history, iceberg, versions
 from .history import DONE, INTERRUPTED, MANUAL, RUNNING, Snapshot, TableState
 
 
@@ -43,9 +44,29 @@ class Recorder:
         _adopt(self.settings, self.snapshot, table, path, end_position)
         self._save()
 
+    def copying(self, table: str) -> str:
+        """All rows of the table are about to be replaced. Returns the mark for iceberg.replace_rows()."""
+        mark = self.snapshot.tables.setdefault(table, TableState()).replacing = uuid.uuid4().hex
+        self._save()
+        return mark
+
+    def copied(self, table: str) -> None:
+        """The table was copied again as a whole."""
+        state = self.snapshot.tables[table]
+        state.copied, state.replacing = True, ""
+        self._save()
+
+    def moved_on(self, captured_at: float, position: int) -> None:
+        """The capture goes on to a later moment."""
+        self.snapshot.captured_at, self.snapshot.position = captured_at, position
+
     def finish(self, tables: list[str], seconds: float, transactions: int) -> Snapshot | None:
         """Complete the record with every table's version. Returns None if there was nothing to record."""
         if self.snapshot.id is None:
+            return None
+        _settle(self.settings, self.snapshot)
+        if self.snapshot.kind != MANUAL and not _did_something(self.snapshot):          # copying a table again failed
+            history.delete_snapshot(self.settings.warehouse, self.snapshot.id)
             return None
         self.snapshot.seconds, self.snapshot.transactions = seconds, transactions
         _complete(self.settings, self.snapshot, tables, DONE)
@@ -80,10 +101,24 @@ def recover(settings: Settings, tables: list[str], positions: dict[str, int]) ->
             else:
                 path.unlink()
     for snapshot in unfinished.values():
-        if snapshot.changes:
+        _settle(settings, snapshot)
+        if _did_something(snapshot):
             _complete(settings, snapshot, tables, INTERRUPTED)
         else:
             history.delete_snapshot(settings.warehouse, snapshot.id)
+
+
+def _settle(settings: Settings, snapshot: Snapshot) -> None:
+    """Find out whether the replacing of a table's rows that wasn't noted as done has happened: then the table has its mark."""
+    for table, state in snapshot.tables.items():
+        if state.replacing:
+            state.copied = iceberg.last_replaced(settings, table) == state.replacing
+            state.replacing = ""
+
+
+def _did_something(snapshot: Snapshot) -> bool:
+    """Is there anything to show in the history?"""
+    return bool(snapshot.changes) or any(t.copied for t in snapshot.tables.values())
 
 
 def _adopt(settings: Settings, snapshot: Snapshot, table: str, path: Path, end_position: int) -> None:

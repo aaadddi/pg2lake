@@ -4,6 +4,11 @@ PyIceberg writes addresses: file:///folder/x or s3://bucket/folder/x. The rest o
 on this computer; an address in S3 stays as it is (`plain`).
 """
 
+import atexit
+import contextlib
+import math
+import threading
+import time
 from pathlib import Path
 
 from pyiceberg.io.pyarrow import PyArrowFileIO
@@ -26,6 +31,92 @@ class TableIO(PyArrowFileIO):
         from . import s3
 
         return s3.filesystem(f"{s3.PREFIX}{netloc}")
+
+
+class NewFiles:
+    """A table's file access for one write, which knows every file it began. PyIceberg writes several at a time, and after an error
+    it names none of them, while others are still being written."""
+
+    LONGEST_WAIT_S = 60
+
+    def __init__(self, io):
+        """Everything but new files goes straight to `io`."""
+        self._io, self._begun, self._given_up, self._lock = io, {}, False, threading.Lock()
+        self._left = set()                           # files that give_up() still has to delete
+
+    def __getattr__(self, name: str):
+        """What isn't about new files."""
+        return getattr(self._io, name)
+
+    def new_output(self, location: str):
+        """PyIceberg asks for each file here, and then opens it with create()."""
+        return _NewFile(self, self._io.new_output(location))
+
+    def open(self, file, overwrite: bool):
+        """Open a new file for writing, unless the write was given up."""
+        with self._lock:
+            if self._given_up:
+                raise OSError("Another file of this table couldn't be written")
+            self._begun[file.location] = None                      # being opened
+        try:
+            stream = file.create(overwrite)
+        except BaseException:
+            self._begun[file.location] = contextlib.nullcontext()          # nothing to wait for
+            raise
+        self._begun[file.location] = stream
+        return stream
+
+    def give_up(self) -> None:
+        """Begin no more files, and delete each one as soon as it is no longer being written: before that, it could appear again. The
+        error isn't held back for longer than LONGEST_WAIT_S. What is still being written then is deleted later, in a thread of its own,
+        or when this process ends normally."""
+        with self._lock:
+            self._given_up = True
+        self._left = set(self._begun)
+        self._delete(time.monotonic() + self.LONGEST_WAIT_S)
+        if self._left:
+            atexit.register(self._delete_at_exit)
+            threading.Thread(target=self._delete, args=(math.inf,), name="pg2lake-new-files", daemon=True).start()
+
+    def _delete_at_exit(self) -> None:
+        """Delete what is left. Python calls this after it has waited for the threads that PyIceberg writes in."""
+        for location in list(self._left):
+            with contextlib.suppress(Exception):
+                self._io.delete(location)
+
+    def _delete(self, ends: float) -> None:
+        """Delete the files that are left as soon as their writing has ended, until time.monotonic() is `ends`."""
+        while True:
+            for location in list(self._left):
+                stream = self._begun[location]
+                if stream is not None and getattr(stream, "closed", True):
+                    with contextlib.suppress(Exception):          # the error that led here is the one to show
+                        self._io.delete(location)
+                    self._left.discard(location)
+            if not self._left or time.monotonic() > ends:
+                atexit.unregister(self._delete_at_exit)
+                return
+            time.sleep(0.02)
+
+
+class _NewFile:
+    """PyIceberg's new file, which tells NewFiles when it is opened."""
+
+    def __init__(self, files: NewFiles, file):
+        """`file` is PyIceberg's own."""
+        self._files, self._file = files, file
+
+    def __getattr__(self, name: str):
+        """All the rest."""
+        return getattr(self._file, name)
+
+    def __len__(self) -> int:
+        """Its bytes."""
+        return len(self._file)
+
+    def create(self, overwrite: bool = False):
+        """Open it for writing."""
+        return self._files.open(self._file, overwrite)
 
 
 def plain(uri: str) -> str:

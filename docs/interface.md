@@ -6,6 +6,8 @@ Start it with `pg2lake ui`.
   type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. The list is saved in
   `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page. **Archive** hides a
   connection until you restore it; its copies stay, and its replication goes on.
+- **Interrupted replications** are listed above the connections after a restart of the computer or a crash. Choose which ones go
+  on, and type the passwords that are needed ([cdc.md](cdc.md#after-a-restart-of-the-computer)).
 - **Open** a connection to get the pages below, starting with an **Overview**. The **Source** box at the top right of
   Overview and Verify shows the database, and switches to another connection without leaving the page. For MySQL,
   the pages that need Postgres say "Coming soon".

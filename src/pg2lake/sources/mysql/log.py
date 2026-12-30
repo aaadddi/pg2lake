@@ -1,27 +1,47 @@
-"""MySQL's binlog, as sources/logs.py describes it. So far the first copy; reading changes comes next, and until then this
-module isn't in logs.LOGS.
+"""MySQL's binlog, as sources/logs.py describes it. Its changes are saved on this computer all the time (collector.py), and
+applied from there (messages.py).
 
 MySQL has nothing like Postgres's slot, which gives a position and the snapshot that belongs to it. So the tables are locked
 against writes for a few milliseconds, in which a second session opens its snapshot and the first asks for the position.
 """
 
-from contextlib import contextmanager
+import time
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 
 import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from ..changes import LogStatus
-from . import binlog, replication
+from ..changes import LogBroken, LogStatus, LogWaits
+from . import binlog, cascades, collector, messages, replication, spool
 from .binlog import position, position_number, position_text
-from .replication import CONNECTION_ERRORS, check, connect, describe_table
+from .replication import CONNECTION_ERRORS, check, describe_table
 
 __all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_number", "position_text"]
 
 # While LOCK TABLES waits for a long transaction, all later writes to the table wait behind it. So it gives up soon.
 LOCK_WAIT_S = 5
+SAVES_LOG = True
+LOGS_ALL_CHANGES = False                     # not those that foreign keys make, before 9.6
+WATCH_S = 15                                 # how long the collector gets to follow a new foreign key
+READY_S = 10                                 # applying waits this long for the newest changes to be saved, then takes what is there
+LONGEST_READY_S = 600                        # and this long if there is nothing yet, such as during one large transaction
 LONG_COPY_S = 7 * 86400                      # how long a connection may sit idle while tables are copied
 _LOCK_TIMEOUT, _TABLE_CHANGED = 1205, "Table definition has changed"
+
+
+@contextmanager
+def connect(settings):
+    """A connection. A wrong password is an error that isn't tried again, because that could lock the account."""
+    with ExitStack() as held:
+        try:
+            conn = held.enter_context(replication.connect(settings))
+        except pymysql.err.OperationalError as error:
+            if error.args[0] in collector.ONLY_A_PERSON:
+                raise collector.NeedsHelp(f"MySQL doesn't let pg2lake in: {error.args[-1]}") from None
+            raise
+        yield conn
 
 
 def current_position(conn) -> tuple[int, float]:
@@ -34,7 +54,8 @@ def current_position(conn) -> tuple[int, float]:
 
 def plan(conn, schema: str, p, name: str, others: list) -> None:
     """Note which server and which log the positions belong to: on another server they mean something else."""
-    p.server = replication._rows(conn, "SELECT @@server_uuid")[0][0]
+    p.server, names = replication._rows(conn, "SELECT @@server_uuid, @@lower_case_table_names")[0]
+    p.any_case = int(names) != 0
     p.log_name = replication.log_end(conn)[0].rsplit(".", 1)[0]
 
 
@@ -42,20 +63,45 @@ def prepare(conn, schema: str, p) -> None:
     """Nothing: check() has made sure that the binlog has everything."""
 
 
-def undo(conn, schema: str, p) -> None:
-    """Nothing was created on the server."""
+def undo(settings, conn, p) -> None:
+    """Delete the saved log. Nothing was created on the server."""
+    collector.end_all(settings.warehouse)
 
 
 @contextmanager
 def first_snapshot(settings, conn, p):
-    """Lock the tables for a moment, in which both the snapshot is opened and the position is read."""
+    """Lock the tables for a moment, in which both the snapshot is opened and the position is read. Copying can take longer than
+    MySQL keeps its log, so meanwhile the changes are saved already."""
+    with _snapshot(settings, conn, p.tables) as (start, clock, con), collecting(settings, replace(p, position=start)) as saving:
+        yield start, clock, con
+    # Anything else that ended it can still be solved, and `cdc run` says so. But then this copy could never be continued.
+    if saving and isinstance(saving.error, collector.LogLost):
+        raise LogBroken(f"While the tables were copied: {saving.error}")
+
+
+@contextmanager
+def new_snapshot(settings, conn, p, tables: list[str]):
+    """The same for some of the tables, later. The log is being saved already."""
+    rules, ends = cascades.version(p.cascades), time.monotonic() + WATCH_S
+    # What happens to a parent after the snapshot must be noted, so the collector has to follow the same foreign keys before.
+    while not (s := collector.status(settings.warehouse)) or s.rules != rules:
+        if time.monotonic() > ends:
+            raise ValueError("MySQL's log isn't being saved right now")
+        time.sleep(0.05)
+    with _snapshot(settings, conn, tables) as found:
+        yield found
+
+
+@contextmanager
+def _snapshot(settings, conn, tables: list[str]):
+    """(position, MySQL's clock, DuckDB connection that shows the tables exactly there)."""
     con = connect_with_source(settings, read_only=False)       # _open_reader makes MySQL itself refuse changes
     try:
         _open_reader(con)
         with conn.cursor() as cursor:
             cursor.execute("SET SESSION wait_timeout = %s", [LONG_COPY_S])
-        with _locked(conn, settings.schema, p.tables):
-            _send(con, f"SELECT 1 FROM {_name(settings.schema, p.tables[0])} LIMIT 1")          # opens the snapshot, of all tables
+        with _locked(conn, settings.schema, tables):
+            _send(con, f"SELECT 1 FROM {_name(settings.schema, tables[0])} LIMIT 1")          # opens the snapshot, of all tables
             start, clock = current_position(conn)
         if binlog.split(start)[1] >= binlog.REACHABLE:
             raise ValueError("MySQL's newest binlog file is larger than 4 GB, and the log can't be asked for from there. "
@@ -87,12 +133,6 @@ def _send(con, statement: str) -> None:
     con.execute("CALL mysql_execute('src', ?)", [statement]).fetchall()
 
 
-def status(conn, p) -> LogStatus:
-    """Nothing reads the changes yet. MySQL is never told what was stored, so it can't say whether another copy of the project
-    has read on (`confirmed` stays 0)."""
-    return LogStatus("not read yet", None)
-
-
 @contextmanager
 def _locked(conn, schema: str, tables: list[str]):
     """Keep all tables from being written to until the block ends. First waits until open changes to them are finished."""
@@ -114,3 +154,135 @@ def _locked(conn, schema: str, tables: list[str]):
 def _name(schema: str, table: str) -> str:
     """A table's full name the way MySQL takes it."""
     return f"{replication._quote(schema)}.{replication._quote(table)}"
+
+
+# ---------------------------------------------------------------- reading
+
+@contextmanager
+def collecting(settings, p, wait_s: float = 2):
+    """Save the log in a thread of its own, unless another process does."""
+    if wait_s <= 2 and collector.active(settings.warehouse):
+        yield None
+        return
+    saving = collector.Collector(settings, p)
+    saving.start(wait_s)
+    try:
+        yield saving
+    finally:
+        saving.stop()
+
+
+def readable(settings, p, until: int, deadline: float | None = None) -> int:
+    """Wait until everything up to `until` is saved. If that takes long, or there is no more room, a part will do: applying it
+    makes room."""
+    began, waited = time.time(), time.monotonic()
+    while True:
+        s, is_alive = collector.status(settings.warehouse), collector.active(settings.warehouse)
+        waited_s = time.monotonic() - waited
+        fresh = s and is_alive and s.updated >= began       # said by a collector that knows the server as it is now
+        if s and s.state == collector.STOPPED and s.message and not is_alive:
+            if s.lost:
+                raise LogBroken(s.message)
+            raise collector.NeedsHelp(s.message)
+        if fresh and s.position >= until:
+            return until
+        if fresh and s.position > p.position and (waited_s > READY_S or s.state == collector.FULL):
+            return s.position
+        if fresh and s.state == collector.FULL:
+            raise LogWaits(s.message)
+        too_late = deadline is not None and time.monotonic() > deadline
+        if too_late or waited_s > (LONGEST_READY_S if fresh and s.state == collector.COLLECTING else READY_S):
+            raise LogWaits("MySQL's log isn't saved up to now yet" + (f": {s.message}" if s and s.message else ""))
+        time.sleep(0.05)
+
+
+def check_log(settings, conn, p) -> None:
+    """Is it still the same server? The collector finds everything else."""
+    if replication._rows(conn, "SELECT @@server_uuid")[0][0] != p.server:
+        raise LogBroken("Another MySQL server answers now, such as after a failover or a restored backup. Positions in its log "
+                        "mean something else")
+
+
+def check_restart(settings, conn, p) -> None:
+    """MySQL may have deleted its log meanwhile. Nothing can be saving it now."""
+    try:
+        collector.check_restart(settings, p, conn)
+    except collector.LogLost as error:
+        raise LogBroken(str(error)) from None
+
+
+def check_table(conn, schema: str, p, table: str) -> None:
+    """Rows are found in the copy by the primary key it had at the first copy."""
+    if describe_table(conn, schema, table).keys != p.keys[table]:
+        raise LogBroken(f"The primary key of {table} changed")
+
+
+def unlogged(settings, conn, p) -> tuple[list[dict], dict[str, str]]:
+    """The foreign keys that can change replicated tables without a trace in the log. A new one from a table that isn't replicated
+    wasn't watched until now, so what is below it may be out of date already."""
+    if replication.logs_cascades(conn):
+        return [], {}
+    rules, _ = cascades.read(conn, settings.schema, p.tables)
+    missed = {}
+    for rule in rules:
+        parent = tuple(rule["parent"])
+        if rule not in p.cascades and parent in cascades.outside([rule], settings.schema, p.tables):
+            why = f"it has a new foreign key that leads to {cascades.name_of(parent, settings.schema)}"
+            missed |= {t: why for db, t in cascades.below(rules, [rule["child"]]) if db == settings.schema and t in p.tables}
+    return rules, missed
+
+
+def read_round(settings, conn, p, until: int, limit: int | None = None):
+    """From the saved log. MySQL isn't asked."""
+    return messages.read(collector.folder(settings.warehouse), settings.schema, p, until, limit)
+
+
+def confirm(settings, conn, p, position: int) -> None:
+    """Delete the saved files before `position`."""
+    spool.delete_before(collector.folder(settings.warehouse), position)
+
+
+def status(settings, conn, p) -> LogStatus:
+    """How the saved log is doing. MySQL keeps its own for a time that doesn't depend on us, and is never told what was stored, so
+    it can't say whether another copy of the project has read on (`confirmed` stays 0)."""
+    s = collector.status(settings.warehouse)
+    if s is None:
+        return LogStatus(collector.STOPPED, None, saved_bytes=0, limit_bytes=p.log_limit)
+    state = LogStatus.LOST if s.lost else s.state if collector.active(settings.warehouse) else collector.STOPPED
+    return LogStatus(state, None, saved_bytes=spool.size(collector.folder(settings.warehouse)), limit_bytes=p.log_limit)
+
+
+def behind(conn, p, now: int) -> int:
+    """Bytes in the binlog files from p.position to `now`, of all databases on the server."""
+    (first, start), (last, end) = binlog.split(p.position), binlog.split(now)
+    if first >= last:
+        return max(0, end - start)
+    sizes = {int(row[0].rsplit(".", 1)[1]): int(row[1]) for row in replication._rows(conn, "SHOW BINARY LOGS")}
+    return max(0, sizes.get(first, start) - start) + sum(size for n, size in sizes.items() if first < n < last) + end
+
+
+def warnings(settings) -> dict[str, str]:
+    """What the collector found."""
+    s = collector.status(settings.warehouse)
+    return collector.warnings(s, time.time()) if s else {}
+
+
+def converter(type_name: str, type_id: int):
+    """row_values.py gives every value the way the copy expects it."""
+
+
+def decode(raw: bytes):
+    """Not possible yet: the bytes of one row don't say which columns it has."""
+    raise ValueError("MySQL's original messages can't be shown again yet")
+
+
+# ---------------------------------------------------------------- one moment, for verify
+
+def present_moment(settings, table: str, left):
+    """Not built yet."""
+    raise ValueError("A table that is replicated from MySQL can't be compared at one moment yet")
+
+
+def adopt(con, snapshot: str) -> None:
+    """MySQL can't show the same snapshot to another session."""
+    raise ValueError("MySQL can't show the same snapshot to another session")

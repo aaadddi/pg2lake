@@ -6,6 +6,7 @@ primary key works the same way, except that complete rows are compared. The comm
 stores the log position (POSITION), so the data and how far it got can never disagree.
 """
 
+import contextlib
 import logging
 import shutil
 import time
@@ -31,6 +32,7 @@ from .batch import TableBatch
 from .destination import s3_staging, staging_folder, table_folder
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
+REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
 FILE = "__pg2lake_file"
 
 
@@ -89,6 +91,12 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
             "write.metadata.delete-after-commit.enabled": "true",
             "write.metadata.previous-versions-max": str(keep_versions),
         })
+
+
+def target_bytes(settings: Settings, table: str) -> int:
+    """The file size the table was made with."""
+    tbl = get_catalog(settings).load_table((settings.namespace, table))
+    return int(tbl.properties["write.target-file-size-bytes"])
 
 
 def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> None:
@@ -150,10 +158,11 @@ def _text_table(columns: list[list], prefix: str) -> pa.Table:
 
 
 def apply(settings: Settings, table: str, batch: TableBatch, columns: list, types: list[str], key_at: list[int],
-          end_lsn: int, snapshot_id: int, change_file: Path) -> dict:
+          end_lsn: int, snapshot_id: int, change_file: Path, out_of_date: bool = False) -> dict:
     """Apply one table's batch and record `end_lsn`, in one Iceberg commit. Returns what it did.
 
-    The batch's changes are first written to `change_file`, while the copy still has the old values."""
+    The batch's changes are first written to `change_file`, while the copy still has the old values. `out_of_date`: the copy
+    is known to miss changes and will be replaced, so rows that should be in it may be missing."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     fields = tbl.schema().fields
     if [f.name for f in fields] != [c[0] for c in columns]:
@@ -161,11 +170,7 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
     source = logs.of(settings)
     layout = change_log.TableLayout([f.name for f in fields], [duckdb_type(f.field_type) for f in fields],
                                     [source.converter(t, c[1]) for t, c in zip(types, columns)], key_at)
-    tasks = list(tbl.scan().plan_files())
-    if any(t.delete_files for t in tasks):
-        raise ValueError(f"The Iceberg table {table} has delete files, written by another tool; "
-                         f"run `pg2lake doctor {table} --apply` first")
-    files = {iceberg_files.plain(t.file.file_path): t.file for t in tasks}
+    files = _data_files(tbl)
 
     with formats.storable(table, "Iceberg"), connect_duckdb() as con:
         iceberg_files.let_read(con, tbl.location())
@@ -173,21 +178,62 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
             """Write the change log; the SQL reads the rows of the copy that it refers to."""
             change_log.write(con, change_file, snapshot_id, batch, layout, copy_rows_sql)
 
-        rewrite = _rewrite_by_key if key_at else _rewrite_whole_rows
-        hit, added, n_rows = rewrite(con, tbl, batch, layout, list(files), write_log)
+        if key_at:
+            hit, added, n_rows = _rewrite_by_key(con, tbl, batch, layout, list(files), write_log)
+        else:
+            hit, added, n_rows = _rewrite_whole_rows(con, tbl, batch, layout, list(files), write_log, out_of_date)
 
-    with tbl.transaction() as tx:
-        tx.set_properties({POSITION: source.position_text(end_lsn)})
-        if hit or added:
-            with tx.update_snapshot(snapshot_properties={POSITION: source.position_text(end_lsn)}).overwrite() as snap:
-                for path in hit:
-                    snap.delete_data_file(files[path])
-                for f in added:
-                    snap.append_data_file(f)
+    _commit(tbl, [files[path] for path in hit], added, source.position_text(end_lsn))
     return {"changes": batch.changes, "rows_written": n_rows, "keys": len(batch.rows or batch.row_counts),
             "files_rewritten": len(hit), "files_added": len(added),
             "bytes_written": sum(f.file_size_in_bytes for f in added),
             "bytes_read": sum(files[path].file_size_in_bytes for path in hit)}
+
+
+def replace_rows(settings: Settings, table: str, folder: Path | str, position: int, mark: str) -> int:
+    """Replace all rows by those that write_snapshots() has staged, which are the table at `position`, in one commit. Earlier versions
+    stay, as after any other change. The commit also saves `mark`, so that last_replaced() can tell whether it has happened: an empty
+    table that stays empty gets no new version. Returns the number of rows."""
+    tbl = get_catalog(settings).load_table((settings.namespace, table))
+    old, added = _data_files(tbl), []
+    names = ", ".join(_quote(f.name) for f in tbl.schema().fields)
+    with formats.storable(table, "Iceberg"), connect_duckdb() as con:
+        try:
+            for path in formats.parquet_files(staging_folder(settings, folder, table)):       # one at a time, to bound memory
+                added += _write_files(con, tbl, f"SELECT {names} FROM {_files_sql([str(path)])}")
+        except BaseException:                         # it is tried again later: don't leave a part of the table each time
+            for file in added:
+                with contextlib.suppress(Exception):  # the first error is the one to show
+                    tbl.io.delete(file.file_path)
+            raise
+    _commit(tbl, list(old.values()), added, logs.of(settings).position_text(position), {REPLACED: mark})
+    return sum(f.record_count for f in added)
+
+
+def last_replaced(settings: Settings, table: str) -> str:
+    """The `mark` of the last replace_rows() that was committed. Empty if there never was one."""
+    return get_catalog(settings).load_table((settings.namespace, table)).properties.get(REPLACED, "")
+
+
+def _data_files(tbl) -> dict:
+    """The table's data files by path."""
+    tasks = list(tbl.scan().plan_files())
+    if any(t.delete_files for t in tasks):
+        raise ValueError(f"The Iceberg table {tbl.name()[-1]} has delete files, written by another tool; "
+                         f"run `pg2lake doctor {tbl.name()[-1]} --apply` first")
+    return {iceberg_files.plain(t.file.file_path): t.file for t in tasks}
+
+
+def _commit(tbl, removed: list, added: list, position_text: str, properties: dict[str, str] | None = None) -> None:
+    """Take data files out of the table and add others, together with the log position and other properties of the table."""
+    with tbl.transaction() as tx:
+        tx.set_properties({POSITION: position_text, **(properties or {})})
+        if removed or added:
+            with tx.update_snapshot(snapshot_properties={POSITION: position_text}).overwrite() as snap:
+                for f in removed:
+                    snap.delete_data_file(f)
+                for f in added:
+                    snap.append_data_file(f)
 
 
 def _files_sql(paths: list[str], row_numbers: bool = False) -> str:
@@ -198,7 +244,7 @@ def _files_sql(paths: list[str], row_numbers: bool = False) -> str:
 
 
 def _write_files(con, tbl, query: str) -> list:
-    """Write a query's rows as new data files of the table, not yet part of it."""
+    """Write a query's rows as new data files of the table, not yet part of it. After an error, none of them are left."""
     from pyiceberg.io.pyarrow import _dataframe_to_data_files
 
     data = con.sql(query).to_arrow_table()
@@ -206,7 +252,12 @@ def _write_files(con, tbl, query: str) -> list:
         return []
     arrow_schema = tbl.schema().as_arrow()
     data = data.rename_columns(arrow_schema.names).cast(arrow_schema)
-    return list(_dataframe_to_data_files(tbl.metadata, data, tbl.io))
+    new = iceberg_files.NewFiles(tbl.io)
+    try:
+        return list(_dataframe_to_data_files(tbl.metadata, data, new))
+    except BaseException:
+        new.give_up()
+        raise
 
 
 # Both functions below return (data files to take out of the table, data files to add, rows that are new).
@@ -239,7 +290,7 @@ def _rewrite_by_key(con, tbl, batch: TableBatch, layout: change_log.TableLayout,
 
 
 def _rewrite_whole_rows(con, tbl, batch: TableBatch, layout: change_log.TableLayout, files: list[str],
-                        write_log) -> tuple:
+                        write_log, out_of_date: bool) -> tuple:
     """For a table without a primary key: take out as many copies of each row as were removed, whichever they
     are, because identical rows are interchangeable. Then add the new ones."""
     write_log(None)                           # Postgres sent the complete old rows
@@ -249,7 +300,7 @@ def _rewrite_whole_rows(con, tbl, batch: TableBatch, layout: change_log.TableLay
     if batch.truncated:
         hit = files
     else:
-        hit = _find_removed_rows(con, tbl, layout, files)
+        hit = _find_removed_rows(con, tbl, layout, files, out_of_date)
 
     new = ", ".join(f"CAST(r.v{i} AS {layout.sql_types[i]}) AS {names[i]}" for i in columns)
     added = _write_files(con, tbl, f"SELECT {new} FROM row_counts r, UNNEST(range(r.copies)) WHERE r.copies > 0")
@@ -282,9 +333,9 @@ def _comparable(expression: str, sql_type: str) -> str:
     return f"CAST({expression} AS VARCHAR)" if sql_type in ("FLOAT", "DOUBLE") else expression
 
 
-def _find_removed_rows(con, tbl, layout: change_log.TableLayout, files: list[str]) -> list[str]:
+def _find_removed_rows(con, tbl, layout: change_log.TableLayout, files: list[str], out_of_date: bool) -> list[str]:
     """Choose which rows of the copy to take out: DuckDB table removed_rows (path, place in the file).
-    Returns the files they are in. It is an error if the copy doesn't have them all."""
+    Returns the files they are in. It is an error if the copy doesn't have them all, unless it is known to be out of date."""
     expected = con.execute("SELECT COALESCE(-SUM(copies), 0) FROM row_counts WHERE copies < 0").fetchall()[0][0]
     if not expected:
         return []
@@ -302,8 +353,9 @@ def _find_removed_rows(con, tbl, layout: change_log.TableLayout, files: list[str
             WHERE copy_number <= -copies""")
         found = con.execute("SELECT COUNT(*) FROM removed_rows").fetchall()[0][0]
     else:
+        con.execute("CREATE TABLE removed_rows (path VARCHAR, place BIGINT)")
         found = 0
-    if found != expected:
+    if found != expected and not out_of_date:
         raise RuntimeError(f"{tbl.name()[-1]}: {expected - found:,} rows that Postgres removed or changed are not in the "
                            "copy, so it no longer matches. Run `pg2lake cdc drop`, then `pg2lake cdc init --replace`.")
     return [r[0] for r in con.execute("SELECT DISTINCT path FROM removed_rows ORDER BY path").fetchall()]

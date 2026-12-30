@@ -35,12 +35,15 @@ stay at the top.
 | `sources/` | One folder per database kind, dispatched by `Settings.kind`; the files beside them are shared. `postgres/source.py`: psycopg connections, read-only, with a statement timeout. `mysql/source.py`: introspection through DuckDB's `mysql` extension. |
 | `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
 | `sources/mysql/query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
-| `sources/mysql/row_values.py`, `json_binary.py` | Rows from MySQL's binlog as the values the first copy has. Not used by replication yet. The extra `mysql` installs `mysql-replication`, which connects and splits the log; JSON, times, sets and text are read by our own code, because the library changes some of them. |
+| `sources/mysql/row_values.py`, `json_binary.py` | Rows from MySQL's binlog as the values the first copy has. The extra `mysql` installs `mysql-replication`, which connects and splits the log; JSON, times, sets and text are read by our own code, because the library changes some of them. |
 | `sources/mysql/replication.py` | The connection to MySQL for replication, and what `check` needs there: the settings of the binlog, how long it is kept, rights, and per table its key, engine, types and cascading foreign keys. Changes nothing. `REPORT` is the issue with the problems per version |
-| `sources/mysql/log.py` | The first copy from MySQL and the place in the binlog that belongs to it: the tables are locked for a few milliseconds while the snapshot is opened. Sets the isolation level itself. Not in `logs.LOGS` until changes can be read |
+| `sources/mysql/log.py` | What `sources/logs.py` asks for, for MySQL. The first copy and the place in the binlog that belongs to it: the tables are locked for a few milliseconds while the snapshot is opened. Sets the isolation level itself. Reading goes through the saved log, never MySQL itself. `verify` at one moment is missing |
 | `sources/mysql/binlog.py` | MySQL's binlog as the server sends it: places in it, asking for it, and what has to be known about an event to decide whether it is kept. |
-| `sources/mysql/collector.py` | Saves the changes of the replicated tables as soon as MySQL logs them, because MySQL deletes its log by age. Finds every gap, connects again by itself, keeps to a disk limit, and says what the user should know. Not started by `cdc run` yet |
+| `sources/mysql/collector.py` | Saves the changes of the replicated tables as soon as MySQL logs them, because MySQL deletes its log by age. Finds every gap, connects again by itself, keeps to a disk limit, and says what the user should know. `cdc run` keeps one going all the time, also after applying failed; other commands start one if none is running |
 | `sources/mysql/spool.py` | The files the log is saved in until it is applied (`warehouse/cdc-spool/`), and where to go on after a crash |
+| `sources/mysql/cascades.py` | Which foreign keys change child tables without a trace in MySQL's log, and which logged changes set them off |
+| `sources/mysql/messages.py` | The saved log as the messages of `sources/changes.py` |
+| `sources/mysql/statements.py` | What an SQL statement in the log does to the replicated tables: nothing, `TRUNCATE`, or something that stops replication |
 | `storage/folders.py` | Checks for folders a user chooses. |
 | `storage/s3_login.py` | Which S3 login is used, and choosing another: shared by the interface and `pg2lake s3 login`. |
 | `storage/aws_logins.py` | The AWS logins in `~/.aws`, and signing in through the browser. |
@@ -66,7 +69,9 @@ stay at the top.
 | `doctor/health.py` | Iceberg table health score from metadata only ([doctor.md](doctor.md)). |
 | `doctor/maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `connection/workspaces.py` | The folder each replication works in, and the name of its copies (`iceberg@backup`). |
+| `cdc/out_of_date.py` | Which copies may be out of date because the source changed rows without logging it, when they may be copied again, and what the user is told. |
 | `cdc/replications.py` | Every replication of a connection, with its status. |
+| `cdc/recovery.py` | Which replications ended with the computer or by a crash, and going on with one if no change was lost. |
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
 | `sources/logs.py`, `sources/changes.py`, `sources/postgres/log.py` | What replication needs from a source's log, and Postgres's version of it. See [below](#one-interface-to-a-sources-log). |
 | `cli/main.py` | The `pg2lake` command: puts the commands together, runs one, turns errors into one line. |
@@ -77,6 +82,7 @@ stay at the top.
 | `ui/parts/state.py` | What the pages know about the open connection: its tables, the engines, and the copies they can read. |
 | `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
+| `ui/views/recovery.py` | On the home page: interrupted replications, their passwords, and what became of each. |
 | `ui/views/replication.py`, `replication_setup.py`, `replication_move.py` | Its Replication page: the list, and one replication's status, schedule and log; the setup steps; and moving to another folder. |
 | `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
 | `ui/parts/replication_picker.py` | The "Replication" field of the History, Snapshots and Changes pages. |
@@ -110,8 +116,8 @@ Iceberg copies goes through `lakehouse.every_version`, or it only sees the first
 
 Replication reaches the source only through the module that `sources/logs.py` picks for `Settings.kind`; its docstring lists what such
 a module provides. Changes arrive as the messages of `sources/changes.py`, and positions are whole numbers that only the module
-turns into text. Postgres is the only kind so far: `sources/postgres/log.py`, on top of `replication.py` (SQL) and `pgoutput.py`
-(message format). `tests/test_cdc_logs.py` fails if other code reaches into the folder of one source. The pages and messages still speak of Postgres.
+turns into text. There are two: `sources/postgres/log.py`, on top of `replication.py` (SQL) and `pgoutput.py` (message format), and
+`sources/mysql/log.py`, on top of `collector.py` (saves the log here) and `messages.py` (turns it into messages). `tests/test_cdc_logs.py` fails if other code reaches into the folder of one source. The pages and messages still speak of Postgres.
 
 ### Interface pattern
 

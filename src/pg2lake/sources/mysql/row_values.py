@@ -80,6 +80,11 @@ class Decoder:
 def read_rows(event):
     """(old, new) for each row of an event: lists with a text or None (NULL) per column. `old` is None for an insert, and
     `new` for a delete."""
+    return ((old, new) for old, new, _ in rows_with_bytes(event))
+
+
+def rows_with_bytes(event):
+    """(old, new, both as MySQL sent them) for each row."""
     if any(c.name is None for c in event.columns):
         raise ValueError("The binlog has no column names (binlog_row_metadata must be FULL)")
     present = [event.columns_present_bitmap]
@@ -89,12 +94,15 @@ def read_rows(event):
     if any(int.from_bytes(bits, "little") & (1 << count) - 1 != (1 << count) - 1 for bits in present):
         raise ValueError("The binlog has incomplete rows (binlog_row_image must be FULL)")
     readers = [_reader(event, i, column) for i, column in enumerate(event.columns)]
+    data = event.packet.packet
     while event.packet.read_bytes < event.event_size:
+        begin = data._position
         rows = [_row(event.packet, readers) for _ in present]
+        original = data.get_all_data()[begin:data._position]
         if isinstance(event, UpdateRowsEvent):
-            yield rows[0], rows[1]
+            yield rows[0], rows[1], original
         else:
-            yield (rows[0], None) if isinstance(event, DeleteRowsEvent) else (None, rows[0])
+            yield (rows[0], None, original) if isinstance(event, DeleteRowsEvent) else (None, rows[0], original)
 
 
 def _row(packet, readers: list) -> list:

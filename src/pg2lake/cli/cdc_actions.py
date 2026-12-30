@@ -6,10 +6,10 @@ import sys
 import time
 
 from .. import sources
-from ..cdc import CDC, change_log, history, move_record, replications
+from ..cdc import CDC, change_log, history, move_record, replications, state
 from ..connection import workspaces
 from ..connection.config import Settings
-from ..doctor.health import parse_duration
+from ..doctor.health import parse_duration, parse_size
 from ..formatting import counted, duration_label, human, local_time
 from ..sources import logs
 
@@ -56,14 +56,21 @@ def _list(settings: Settings, args) -> None:
     for r in found:
         if r.error:
             print(f"✗ {r.name}: {r.error}")
+        for warning in r.warnings:
+            print(f"⚠ {r.name}: {warning}")
     if problem:
-        print(f"✗ Postgres can't be asked: {problem}")
+        print(f"✗ {_source(settings)} can't be asked: {problem}")
     if any(r.status in (replications.LOST, replications.ELSEWHERE) for r in found):
         sys.exit(1)
 
 
+def _source(settings: Settings) -> str:
+    """What the kind of database is called."""
+    return sources.LABELS[settings.kind]
+
+
 def _check(settings: Settings, args) -> None:
-    """Is Postgres ready? Exit code 1 if not."""
+    """Is the database ready? Exit code 1 if not."""
     checks = CDC(settings).check(args.tables or sources.list_tables(settings))
     for check in checks:
         print(f"{'✓' if check.ok else '✗'} {check.name}: {check.detail}")
@@ -74,14 +81,21 @@ def _check(settings: Settings, args) -> None:
 
 
 def _init(settings: Settings, args) -> None:
-    """Create the slot and take the first snapshot."""
+    """Prepare the source and take the first snapshot."""
     cdc = CDC(settings)
     schedule = {name: seconds for name, seconds in _schedule(args).items() if seconds is not None}
     rows = cdc.init(args.tables, format=args.format, destination=args.destination, folder=args.folder,
-                    target_file_size=args.target_file_size, replace=args.replace, **schedule)
+                    target_file_size=args.target_file_size, replace=args.replace, log_limit=_log_limit(args),
+                    copy_again_s=_copy_again(args), **schedule)
     for table, count in rows.items():
         print(f"✓ {table}: {count:,} rows in the first snapshot")
     which = "" if cdc.name == workspaces.MAIN else f" --replication {cdc.name}"
+    print("After a restart of this computer, start `cdc run` again, or open `pg2lake ui`, which lists what was interrupted.")
+    if logs.of(settings).SAVES_LOG:
+        print(f"Now keep `pg2lake cdc run{which}` running. While it runs, every change is saved on this computer at once and applied "
+              f"every {duration_label(cdc.status()['every_s'])}.\n{_source(settings)} deletes its own log after a time, applied or not: "
+              "changes that are deleted while nothing runs here are lost.")
+        return
     print(f"Created a publication and a replication slot in Postgres ({cdc.status()['slot']}).\n"
           f"Postgres now keeps its WAL until pg2lake reads it: run `pg2lake cdc run{which}` regularly, "
           f"or `pg2lake cdc drop{which}` when you no longer need it.")
@@ -94,8 +108,8 @@ def _run(settings: Settings, args) -> None:
     if args.once:
         _print_run(cdc.run_once())
         return
-    for signal_number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signal_number, lambda *_: cdc.stop())
+    signal.signal(signal.SIGINT, lambda *_: cdc.stop())
+    signal.signal(signal.SIGTERM, lambda *_: cdc.stop(by_system=True))         # what a computer sends when it shuts down
     cdc.start(_print_run)
 
 
@@ -103,25 +117,35 @@ def _print_run(result: dict | Exception) -> None:
     """One line per changed table, then a summary. Connection errors are already logged."""
     if isinstance(result, Exception):
         return
+    for table, new in result["copied"].items():
+        print(f"✓ {table}: copied again as a whole, {counted(new['rows'], 'row')} after {new['seconds']:.1f} s")
     for table, done in result["tables"].items():
         print(f"✓ {table}: {counted(done['changes'], 'change')}, {counted(done['files_rewritten'], 'file')} rewritten, "
               f"{human(done['bytes_written'])} written, {human(done['bytes_read'])} read")
-    print(f"{'Up to date' if result['tables'] else 'No changes'} after {result['seconds']:.1f} s; "
-          f"Postgres holds {human(result['held_bytes'])} of WAL", flush=True)
+    held = f"; Postgres holds {human(result['held_bytes'])} of WAL" if result["held_bytes"] else ""
+    print(f"{'Up to date' if result['tables'] or result['copied'] else 'No changes'} after {result['seconds']:.1f} s{held}", flush=True)
 
 
 def _status(settings: Settings, args) -> None:
-    """Position, WAL held and the last error. Exit code 1 if the slot is gone or another copy of the project uses it."""
+    """Position, log kept, warnings and the last error. Exit code 1 if changes were lost or another copy of the project uses it."""
     now = CDC(settings).status()
-    print(f"{now['format']} in {now['folder']}, every {now['every_s']:g} s; slot {now['slot']} ({now['slot_state']})")
-    print("`cdc run` is running" if now["running"] else "`cdc run` is not running: nothing is applied until it is")
+    print(f"{now['format']} in {now['folder']}, every {now['every_s']:g} s" + (
+        f"; slot {now['slot']} ({now['slot_state']})" if now["slot"] else ""))
+    saves, name = now["limit_bytes"] is not None, _source(settings)
+    print("`cdc run` is running" if now["running"] else
+          f"`cdc run` {'was interrupted' if state.interrupted(settings.warehouse) else 'is not running'}: "
+          f"nothing is {'saved or ' if saves else ''}applied until it runs")
     if now["move"]:
         print(f"moving to {now['move']['folder']}: {_progress(now['move'])}")
     if now["last_error"]:
-        print(f"✗ last run failed: {now['last_error']['message']}\n"
-              f"  Until a run works, Postgres keeps its log: {human(now['held_bytes'])} so far")
-    print(f"at {now['position']}, {human(now['behind_bytes'])} of WAL behind; "
-          f"Postgres holds {human(now['held_bytes'])} for this slot")
+        print(f"✗ last run failed: {now['last_error']['message']}")
+        if not saves:
+            print(f"  Until a run works, {name} keeps its log: {human(now['held_bytes'])} so far")
+    for warning in now["warnings"]:
+        print(f"⚠ {warning}")
+    print(f"at {now['position']}, {human(now['behind_bytes'])} of {name}'s log behind; " + (
+        f"changes saved here take {human(now['saved_bytes'])} of the {human(now['limit_bytes'])} they may" if saves else
+        f"{name} holds {human(now['held_bytes'])} for this slot"))
     for table, position in now["tables"].items():
         print(f"  {table}: last change at {position}")
     if now["read_elsewhere"]:
@@ -140,6 +164,8 @@ def _history(settings: Settings, args) -> None:
     """List snapshots, newest first."""
     for snapshot in history.snapshots(settings.warehouse, args.limit):
         name = f"  {snapshot.name}" if snapshot.name else ""
+        if again := [table for table, now in snapshot.tables.items() if now.copied]:
+            name += f"  copied again: {', '.join(again)}"
         print(f"#{snapshot.id}  {local_time(snapshot.captured_at)}  {snapshot.kind:9}  {counted(snapshot.changes, 'change')}  "
               f"at {logs.of(settings).position_text(snapshot.position)}{name}")
 
@@ -149,8 +175,9 @@ def _changes(settings: Settings, args) -> None:
     if len(args.tables) != 1:
         raise ValueError("`cdc changes` needs one table name")
     for change in change_log.read(settings, args.tables[0], args.snapshot, None, args.key, args.limit):
+        transaction = f"transaction {change.transaction_id}  " if change.transaction_id else ""
         print(f"{local_time(change.committed_at)}  {change.operation:8}  key {change.key or '-'}  "
-              f"transaction {change.transaction_id}  at {logs.of(settings).position_text(change.lsn)}  snapshot #{change.snapshot_id}")
+              f"{transaction}at {logs.of(settings).position_text(change.lsn)}  snapshot #{change.snapshot_id}")
         if change.operation == "update":
             for column in change.changed_columns:
                 print(f"    {column}: {change.before[column]!r} -> {change.after[column]!r}")
@@ -161,11 +188,13 @@ def _changes(settings: Settings, args) -> None:
 def _set(settings: Settings, args) -> None:
     """Change the schedule or how long history is kept."""
     schedule = _schedule(args)
-    if all(seconds is None for seconds in schedule.values()):
-        raise ValueError("Say what to change: --every, --retention or --history")
-    saved = CDC(settings).configure(**schedule)
+    if all(value is None for value in (*schedule.values(), args.log_limit, args.copy_again_every)):
+        raise ValueError("Say what to change: --every, --retention, --history, --log-limit or --copy-again-every")
+    saved = CDC(settings).configure(**schedule, log_limit=_log_limit(args), copy_again_s=_copy_again(args))
     print(f"✓ a snapshot every {duration_label(saved.every_s)}; past data kept for "
-          f"{duration_label(saved.retention_s)}; change log kept for {duration_label(saved.history_s)}")
+          f"{duration_label(saved.retention_s)}; change log kept for {duration_label(saved.history_s)}"
+          + (f"; saved changes may take {human(saved.log_limit)}" if logs.of(settings).SAVES_LOG else "")
+          + ("" if logs.of(settings).LOGS_ALL_CHANGES else f"; a table is copied again at most every {duration_label(saved.copy_again_s)}"))
 
 
 def _move(settings: Settings, args) -> None:
@@ -204,10 +233,21 @@ def _progress(move: dict) -> str:
 
 
 def _drop(settings: Settings, args) -> None:
-    """Remove the slot and publication; the copies stay."""
+    """Leave the source as it was; the copies stay."""
     for table in CDC(settings).drop(args.force):
         print(f"✓ {table}: no longer updated; the Iceberg table stays")
-    print("Removed the publication and replication slot from Postgres.")
+    print("Deleted the changes that were saved on this computer." if logs.of(settings).SAVES_LOG else
+          "Removed the publication and replication slot from Postgres.")
+
+
+def _log_limit(args) -> int | None:
+    """--log-limit in bytes."""
+    return None if args.log_limit is None else parse_size(args.log_limit)
+
+
+def _copy_again(args) -> float | None:
+    """--copy-again-every in seconds."""
+    return None if args.copy_again_every is None else parse_duration(args.copy_again_every)
 
 
 def _schedule(args) -> dict[str, float | None]:

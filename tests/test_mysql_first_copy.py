@@ -21,7 +21,6 @@ from pymysqlreplication import BinLogStreamReader  # noqa: E402
 from pg2lake.cdc import CDC, CDCError, iceberg, state  # noqa: E402
 from pg2lake.connection.config import make_settings  # noqa: E402
 from pg2lake.copies import lakehouse  # noqa: E402
-from pg2lake.sources import logs  # noqa: E402
 from pg2lake.sources.mysql import log, row_values, source  # noqa: E402
 
 URL = os.environ.get("PG2LAKE_TEST_MYSQL")
@@ -64,9 +63,8 @@ def connection():
 
 
 @pytest.fixture(params=["REPEATABLE-READ", "READ-COMMITTED"])
-def db(request, tmp_path, monkeypatch):
+def db(request, tmp_path):
     """The test database, with each of the usual isolation levels."""
-    monkeypatch.setitem(logs.LOGS, "mysql", log)
     with database(request.param, tmp_path) as cursor:
         yield cursor
 
@@ -281,6 +279,7 @@ def test_the_reading_session_cannot_write(db):
     """DuckDB's connection isn't read-only here, so MySQL has to refuse."""
     with log.connect(db.settings) as conn:
         p = state.Pipeline(columns={t: [] for t in TABLES}, types={}, keys={})
+        log.plan(conn, DB, p, "", [])                # as in setup: which server it is
         with log.first_snapshot(db.settings, conn, p) as (_, clock, con):
             assert abs(clock - time.time()) < 60
             with pytest.raises(Exception, match="READ ONLY"):

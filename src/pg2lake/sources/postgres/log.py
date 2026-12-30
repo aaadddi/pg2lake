@@ -17,6 +17,8 @@ from .replication import check, connect, converter, current_position, describe_t
 __all__ = ["CONNECTION_ERRORS", "check", "connect", "converter", "current_position", "decode", "describe_table"]
 
 CONNECTION_ERRORS = (psycopg.OperationalError,)
+SAVES_LOG = False                            # the slot makes Postgres keep it
+LOGS_ALL_CHANGES = True
 # A reader waits this long for its table lock. It could wait for ever otherwise: behind an ALTER TABLE that itself waits
 # for the check to end.
 READER_LOCK_WAIT_S = 10
@@ -44,14 +46,14 @@ def prepare(conn, schema: str, p) -> None:
     replication.create_publication(conn, p.publication, schema, p.tables)
 
 
-def undo(conn, schema: str, p) -> None:
+def undo(settings, conn, p) -> None:
     """Remove the slot and publication, then put the table settings back (after the publication, as in prepare).
     Without a name, plan() never ran, so there is nothing to take back."""
     if not p.slot:
         return
     replication.drop(conn, p.slot, p.publication)
     for table, identity in p.identities.items():
-        replication.restore_replica_identity(conn, schema, table, identity)
+        replication.restore_replica_identity(conn, settings.schema, table, identity)
 
 
 @contextmanager
@@ -69,17 +71,43 @@ def first_snapshot(settings, conn, p):
 
 # ---------------------------------------------------------------- reading
 
-def check_log(conn, schema: str, p) -> None:
+@contextmanager
+def collecting(settings, p, wait_s: float = 2):
+    """Nothing to do."""
+    yield None
+
+
+def readable(settings, p, until: int, deadline: float | None = None) -> int:
+    """The slot has everything."""
+    return until
+
+
+def unlogged(settings, conn, p) -> tuple[list[dict], dict[str, str]]:
+    """Nothing: Postgres logs what foreign keys change, too."""
+    return [], {}
+
+
+def new_snapshot(settings, conn, p, tables: list[str]):
+    """Never needed, because nothing is missing in the log."""
+    raise ValueError("Tables replicated from Postgres are never copied again")
+
+
+def check_log(settings, conn, p) -> None:
     """Is the slot still there with everything after our position, and does it still get every table's changes?"""
-    now = status(conn, p)
+    now = status(settings, conn, p)
     if now.state == LogStatus.MISSING:
         raise LogBroken(f"The replication slot {p.slot} is gone, so changes were lost")
     if now.lost:
         raise LogBroken("Postgres removed WAL that was not read yet (max_slot_wal_keep_size)")
     _check_ours(conn, p)
-    if gone := set(p.tables) - replication.published(conn, p.publication, schema):
+    if gone := set(p.tables) - replication.published(conn, p.publication, settings.schema):
         raise LogBroken(f"No longer published: {', '.join(sorted(gone))} (dropped, renamed, or removed "
                         "from the publication)")
+
+
+def check_restart(settings, conn, p) -> None:
+    """The slot has kept everything, or says that it hasn't."""
+    check_log(settings, conn, p)
 
 
 def _check_ours(conn, p) -> None:
@@ -105,7 +133,7 @@ def check_table(conn, schema: str, p, table: str) -> None:
                         "and changes can't be matched")
 
 
-def read_round(conn, p, until: int, limit: int | None = None):
+def read_round(settings, conn, p, until: int, limit: int | None = None):
     """Peek at the slot: reading doesn't move it, confirm() does. Whether another copy of the project moved it is checked
     afterwards, because that could happen just before the reading."""
     size = () if limit is None else (limit,)
@@ -115,15 +143,25 @@ def read_round(conn, p, until: int, limit: int | None = None):
     _check_ours(conn, p)
 
 
-def confirm(conn, p, position: int) -> None:
+def confirm(settings, conn, p, position: int) -> None:
     """Move the slot, so Postgres may delete the WAL before `position`."""
     replication.confirm(conn, p.slot, position)
 
 
-def status(conn, p) -> LogStatus:
+def status(settings, conn, p) -> LogStatus:
     """The slot's state and the WAL kept for it."""
     slot = replication.slot_status(conn, p.slot)
     return LogStatus(slot["wal_status"], slot["held_bytes"], slot["confirmed"] or 0) if slot else LogStatus(LogStatus.MISSING, None)
+
+
+def behind(conn, p, now: int) -> int:
+    """Positions are bytes."""
+    return max(0, now - p.position)
+
+
+def warnings(settings) -> dict[str, str]:
+    """None: the size of the slot is in its status."""
+    return {}
 
 
 # ---------------------------------------------------------------- one moment, for verify

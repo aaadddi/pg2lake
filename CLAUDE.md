@@ -194,8 +194,30 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   changes can be read). A MySQL server may be set to `READ COMMITTED`: any session that needs one moment must set `REPEATABLE READ` itself.
 - MySQL's collector (2026-12-29): `sources/mysql/collector.py` + `binlog.py` + `spool.py`, tests `tests/test_mysql_collector.py`. It asks for the
   binlog itself: the library hides reconnects and doesn't give the original bytes. Where to go on is always the end of the last complete
-  transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Not started by `cdc/` yet: reading the spool as
-  `changes.py` messages and applying it is next. Its messages never forecast when the disk is full or the log deleted (user's decision).
+  transaction on disk, never a number saved elsewhere. Positions are `file << 40 | offset`. Its messages never forecast when the disk is full or the log deleted (user's decision).
+- MySQL replication (2026-12-29): `logs.LOGS["mysql"]`, `cdc init|run|...` from the CLI and Python. `messages.py` turns the spool into `changes.py` messages,
+  `statements.py` says what an SQL statement does (unknown → stop). `CDC.start` holds `source.collecting()` all the time, `_run` starts one itself if
+  none runs; `source.readable()` says how far can be read, which can be less than asked for. Tests: `tests/test_mysql_cdc.py`. Not built: the pages,
+  `present_moment` (verify). The UI still hides replication for MySQL (`LIVE_QUERY_KINDS`).
+- Recovery after a restart (2026-12-30): `state.interrupted` = the `cdc-running` file is there, no stop was requested, nothing runs. SIGTERM is
+  the system (`CDC.stop(by_system=True)`), SIGINT and the stop file are the user. `cdc/recovery.py` + `ui/views/recovery.py` (home page). Each log
+  module has `check_restart`. Never copy tables again there. Starting at boot is #90, design first.
+- Lessons from the review of 2026-12-30: a foreign key found missing is forgotten only one run later (it may have acted after the position that
+  run goes up to). `spool.transactions` raises if the saved log ends before `until`: never confirm more than was read. How quotes in a
+  statement are read depends on the session's `sql_mode` (`binlog.sql_mode`). Load the plan after taking the lock, not before.
+  Names in statements are compared the way the server does (`p.any_case`), but DuckDB can't tell `Orders` from `orders` when it copies (issue 95).
+  Every session of ours sets its own `sql_mode` and `sql_quote_show_create`, or foreign keys aren't found. `nan` passes `< 0`: check times with
+  `0 <= x < math.inf`. `TableState.replacing` is a mark that the new rows' commit also saves in the table
+  (`iceberg.last_replaced`): an empty table that stays empty gets no new version.
+  Every saved file and END must continue where the last one ended, also when only reading. A position is saved before it is confirmed
+  (`CDC._confirm`), and an older copy of the project (`ReadElsewhere`) must never be told to copy its tables again.
+  `start()` begins saving the log with `state.lock` held, so the plan can't be replaced meanwhile. A new copy waits until the collector says
+  that it follows the same foreign keys (`Status.rules`). A table's name can be part of another name or of a value: ask `statements.effect`.
+  PyIceberg writes files in several threads and names none after an error: write through `iceberg_files.NewFiles`, which waits and deletes them.
+- Foreign keys that change unlogged rows (2026-12-29, MySQL before 9.6): `sources/mysql/cascades.py` finds the rules and the logged parent changes, `messages.py`
+  gives `changes.OutOfDate`, `cdc/out_of_date.py` keeps the marks in the plan, `CDC._copy_again` replaces the rows with `iceberg.replace_rows` (one commit, old
+  versions stay). A mark is saved before its changes are applied. Parents that aren't replicated: the collector saves only a note (`binlog.NOTE`), never values
+  (user's decision). Tests: `tests/test_mysql_cascades.py`; compare after every stop, because a later copy hides a missed mark.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned
