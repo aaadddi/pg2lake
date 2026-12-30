@@ -138,7 +138,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   result older than its copy.
 
 - TPC-H test data (2026-12-26): `scripts/load_tpch.py postgres|mysql|mariadb|mongodb --host ...`, extra `mongodb` (pymongo), only
-  for this script. Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
+  for this script. Above scale 1 it loads in parts (`dbgen(children, step)`, as Parquet files), for the cloud test in
+  `docs/design-cloud-test.md` (issue 77). Tests: `tests/test_load_tpch.py`, also with `PG2LAKE_TEST_MONGODB`.
 - Test data by questions (2026-12-30): `scripts/load_tpch_cli.py` only asks (Docker, a server, or pg2lake's own settings and saved
   connections; every answer is also an option) and hands over to `load_tpch.run` and `test_database.up`. A complete address goes in
   `a.dsn`, so TLS options survive. No MongoDB until it is a source. Tests: `tests/test_load_tpch_cli.py`.

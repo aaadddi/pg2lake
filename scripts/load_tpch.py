@@ -11,6 +11,8 @@ To be asked for everything instead of giving options: `uv run python scripts/loa
     uv run --extra mongodb python scripts/load_tpch.py mongodb --host localhost --user root --database tpch
 
 DuckDB generates the data (scale 0.1 is about 870,000 rows, scale 1 about 8.7 million) and it is the same every time.
+Above scale 1 it does so in parts of about scale 1, each loaded and deleted before the next, so a large scale needs little
+memory and disk on this computer. Scale 65 is about 100 GB in Postgres.
 A database that already has one of these tables is left alone, unless --replace is given: that drops those tables
 (only TPC-H's eight names) and loads them again. Afterwards the row counts are compared with the generated data.
 
@@ -25,6 +27,8 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -40,7 +44,9 @@ from pg2lake.sources.postgres import source as postgres
 
 PASSWORD_VARIABLE = "TPCH_PASSWORD"
 CONNECT_SECONDS = 10
+INCOMPLETE = "The load is incomplete. Run it again with --replace."
 MONGO_BATCH = 10_000
+PART_SCALE = 1                  # how much is generated at once, as a scale factor
 
 # Table: (primary key, columns). The text lengths are those of the TPC-H specification; the other types are the ones
 # DuckDB generates. The same text is valid in Postgres and MySQL. No column is ever NULL.
@@ -76,28 +82,22 @@ def say(text: str) -> None:
     print(text, flush=True)
 
 
-def create_table(place: str, table: str) -> str:
+def create_table(place: str, table: str, with_key: bool = True) -> str:
     """The CREATE TABLE statement, with `place` (already quoted) as the schema or database."""
     key, columns = TABLES[table]
-    return f"CREATE TABLE {place}.{table} ({columns.replace(', ', ' NOT NULL, ')} NOT NULL, PRIMARY KEY ({key}))"
+    return f"CREATE TABLE {place}.{table} ({columns.replace(', ', ' NOT NULL, ')} NOT NULL{f', PRIMARY KEY ({key})' if with_key else ''})"
 
 
-def copy_table(con, table: str, target: str) -> None:
-    """Insert one generated table into the attached database, and report the time it took."""
-    began = time.monotonic()
-    con.execute(f"INSERT INTO {target} SELECT * FROM main.{table}").fetchall()
-    report(table, began)
-
-
-def report(table: str, began: float) -> None:
-    """One line per finished table."""
-    say(f"  {table:<9} {time.monotonic() - began:6.1f} s")
+def copy_part(con, part: dict[str, str], place: str) -> None:
+    """Insert one generated part into the attached database's tables."""
+    for table, source in part.items():
+        con.execute(f"INSERT INTO {place}.{table} SELECT * FROM {source}").fetchall()
 
 
 class Postgres:
     """Loads through DuckDB, in one transaction: if anything fails, the database is as it was."""
 
-    partial = False
+    after_failure = "Nothing was changed: the load was rolled back."
 
     def __init__(self, a, password):
         """Work out the address, or use a.dsn, a complete one (load_tpch_cli.py). existing() is the first to connect."""
@@ -122,21 +122,26 @@ class Postgres:
                                                 [self.place])}
         return [t for t in TABLES if t in taken]
 
-    def load(self, con, drop: list[str]) -> None:
-        """Drop the tables in `drop`, then create and fill all eight."""
+    def load(self, con, parts, drop: list[str]) -> None:
+        """Drop the tables in `drop`, then create and fill all eight. The keys come last: one index built at the end is
+        much less work than one kept up to date for every row."""
         postgres.attach(con, SimpleNamespace(dsn=self.dsn), read_only=False)
         with psycopg.connect(self.dsn) as conn:
             missing = conn.execute("SELECT to_regnamespace(%s) IS NULL", [self.place]).fetchone()[0]
         statements = [f"CREATE SCHEMA {self.place}"] if missing else []
         if drop:
             statements.append("DROP TABLE " + ", ".join(f"{self.place}.{t}" for t in drop))
-        statements += [create_table(self.place, t) for t in TABLES]
+        statements += [create_table(self.place, t, with_key=False) for t in TABLES]
         con.execute("BEGIN")
         for statement in statements:
             con.execute("CALL postgres_execute('src', ?)", [statement]).fetchall()
-        for table in TABLES:
-            copy_table(con, table, f"src.{self.place}.{table}")
+        for part in parts:
+            copy_part(con, part, f"src.{self.place}")
+        say("Creating the primary keys...")
+        for table, (key, _) in TABLES.items():
+            con.execute("CALL postgres_execute('src', ?)", [f"ALTER TABLE {self.place}.{table} ADD PRIMARY KEY ({key})"]).fetchall()
         con.execute("COMMIT")
+        self.after_failure = "All rows are loaded and the new tables stay, but their statistics and row counts weren't finished."
         with psycopg.connect(self.dsn, autocommit=True) as conn:        # so row estimates are right at once
             for table in TABLES:
                 conn.execute(sql.SQL("ANALYZE {}").format(sql.Identifier(self.schema, table)))
@@ -150,7 +155,7 @@ class Postgres:
 class MySQL:
     """Loads MySQL or MariaDB through DuckDB. MySQL can't undo CREATE and DROP, so a failure leaves a partial load."""
 
-    partial = True
+    after_failure = INCOMPLETE
 
     def __init__(self, a, password):
         """Work out the address, or use a.dsn, a complete one (load_tpch_cli.py). existing() is the first to connect."""
@@ -188,8 +193,8 @@ class MySQL:
         taken = self.ask(f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{name}'")
         return [t for t in TABLES if t in taken]
 
-    def load(self, con, drop: list[str]) -> None:
-        """Drop the tables in `drop`, then create and fill all eight."""
+    def load(self, con, parts, drop: list[str]) -> None:
+        """Drop the tables in `drop`, then create and fill all eight. The keys come first: MySQL stores the rows in key order."""
         self.attach(con)
         statements = []
         if self.database not in self.ask("SELECT schema_name FROM information_schema.schemata"):
@@ -199,8 +204,8 @@ class MySQL:
         for statement in statements + [create_table(self.place, t) for t in TABLES]:
             con.execute("CALL mysql_execute('src', ?)", [statement]).fetchall()
         target = '"' + self.database.replace('"', '""') + '"'
-        for table in TABLES:
-            copy_table(con, table, f"src.{target}.{table}")
+        for part in parts:
+            copy_part(con, part, f"src.{target}")
         for table in TABLES:            # so the table sizes MySQL reports are right at once
             self.ask(f"ANALYZE TABLE {self.place}.{table}")
 
@@ -213,7 +218,7 @@ class MongoDB:
     """One collection per table and one flat document per row, with a unique index on the table's key. Decimals are
     stored as Decimal128 and dates as midnight UTC. A failure leaves a partial load."""
 
-    partial = True
+    after_failure = INCOMPLETE
 
     def __init__(self, a, password):
         """Work out the address. The first connection is made by existing()."""
@@ -239,28 +244,29 @@ class MongoDB:
         taken = self.db.list_collection_names()
         return [t for t in TABLES if t in taken]
 
-    def load(self, con, drop: list[str]) -> None:
+    def load(self, con, parts, drop: list[str]) -> None:
         """Drop the collections in `drop`, then create and fill all eight."""
         for table in drop:
             self.db.drop_collection(table)
+        for table in TABLES:
+            self.db.create_collection(table)
+        for part in parts:
+            for table, source in part.items():
+                for documents in self.documents(con, source):
+                    self.db[table].insert_many(documents, ordered=False)
         for table, (key, _) in TABLES.items():
-            began = time.monotonic()
-            collection = self.db.create_collection(table)
-            for documents in self.documents(con, table):
-                collection.insert_many(documents, ordered=False)
-            collection.create_index([(k, 1) for k in key.split(", ")], unique=True)
-            report(table, began)
+            self.db[table].create_index([(k, 1) for k in key.split(", ")], unique=True)
 
-    def documents(self, con, table: str):
-        """The rows of a generated table as batches of documents, in types MongoDB can store."""
+    def documents(self, con, source: str):
+        """The rows of one generated table of a part as batches of documents, in types MongoDB can store."""
         from bson.decimal128 import Decimal128
 
         decimal = functools.lru_cache(100_000)(Decimal128)      # slow to make, and most values repeat
-        described = [(r[0], r[1]) for r in con.execute(f"DESCRIBE main.{table}").fetchall()]
+        described = [(r[0], r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {source}").fetchall()]
         names = [name for name, _ in described]
         decimals = [name for name, kind in described if kind.startswith("DECIMAL")]
         columns = ", ".join(f"{name}::TIMESTAMP" if kind == "DATE" else name for name, kind in described)
-        result = con.execute(f"SELECT {columns} FROM main.{table}")
+        result = con.execute(f"SELECT {columns} FROM {source}")
         while rows := result.fetchmany(MONGO_BATCH):
             batch = [dict(zip(names, row)) for row in rows]
             for document in batch:
@@ -276,18 +282,39 @@ class MongoDB:
 TARGETS = {"postgres": Postgres, "mysql": MySQL, "mariadb": MySQL, "mongodb": MongoDB}
 
 
-def generate(folder: str, scale: float):
-    """A DuckDB database file in `folder` holding the eight tables. A file, so a large scale doesn't have to fit in memory."""
-    con = duckdb.connect(str(Path(folder) / "tpch.duckdb"))
-    load_extension(con, "tpch")
-    con.execute(f"CALL dbgen(sf = {scale!r})").fetchall()
-    # With fewer than 240 suppliers, TPC-H's formula can give a part the same supplier twice.
-    keys = TABLES["partsupp"][0]
-    if scale < 0.1 and con.execute(f"SELECT 1 FROM main.partsupp GROUP BY {keys} HAVING count(*) > 1 LIMIT 1").fetchall():
-        con.close()
-        raise LoadError(f"TPC-H has duplicate partsupp keys at scale {scale:g}. Nothing was changed. "
-                        "Use 0.01, or anything from 0.024 up.")
-    return con
+def generate(folder: str, scale: float, expected: dict[str, int]) -> Iterator[dict[str, str]]:
+    """The eight tables in parts of about PART_SCALE: for each part, where DuckDB reads each table from. A part's files are
+    deleted when the next one is asked for. Together the parts are exactly what TPC-H generates at once.
+    `expected` is filled with the number of rows generated so far."""
+    parts = math.ceil(scale / PART_SCALE)
+    for step in range(parts):
+        began = time.monotonic()
+        with tempfile.TemporaryDirectory(dir=folder) as here:
+            part = generate_part(Path(here), scale, parts, step)
+            with duckdb.connect() as con:
+                rows = {t: con.execute(f"SELECT count(*) FROM {source}").fetchall()[0][0] for t, source in part.items()}
+            for table, n in rows.items():
+                expected[table] = expected.get(table, 0) + n
+            yield part
+        say(f"  part {step + 1} of {parts}: {sum(rows.values()):,} rows in {time.monotonic() - began:.1f} s")
+
+
+def generate_part(folder: Path, scale: float, parts: int, step: int) -> dict[str, str]:
+    """Write one part's tables as Parquet files into `folder`, and return how DuckDB reads each. Files, because a loading
+    connection inside a transaction doesn't see tables that another one makes later."""
+    with duckdb.connect(str(folder / "tpch.duckdb")) as con:
+        load_extension(con, "tpch")
+        con.execute(f"CALL dbgen(sf = {scale!r}" + (f", children = {parts}, step = {step}" if parts > 1 else "") + ")").fetchall()
+        # With fewer than 240 suppliers, TPC-H's formula can give a part the same supplier twice.
+        keys = TABLES["partsupp"][0]
+        if scale < 0.1 and con.execute(f"SELECT 1 FROM main.partsupp GROUP BY {keys} HAVING count(*) > 1 LIMIT 1").fetchall():
+            raise LoadError(f"TPC-H has duplicate partsupp keys at scale {scale:g}. Nothing was changed. "
+                            "Use 0.01, or anything from 0.024 up.")
+        files = {t: str(folder / f"{t}.parquet").replace("'", "''") for t in TABLES}
+        for table, file in files.items():
+            con.execute(f"COPY main.{table} TO '{file}' (FORMAT parquet)").fetchall()
+    (folder / "tpch.duckdb").unlink()
+    return {table: f"read_parquet('{file}')" for table, file in files.items()}
 
 
 def differences(expected: dict[str, int], target) -> list[str]:
@@ -311,24 +338,20 @@ def run(a, password: str) -> int:
         if found and not a.replace:
             raise LoadError(f"Already there: {', '.join(found)}. Nothing was changed. --replace deletes and reloads them; "
                             f"or choose another {'--schema' if a.kind == 'postgres' else '--database'}.")
-        with tempfile.TemporaryDirectory(prefix="pg2lake-tpch-") as folder:
-            say(f"Generating TPC-H at scale {a.scale:g}...")
-            con = generate(folder, a.scale)
-            try:
-                expected = {t: con.execute(f"SELECT count(*) FROM main.{t}").fetchall()[0][0] for t in TABLES}
-                say(f"Loading {sum(expected.values()):,} rows" + (f", replacing {', '.join(found)}..." if found else "..."))
-                loading = True
-                target.load(con, found)
-                loading = False
-            finally:
-                con.close()         # also rolls back an unfinished transaction
+        expected: dict[str, int] = {}
+        with tempfile.TemporaryDirectory(prefix="pg2lake-tpch-") as folder, duckdb.connect() as con:
+            say(f"Generating and loading TPC-H at scale {a.scale:g}" + (f", replacing {', '.join(found)}..." if found else "..."))
+            parts = generate(folder, a.scale, expected)
+            first = next(parts)             # before the database is touched: generating it can fail
+            loading = True
+            target.load(con, chain([first], parts), found)
+            loading = False                 # an unfinished transaction is rolled back when `con` closes
         say("Checking...")
         wrong = differences(expected, target)
     except (KeyboardInterrupt, Exception) as error:
         text = "Stopped." if isinstance(error, KeyboardInterrupt) else str(error).strip() or type(error).__name__
         if loading:
-            text += ("\nThe load is incomplete. Run it again with --replace." if target.partial
-                     else "\nNothing was changed: the load was rolled back.")
+            text += f"\n{target.after_failure}"
         print(f"Error: {target.redact(text) if target else text}", file=sys.stderr)
         return 2
     if wrong:
