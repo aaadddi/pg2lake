@@ -12,7 +12,7 @@ puts its Settings in st.session_state.settings, and only then do the pages below
   Tables          every table; one with its columns, rows, a query on the source and copies, and its copies (views/tables.py)
   Convert         convert, see per-format details, register Iceberg/Delta (views/convert.py)
   Verify          whether each copy is identical to the source, and every earlier check (views/verify.py)
-  Replication     tables kept up to date from Postgres's log: schedule and settings (views/replication.py)
+  Replication     tables kept up to date from the database's log: schedule and settings (views/replication.py)
   History         what changed in the source, newest first, by time frame and kind (views/history.py)
   Snapshots       every capture: when, what changed, its data, and manual ones (views/snapshots.py)
   Changes         every change with its log entry (views/changes.py)
@@ -159,7 +159,7 @@ def render_benchmark():
 
 overview_page = st.Page(render_overview, title="Overview", icon=":material/home:", default=True)
 tables_page = make_page(render_tables, "Tables", "table", "tables")
-replication_page = make_page(render_replication, "Replication", "sync", "replication", needs_postgres=True)
+replication_page = make_page(render_replication, "Replication", "sync", "replication")
 snapshots_page = make_page(render_snapshots, "Snapshots", "photo_camera", "snapshots", needs_postgres=True)
 history_page = make_page(render_history, "History", "manage_history", "history", needs_postgres=True)
 changes_page = make_page(render_changes, "Changes", "difference", "changes", needs_postgres=True)

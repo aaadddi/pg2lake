@@ -88,11 +88,13 @@ class OutOfDate:
 
 @dataclass
 class Check:
-    """One requirement: is it met, and if not, what to do. `warning` is what the user should know although it is met."""
+    """One requirement: is it met, and if not, what to do. `warning` is what the user should know although it is met.
+    `freed_by_removal`: removing a replication from this source can be enough to meet it."""
     name: str
     ok: bool
     detail: str
     warning: str = ""
+    freed_by_removal: bool = False
 
 
 @dataclass
@@ -124,12 +126,14 @@ class LogStatus:
     confirmed    the position up to which the source was told that everything is stored; 0 if it can't say
     saved_bytes  for a source whose log is saved on this computer: how much that takes now, and
     limit_bytes  how much it may take
+    why_lost     why changes are missing, without a full stop, if they are
     """
     state: str
     held_bytes: int | None
     confirmed: int = 0
     saved_bytes: int | None = None
     limit_bytes: int | None = None
+    why_lost: str = ""
 
     MISSING = "missing"
     LOST = "lost"
@@ -138,6 +142,33 @@ class LogStatus:
     def lost(self) -> bool:
         """Were changes deleted before they were read, so that only a new first snapshot helps?"""
         return self.state in (self.MISSING, self.LOST)
+
+
+@dataclass(frozen=True)
+class LogTexts:
+    """What the interface says about a source's log where the sources differ. The pages are the same for all of them.
+
+    log         what the source calls its log
+    about       what it is, and how pg2lake uses it
+    copying     what happens during the first copy
+    creates     what setting up does to the source, and what to know about it
+    kept        the name of the number that says how much log is kept for the replications, and
+    kept_help   what that number means
+    stopped     what happens to new changes while the schedule is stopped
+    removes     what removing a replication deletes
+    unlogged    what can change a table without being logged, and what is done then; "" if nothing can
+    keep        why a connection isn't taken off the list while it has a replication
+    """
+    log: str
+    about: str
+    copying: str
+    creates: str
+    kept: str
+    kept_help: str
+    stopped: str
+    removes: str
+    keep: str
+    unlogged: str = ""
 
 
 class LogBroken(Exception):

@@ -146,12 +146,12 @@ def test_an_archived_connection_is_listed_too(started):
     assert started.calls == [("shop", "main", False)]
 
 
-@pytest.mark.parametrize("kind, how", [("postgres", "Stop replicating"), ("mysql", "pg2lake cdc drop")])
-def test_lost_changes_and_how_to_start_over(started, kind, how):
+@pytest.mark.parametrize("kind", ["postgres", "mysql"])
+def test_lost_changes_and_how_to_start_over(started, kind):
     interrupted("shop", kind=kind)
     started.outcomes["shop"] = Outcome(LOST, "The log is gone.")
     at = click(app(), "Recover selected")
-    assert "can't go on. The log is gone." in at.error[0].value and any(how in c.value for c in at.caption)
+    assert "can't go on. The log is gone." in at.error[0].value and any("Copy the tables again" in c.value for c in at.caption)
     assert headings(at)[0] == "1 replication was interrupted"         # still there, for another day
 
 

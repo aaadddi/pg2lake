@@ -13,7 +13,7 @@ to filter introspection queries and to qualify table references, exactly like a 
 
 import re
 from contextlib import contextmanager
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import duckdb
 
@@ -174,6 +174,16 @@ def describe(dsn: str, schema: str) -> str:
 def without_password(dsn: str) -> str:
     """The DSN with the password left out, so it can be saved."""
     return _format({k: v for k, v in _parse(dsn).items() if k != "password"})
+
+
+def public_url(dsn: str) -> tuple[str, bool]:
+    """The DSN as a URL that can be shown, and whether a password was left out."""
+    parts = _parse(dsn)
+    has_password, host = bool(parts.pop("password", "")), parts.pop("host")
+    user = f"{quote(parts.pop('user'), safe='')}@" if parts.get("user") else ""
+    port = parts.pop("port", DEFAULT_PORT)
+    options = "&".join(f"{name}={quote(value, safe='')}" for name, value in parts.items() if name != "database")
+    return f"mysql://{user}{f'[{host}]' if ':' in host else host}:{port}/{'?' + options if options else ''}", has_password
 
 
 def redact(text: str, dsn: str) -> str:

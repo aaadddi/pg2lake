@@ -65,6 +65,23 @@ Nothing starts before you open pg2lake ([#90](https://github.com/aaadddi/pg2lake
 A file, `cdc-running`, tells the two apart (`state.interrupted`): it is made when `cdc run` starts, and removed when someone stops
 it or an error ends it, but not when the system ends it (SIGTERM, a crash, a power cut). So `kill` counts as an interruption.
 
+### Copying the tables again
+
+Some things can't be repaired from the log: changes that were deleted before they were read, a table whose columns or primary key
+changed, or another server that answers. The Replication page then says **This replication can't go on**, why, and offers **Copy the
+tables again**. It is never done by itself, because it reads every row:
+
+1. The page shows the tables with their sizes, and asks you to confirm that this loads the database.
+2. The schedule is stopped, the tables are copied with the same settings, and the schedule starts again.
+
+Until the new copies are complete, the present ones can be read. The lists of snapshots and changes stay; the rows of earlier snapshots
+can't be opened any more. If the new copy fails or is interrupted, the page says so and you can try again,
+with the same settings. It is also in a closed section of every
+replication, for copies that may be wrong, such as after changes in MySQL with logging turned off (`sql_log_bin`).
+
+In Python it is `lake.cdc().start_over()`, with the schedule stopped. On the command line, use `cdc drop` and then `cdc init ... --replace`, with
+all options again.
+
 ### Several replications
 
 One connection can have any number, also of the same table: one on this computer and one in S3, or one every 5 seconds
@@ -240,7 +257,7 @@ If you stop using CDC, run `cdc drop`.
 
 ## MySQL
 
-*Since 2026-12-29, from the command line and Python. Not finished: see [what is missing](#what-is-missing-for-mysql).*
+*Since 2026-12-29 from the command line and Python, and on the Replication page. Not finished: see [what is missing](#what-is-missing-for-mysql).*
 
 ```bash
 export PG2LAKE_KIND=mysql PG2LAKE_PG_DSN=mysql://me@db.example.com/shop      # every command needs them
@@ -265,7 +282,7 @@ every `--every`. The first copy does that too, while it runs.
 - **`cdc status`** shows the space used and the warnings: MySQL can't be reached, little room, a log that may be deleted soon, changed settings, and
   sessions with logging turned off (`sql_log_bin`).
 - **Lost changes stop replication.** The copy stays readable as it was. pg2lake never copies the tables again by itself after that, because it loads the
-  database: `cdc drop`, then `cdc init --replace`, when it suits you.
+  database: [copy them again](#copying-the-tables-again) when it suits you.
 - **What else stops it:** `ALTER TABLE` that changes columns or the primary key ([#68](https://github.com/aaadddi/pg2lake/issues/68)), `RENAME`, `DROP`, writes in statement format, a
   distributed (XA) transaction in two steps, and another server that answers. Indexes, comments, defaults, triggers and `TRUNCATE` are fine.
 - **The saved changes are rows of your tables, not encrypted.** Only your own account can read the files.
@@ -298,7 +315,7 @@ What to know about it:
 ### What is missing for MySQL
 
 - **`verify` can't compare a replicated table yet**: it says so and doesn't compare.
-- **The pages** Replication, Snapshots, History and Changes are for Postgres only.
+- **The pages** Snapshots, History and Changes are for Postgres only.
 - **Starting by itself after a restart of the computer** ([#90](https://github.com/aaadddi/pg2lake/issues/90)): open pg2lake and choose what goes on.
 - The change log has no transaction ids for MySQL, and its original messages can't be shown again.
 
@@ -432,6 +449,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_recovery.py`: the background process ended by the system and killed, then recovered, on Postgres and MySQL; a deleted
   slot and binlog; a wrong password. `tests/test_app_recovery.py`: the list on the home page, without a server.
 - `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
+  `tests/test_app_mysql_replication.py`: the Replication page against MySQL.
+- `tests/test_start_over.py`: copying all tables again: after `ALTER TABLE`, a lost slot, a new copy that failed, and while the schedule runs.
 
 Not tested: Spark reading a replicated table, Postgres versions other than 17, and managed services.
 

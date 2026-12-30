@@ -23,13 +23,13 @@ from ..copies.catalog import is_s3
 from ..copies.export import _quote, portable_columns, source_query
 from ..copies.lakehouse import CDC_POSITION as POSITION
 from ..copies.lakehouse import CDC_SOURCE as SOURCE
-from ..copies.lakehouse import drop_table, get_catalog, list_tables, register_table
+from ..copies.lakehouse import drop_table, get_catalog, register_table
 from ..copies.lakehouse import versions as versions_now
 from ..sources import logs
 from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
-from .destination import s3_staging, staging_folder, table_folder
+from .destination import FILLING, in_place, mark, mark_of, s3_staging, staging_folder, table_folder, unmark
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
 REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
@@ -61,9 +61,10 @@ def upload_snapshots(settings: Settings, tables: list[str], folder: str) -> None
 
 
 def create_table(settings: Settings, table: str, folder: Path | str, position: int, target_bytes: int,
-                 keep_versions: int) -> None:
+                 keep_versions: int, owner: str) -> None:
     """Turn a staged snapshot into the Iceberg table, in `folder`, replacing any table of that name. Its latest
-    `keep_versions` metadata files are kept: enough for the retention, so open queries keep working."""
+    `keep_versions` metadata files are kept: enough for the retention, so open queries keep working. `owner`: see destination.mark."""
+    mark(settings, folder, table, owner)
     drop_table(settings, table)
     location = table_folder(settings, folder, table)
     name = f"snapshot-{int(time.time())}"
@@ -91,6 +92,7 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
             "write.metadata.delete-after-commit.enabled": "true",
             "write.metadata.previous-versions-max": str(keep_versions),
         })
+    unmark(settings, folder, table, owner)
 
 
 def target_bytes(settings: Settings, table: str) -> int:
@@ -106,25 +108,48 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
         tx.set_properties({"write.metadata.previous-versions-max": str(keep_versions)})
 
 
-def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool) -> None:
-    """Delete what a first snapshot left. `unfinished`: it failed, so in S3 a table that isn't listed yet may have files
-    in its own folder too. That folder was empty or its own before (check_unused). S3 being away is no error: this also
-    runs when replication is removed, which must always free the source's log."""
+def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, owner: str = "") -> bool:
+    """Delete what a first snapshot left. `unfinished`: it failed or was killed, so there may be files in the tables' own
+    folders too. They are only deleted if the folder has the mark of this plan (`owner`): else they are someone else's. The mark stays
+    until they are gone. If they can't be deleted, or S3 is away, that is no error, but False is returned: this also runs when
+    replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
-    if not (is_s3(folder) and unfinished):
+    if not unfinished:
+        return True
+    clean = True
+    for t in tables:
+        try:
+            if is_s3(folder):
+                s3.delete_folder(s3_staging(settings, folder, t))
+            found = mark_of(settings, folder, t, owner)
+            if found == FILLING and not in_place(settings, folder, t):
+                _remove_files(table_folder(settings, folder, t))
+            if found is not None:
+                unmark(settings, folder, t, owner)
+        except (s3.S3Error, OSError) as e:
+            logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, s3.explain(e) or e)
+            clean = False
+            if is_s3(folder):                        # the other tables would only wait for S3 too
+                break
+    return clean
+
+
+def _remove_files(location: Path | str) -> None:
+    """Delete a table's data/ and metadata/. Anything else in its folder isn't ours."""
+    if is_s3(location):
+        iceberg_files.remove_table(location)
         return
-    listed = list_tables(settings)
-    try:
-        for t in tables:
-            s3.delete_folder(s3_staging(settings, folder, t))
-            if t not in listed:
-                s3.delete_folder(table_folder(settings, folder, t))
-    except s3.S3Error as e:
-        logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, e)
+    for part in ("data", "metadata"):
+        if (location / part).exists():
+            shutil.rmtree(location / part)
 
 
 # ---------------------------------------------------------------- applying changes
+
+class Released(ValueError):
+    """The table isn't kept up to date any more, such as after a new copy that failed or because something else replaced it."""
+
 
 def position(settings: Settings, table: str) -> int:
     """The log position a table's copy holds. The interface asks every few seconds, so for a table in S3 the answer is
@@ -147,8 +172,7 @@ def _read_position(settings: Settings, table: str) -> int:
     """The position in a table's metadata."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     if POSITION not in tbl.properties:
-        raise ValueError(f"The Iceberg table {table} is no longer the one CDC created. "
-                         "Run `pg2lake cdc drop`, then `pg2lake cdc init --replace` to start over.")
+        raise Released(f"The Iceberg table {table} is no longer the one CDC created")
     return logs.of(settings).position_number(tbl.properties[POSITION])
 
 

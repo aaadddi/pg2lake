@@ -4,12 +4,13 @@ The SQL is in replication.py and the message format in pgoutput.py; this module 
 """
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from ...connection.duck import connect_with_source
-from ..changes import LogBroken, LogStatus, ReadElsewhere
+from ..changes import LogBroken, LogStatus, LogTexts, ReadElsewhere
 from . import replication
 from .pgoutput import decode, lsn_to_int, lsn_to_str
 from .replication import check, connect, converter, current_position, describe_table
@@ -19,6 +20,18 @@ __all__ = ["CONNECTION_ERRORS", "check", "connect", "converter", "current_positi
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it
 LOGS_ALL_CHANGES = True
+TEXTS = LogTexts(
+    log="WAL",
+    about="Postgres writes every change to this log first. pg2lake reads changes from it, not from your tables.",
+    copying="Creating the replication slot and copying the tables…",
+    creates="This creates a publication and a replication slot in your Postgres. From then on Postgres keeps its log until pg2lake reads "
+            "it, which can fill its disk if replication is set up but never run. **Stop replicating** on the replication's page "
+            "removes both.",
+    kept="Log kept by Postgres",
+    kept_help="Postgres keeps its log until every replication has read it. This is what the one furthest behind needs.",
+    stopped="Postgres keeps its log until you start it again.",
+    removes="Removes the publication and replication slot from Postgres.",
+    keep="Otherwise Postgres keeps its log for it.")
 # A reader waits this long for its table lock. It could wait for ever otherwise: behind an ALTER TABLE that itself waits
 # for the check to end.
 READER_LOCK_WAIT_S = 10
@@ -95,10 +108,8 @@ def new_snapshot(settings, conn, p, tables: list[str]):
 def check_log(settings, conn, p) -> None:
     """Is the slot still there with everything after our position, and does it still get every table's changes?"""
     now = status(settings, conn, p)
-    if now.state == LogStatus.MISSING:
-        raise LogBroken(f"The replication slot {p.slot} is gone, so changes were lost")
     if now.lost:
-        raise LogBroken("Postgres removed WAL that was not read yet (max_slot_wal_keep_size)")
+        raise LogBroken(now.why_lost)
     _check_ours(conn, p)
     if gone := set(p.tables) - replication.published(conn, p.publication, settings.schema):
         raise LogBroken(f"No longer published: {', '.join(sorted(gone))} (dropped, renamed, or removed "
@@ -151,7 +162,10 @@ def confirm(settings, conn, p, position: int) -> None:
 def status(settings, conn, p) -> LogStatus:
     """The slot's state and the WAL kept for it."""
     slot = replication.slot_status(conn, p.slot)
-    return LogStatus(slot["wal_status"], slot["held_bytes"], slot["confirmed"] or 0) if slot else LogStatus(LogStatus.MISSING, None)
+    if not slot:
+        return LogStatus(LogStatus.MISSING, None, why_lost=f"The replication slot {p.slot} is gone, so changes were lost")
+    found = LogStatus(slot["wal_status"], slot["held_bytes"], slot["confirmed"] or 0)
+    return replace(found, why_lost="Postgres removed WAL that was not read yet (max_slot_wal_keep_size)") if found.lost else found
 
 
 def behind(conn, p, now: int) -> int:

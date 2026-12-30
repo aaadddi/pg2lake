@@ -49,4 +49,4 @@ def show_coming_soon_page(title: str, source: str) -> None:
     st.title(title)
     with st.container(border=True):
         st.markdown(f"**Coming soon for {source}**")
-        st.caption(f"{title} works with Postgres for now. Tables, Convert, Storage and Doctor work with {source} today.")
+        st.caption(f"{title} works with Postgres for now. Tables, Replication, Convert, Storage and Doctor work with {source} today.")

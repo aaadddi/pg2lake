@@ -1,6 +1,6 @@
 """Change data capture: one full copy of each table, then every later change from the source's log.
 
-  main.py       CDC: check, init (first snapshot), run_once / snapshot / start / stop, configure, status, drop
+  main.py       CDC: check, init (first snapshot), run_once / snapshot / start / stop, configure, status, start_over, drop
   batch.py      folds a stream of changes into the final state of each primary key
   iceberg.py    creates the Iceberg table from the snapshot and applies a batch to it
   destination.py the folder the tables are written to: checks, and the paths in it

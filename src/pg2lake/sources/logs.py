@@ -6,6 +6,7 @@ state.Pipeline, and positions are whole numbers that only go up:
     SAVES_LOG                                  whether the log is saved on this computer until it is applied, because the source
                                                deletes it by age. Then Pipeline.log_limit says how much disk that may take
     LOGS_ALL_CHANGES                           whether every changed row is in the log. If not, messages can be changes.OutOfDate
+    TEXTS                                      a changes.LogTexts, for the interface
     CONNECTION_ERRORS                          exceptions that mean the source can't be reached now: a schedule tries again
     connect(settings)                          context: a connection to the source
     check(conn, schema, tables)                everything replication needs, as [Check]. Reads only

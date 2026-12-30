@@ -13,7 +13,7 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from ..changes import LogBroken, LogStatus, LogWaits
+from ..changes import LogBroken, LogStatus, LogTexts, LogWaits
 from . import binlog, cascades, collector, messages, replication, spool
 from .binlog import position, position_number, position_text
 from .replication import CONNECTION_ERRORS, check, describe_table
@@ -24,6 +24,21 @@ __all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_
 LOCK_WAIT_S = 5
 SAVES_LOG = True
 LOGS_ALL_CHANGES = False                     # not those that foreign keys make, before 9.6
+TEXTS = LogTexts(
+    log="binlog",
+    about="MySQL writes every change to this log. It deletes the log by age, whether or not it was read, so pg2lake saves the changes of "
+          "the replicated tables on this computer until they are applied.",
+    copying="Locking the tables for a moment, then copying them…",
+    creates="This locks the tables against writes for a moment, for at most a few seconds, and then copies them. Nothing is created in "
+            "MySQL. Afterwards the schedule must keep running: MySQL deletes its log after a time, and changes that it deletes while "
+            "nothing runs here are lost.",
+    kept="Changes saved here",
+    kept_help="Disk space on this computer for changes that aren't applied yet. This is the replication with the most.",
+    stopped="MySQL deletes its log after a time, and changes that it deletes before you start it again are lost.",
+    removes="Deletes the changes that are saved on this computer. Nothing changes in MySQL.",
+    keep="Otherwise its schedule could no longer be stopped here.",
+    unlogged="MySQL doesn't log what foreign keys change in some of these tables. They are then copied again as a whole, which reads "
+             "every row. At once the first time, then at most this often.")
 WATCH_S = 15                                 # how long the collector gets to follow a new foreign key
 READY_S = 10                                 # applying waits this long for the newest changes to be saved, then takes what is there
 LONGEST_READY_S = 600                        # and this long if there is nothing yet, such as during one large transaction
@@ -249,7 +264,8 @@ def status(settings, conn, p) -> LogStatus:
     if s is None:
         return LogStatus(collector.STOPPED, None, saved_bytes=0, limit_bytes=p.log_limit)
     state = LogStatus.LOST if s.lost else s.state if collector.active(settings.warehouse) else collector.STOPPED
-    return LogStatus(state, None, saved_bytes=spool.size(collector.folder(settings.warehouse)), limit_bytes=p.log_limit)
+    return LogStatus(state, None, saved_bytes=spool.size(collector.folder(settings.warehouse)), limit_bytes=p.log_limit,
+                     why_lost=s.message if s.lost else "")
 
 
 def behind(conn, p, now: int) -> int:

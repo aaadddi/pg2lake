@@ -1,6 +1,7 @@
 """Replication to S3: what can only go wrong there. Needs the Postgres of test_cdc_postgres.py and the S3 server of
 test_s3.py. The other replication tests run against S3 with PG2LAKE_TEST_CDC_S3=1."""
 
+import contextlib
 import os
 import threading
 import time
@@ -190,6 +191,35 @@ def test_a_failed_first_snapshot_leaves_nothing(src, folder, monkeypatch, step):
     src.cdc.init(["t"], folder=folder)
     src.check("t")
     assert not [n for n in s3.files(folder) if "cdc-snapshot" in n]
+
+
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize("call", [*range(2, 40, 6), *range(40, 64, 2)])
+def test_s3_lost_at_any_point_of_a_copy(src, folder, monkeypatch, call, again):  # noqa: F811
+    """S3 fails from its nth use on, also while cleaning up, in a first copy or a new one of all tables. When it is back, trying again
+    works, and leaves no temporary files or marks."""
+    src.sql(SIMPLE, FILL, "CREATE TABLE u (id int PRIMARY KEY)", "INSERT INTO u VALUES (1)")
+    if again:
+        src.cdc.init(["t", "u"], folder=folder)
+    copy = src.cdc.start_over if again else lambda: src.cdc.init(["t", "u"], folder=folder, replace=True)
+    real, used = s3.filesystem, []
+
+    def filesystem(place):
+        """Away from the nth use on."""
+        used.append(place)
+        if len(used) >= call:
+            raise OSError("When doing it: AWS Error NETWORK_CONNECTION during PutObject operation: gone")
+        return real(place)
+
+    with monkeypatch.context() as m:
+        m.setattr(s3, "filesystem", filesystem)
+        with contextlib.suppress(S3Unavailable):
+            copy()
+    if not again and (p := state.load(src.lake.settings.warehouse)) and p.state == "replicating":
+        src.cdc.drop()
+    copy()
+    src.check("t", "u")
+    assert src.slots() == 1 and not [n for n in s3.files(folder) if "cdc-snapshot" in n or "unfinished" in n]
 
 
 def test_a_bad_bucket_changes_nothing_in_postgres(src, folder):  # noqa: F811

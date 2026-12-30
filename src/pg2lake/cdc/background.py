@@ -20,6 +20,7 @@ START_TIMEOUT_S = 20
 MOVE_START_TIMEOUT_S = 60            # longer than a move waits for a capture to end (move.LOCK_WAIT_S)
 STOP_TIMEOUT_S = 15
 RESTART_TIMEOUT_S = 300
+END_TIMEOUT_S = 60                   # for a run that has decided to end: it only has to close what is open
 
 
 def output_file(settings: Settings) -> Path:
@@ -66,6 +67,21 @@ def stop(settings: Settings, timeout_s: float = STOP_TIMEOUT_S) -> bool:
             return True
         time.sleep(0.2)
     return False
+
+
+def withdraw_stop(settings: Settings) -> None:
+    """After a stop() that returned False: let the scheduled run go on after all. Even if it is ending already, which can take long, it
+    looks once more at the end (CDC._ends). Only if it was past that, it ends, and is started again here."""
+    with state.deciding(settings.warehouse):
+        state.clear_stop_request(settings.warehouse)
+        if state.noted_running(settings.warehouse) and state.runner_active(settings.warehouse):
+            return
+    deadline = time.monotonic() + END_TIMEOUT_S
+    while state.runner_active(settings.warehouse):
+        if time.monotonic() > deadline:
+            raise RuntimeError("The schedule was asked to stop and is still ending. Start it again when it has ended.")
+        time.sleep(0.2)
+    start(settings)
 
 
 def restart(settings: Settings) -> None:

@@ -289,6 +289,12 @@ def read(place: str) -> bytes:
         return f.read()
 
 
+def write(place: str, content: bytes) -> None:
+    """Write one small file."""
+    with _readable_errors(place), filesystem(place).open_output_stream(_key(place)) as f:
+        f.write(content)
+
+
 def check_writable(place: str) -> None:
     """Prove that files can be listed, written and deleted there, before any table is read."""
     from pyarrow.fs import FileSelector
