@@ -40,6 +40,7 @@ from ..copies.lakehouse import list_tables
 from ..doctor.health import parse_size
 from ..formatting import duration_label, local_time
 from ..sources import LABELS, logs
+from ..sources import list_tables as source_tables
 from ..sources.changes import Check, LogBroken, LogStatus, LogWaits, ReadElsewhere
 from ..storage import s3
 from . import change_log, history, iceberg, move_record, out_of_date, state, versions
@@ -114,27 +115,56 @@ class CDC:
 
     # ---- plan and first snapshot
 
-    def check(self, tables: list[str]) -> list[Check]:
-        """What CDC needs from this database, and whether it's there. Changes nothing."""
+    def check(self, tables: list[str] | None = None, publication: str = "") -> list[Check]:
+        """What CDC needs from this database, and whether it's there. Changes nothing. Without `tables`, all are checked.
+        `publication` is as in init(). If there is no connection, the checks say how far it got."""
+        self._check_publication_option(publication)
+        with ExitStack() as held:
+            try:
+                conn = held.enter_context(self.source.connect(self.settings))
+            except self.source.CONNECTION_ERRORS as error:
+                if found := self.source.connection_failed(self.settings, error):
+                    return found
+                raise
+            tables = source_tables(self.settings) if tables is None else tables
+            return self.source.check(conn, self.settings.schema, tables, publication)
+
+    def setup_sql(self, tables: list[str] | None = None, publication: str = "") -> tuple[list[str], str]:
+        """(the SQL with which an administrator can add what check() misses, the publication to name then or ""). Changes nothing."""
+        self._check_publication_option(publication)
         with self.source.connect(self.settings) as conn:
-            return self.source.check(conn, self.settings.schema, tables)
+            tables = source_tables(self.settings) if tables is None else tables
+            return self.source.setup_sql(conn, self.settings.schema, tables, publication)
+
+    def undo_sql(self) -> list[str]:
+        """What an administrator can run after drop() to remove what pg2lake didn't make, if nothing else uses it. Ask before drop()."""
+        p = state.load(self.settings.warehouse)
+        return self.source.undo_sql(self.settings, p) if p else []
+
+    def _check_publication_option(self, publication: str) -> None:
+        """Refuse the option where it means nothing."""
+        if publication and not self.source.READY_MADE_PUBLICATION:
+            raise CDCError(f"{LABELS[self.settings.kind]} has no publications")
 
     def init(self, tables: list[str], format: str = "iceberg", destination: str = "", folder: str = "",
              every_s: float | None = None, retention_s: float = 3600, history_s: float = 30 * 86400,
              target_file_size: str | None = None, replace: bool = False, log_limit: int | None = None,
-             copy_again_s: float | None = None) -> dict[str, int]:
+             copy_again_s: float | None = None, publication: str = "") -> dict[str, int]:
         """Prepare the source's log (in Postgres: a publication and a slot), then take the first snapshot at exactly
         one position in it. Returns rows per table. Undone completely if it fails.
 
         `folder` is where the tables are written, by default the project's warehouse folder. For S3, give
         "s3://bucket/folder". The defaults of `every_s` and `target_file_size` depend on it (DESTINATIONS). `log_limit` is for MySQL:
         the bytes that changes may take on this computer until they are applied, by default 2 GB. So is `copy_again_s`: the least
-        time between two new copies of a table that foreign keys changed without a trace in MySQL's log, by default an hour."""
+        time between two new copies of a table that foreign keys changed without a trace in MySQL's log, by default an hour.
+
+        `publication` is for Postgres: the name of one that an administrator made. Then pg2lake makes none and never changes a table's
+        settings, and SELECT and REPLICATION are all the rights it needs. Tables in it that aren't in `tables` are ignored."""
         workspace = self.settings.warehouse
         new = self.name != workspaces.MAIN and not workspace.exists()
         try:
             return self._init(tables, format, destination, folder, every_s, retention_s, history_s, target_file_size, replace, log_limit,
-                              copy_again_s)
+                              copy_again_s, publication)
         except state.Busy:
             raise
         except BaseException:
@@ -154,7 +184,7 @@ class CDC:
             p = state.load(s.warehouse)                # only now: finishing a move changes its folder and interval
             return self._init(p.tables, p.format, p.destination, p.folder, p.every_s, p.retention_s, p.history_s, self._file_size(p), True,
                               p.log_limit if self.source.SAVES_LOG else None,
-                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, again=conn)
+                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, p.publication if p.published else "", again=conn)
 
     def _file_size(self, p: state.Pipeline) -> str | None:
         """The target file size of the tables, else the one they were set up with. None, for the default, if neither is known."""
@@ -168,7 +198,7 @@ class CDC:
 
     def _init(self, tables: list[str], format: str, destination: str, folder: str, every_s: float | None, retention_s: float,
               history_s: float, target_file_size: str | None, replace: bool, log_limit: int | None,
-              copy_again_s: float | None, again=None) -> dict[str, int]:
+              copy_again_s: float | None, publication: str = "", again=None) -> dict[str, int]:
         """init, without removing a new workspace after a failure. `again`: in place of the replication that is there. It is then the
         connection to the source, and the caller holds state.lock and has checked _can_start_over."""
         from ..copies import catalog
@@ -190,6 +220,7 @@ class CDC:
             raise CDCError("Name at least one table")
         check_schedule(every_s, retention_s, history_s)
         self._check_options(log_limit, copy_again_s)
+        self._check_publication_option(publication)
         if bad := [t for t in tables if "/" in t or "\\" in t or '"' in t or t.startswith(".")]:
             raise CDCError(f"Can't replicate {bad[0]!r}: the table name becomes a folder name")
         target_bytes = parse_size(target_file_size)
@@ -207,8 +238,11 @@ class CDC:
                 self._undo_earlier(conn, old)
                 if not again:
                     state.delete(s.warehouse)
-            if failed := [c for c in self.source.check(conn, s.schema, tables) if not c.ok and not (again and c.freed_by_removal)]:
-                raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed))
+            if failed := [c for c in self.source.check(conn, s.schema, tables, publication)
+                          if not c.ok and not (again and c.freed_by_removal)]:
+                fix = self.source.setup_sql(conn, s.schema, tables, publication)[0]
+                raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed)
+                               + ("\n`pg2lake cdc check` with the same tables shows the SQL that an administrator can run." if fix else ""))
             exist = sorted(set(tables) & set(list_tables(s)))
             if exist and not replace:
                 raise CDCError(f"Iceberg table already exists: {', '.join(exist)}. "
@@ -223,7 +257,7 @@ class CDC:
             p = state.Pipeline(columns={t.name: t.columns for t in found},
                                types={t.name: t.types for t in found}, keys={t.name: t.keys for t in found},
                                format=format, destination=destination, folder=str(root), every_s=every_s, retention_s=retention_s,
-                               history_s=history_s, target_bytes=target_bytes)
+                               history_s=history_s, target_bytes=target_bytes, publication=publication)
             p.log_limit = log_limit or p.log_limit
             p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
             try:
@@ -876,7 +910,7 @@ class CDC:
             now, _ = self.source.current_position(conn)
             behind = self.source.behind(conn, p, now)
         text = self.source.position_text
-        return {"name": self.name, "slot": p.slot, "publication": p.publication, "format": p.format, "destination": p.destination,
+        return {"name": self.name, "slot": p.slot, "publication": p.publication, "ready_made": bool(p.published), "format": p.format, "destination": p.destination,
                 "folder": p.folder or str(self.settings.warehouse),
                 "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s, "copy_again_s": p.copy_again_s,
                 "out_of_date": sorted(p.out_of_date),

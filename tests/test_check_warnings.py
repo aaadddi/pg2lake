@@ -14,14 +14,14 @@ FOUND = [Check("log retention", True, "3 days", "the log is kept for 3 days"), C
 @pytest.fixture
 def cdc(monkeypatch):
     """A CDC whose checks are FOUND, without a database."""
-    monkeypatch.setattr("pg2lake.cdc.main.CDC.check", lambda self, tables: FOUND)
+    monkeypatch.setattr("pg2lake.cdc.main.CDC.check", lambda self, tables, publication="": FOUND)
 
 
 def test_the_command_line_shows_warnings(cdc, capsys, tmp_path):
     """Under the requirement, and the exit code stays 0."""
     from pg2lake.connection.config import make_settings
 
-    cdc_actions._check(make_settings("postgresql://me@127.0.0.1:1/x", home=tmp_path), SimpleNamespace(tables=["a", "b"]))
+    cdc_actions._check(make_settings("postgresql://me@127.0.0.1:1/x", home=tmp_path), SimpleNamespace(tables=["a", "b"], publication=""))
     lines = capsys.readouterr().out.splitlines()
     assert lines[1] == "  ⚠ the log is kept for 3 days" and lines[-1] == "  ⚠ b may be out of date" and len(lines) == 5
 

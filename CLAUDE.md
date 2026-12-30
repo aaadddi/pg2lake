@@ -228,6 +228,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   connection `Present.con`, so `RowCheck` opens the copies there, and nothing may use `con.cursor()` on it (another session shows live data: a real bug the
   tests found). The table is locked for ~1 ms: without a lock nearly every position was wrong. `Moment.unlogged` turns a difference into `outdated`.
   Tests: `tests/test_mysql_verify.py`.
+- Ready-made publications (2026-12-31, issue 101): `init(publication=)`. `Pipeline.published` isn't empty then: ids from Postgres's catalog, compared
+  before and after every reading (`log._check_ready_made`), because a table taken out and put back leaves no trace in the log. pg2lake then never creates,
+  changes or drops anything but the slot. `sources/postgres/checks.py`: checks in `changes.GROUPS`, and `setup_sql` for the administrator (`FULL` before
+  publishing, in one transaction). MySQL's checks have no groups yet. The choice in the interface and the guide for users come next. Tests:
+  `tests/test_cdc_ready_made.py`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

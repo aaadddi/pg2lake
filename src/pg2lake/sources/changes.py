@@ -86,15 +86,28 @@ class OutOfDate:
 
 # ---------------------------------------------------------------- the source
 
+# What checks are about, in this order. Each needs those before it, except the last, which doesn't need TABLES. For copying tables
+# once, REPLICATION isn't needed.
+GROUPS = NETWORK, LOGIN, SERVER, TABLES, REPLICATION = "Network", "Login", "Server", "Tables", "Replication"
+
+
 @dataclass
 class Check:
     """One requirement: is it met, and if not, what to do. `warning` is what the user should know although it is met.
-    `freed_by_removal`: removing a replication from this source can be enough to meet it."""
+    `freed_by_removal`: removing a replication from this source can be enough to meet it. `group`: one of GROUPS, or "" if the
+    source doesn't sort its checks yet. `skipped`: it couldn't be checked, because something before it failed."""
     name: str
     ok: bool
     detail: str
     warning: str = ""
     freed_by_removal: bool = False
+    group: str = ""
+    skipped: bool = False
+
+
+def not_checked(failed: str) -> list[Check]:
+    """One check for each group after the one that failed."""
+    return [Check(group.lower(), False, "not checked", group=group, skipped=True) for group in GROUPS[GROUPS.index(failed) + 1:]]
 
 
 @dataclass
