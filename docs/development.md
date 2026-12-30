@@ -25,7 +25,7 @@ website/        homepage and user guide for GitHub Pages (docs/*.md, put into la
 tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
 scripts/        test_database.py (a test Postgres or MySQL in Docker), load_tpch.py (test data for any supported
-                database), cdc_sandbox.py (a busy test Postgres)
+                database), load_tpch_cli.py (the same two, but it asks for everything), cdc_sandbox.py (a busy test Postgres)
 ```
 
 ## Run it and test it

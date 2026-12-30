@@ -316,6 +316,7 @@ These need a server, and are skipped without one:
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
 | `test_mysql_collector.py` (saving MySQL's log: killed and cut off at random, silent connections, a deleted, reset or shortened log, a full disk, large transactions) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_load_tpch.py` (the test-data script `scripts/load_tpch.py`: every value, `--replace`, rollback) | `PG2LAKE_TEST_PG`, `PG2LAKE_TEST_MYSQL` and `PG2LAKE_TEST_MONGODB=mongodb://USER:PASSWORD@HOST:PORT` (with `uv sync --extra mongodb`), each for its own database |
+| `test_load_tpch_cli.py` (the questions of `scripts/load_tpch_cli.py`, a wrong password, no terminal, passwords never shown) | `PG2LAKE_TEST_PG` and `PG2LAKE_TEST_MYSQL`, for the two real loads |
 | `test_test_database.py` (one real start, load and delete) | `PG2LAKE_TEST_DOCKER=1` and Docker |
 | `test_s3.py` | `PG2LAKE_TEST_S3=http://KEY:SECRET@127.0.0.1:8333`, a disposable S3 server, such as `docker run -p 127.0.0.1:8333:8333 -v $PWD/s3.json:/etc/s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/s3.json` with a login in `s3.json`. Or `s3://bucket/folder` in a real bucket, with the keys in the `AWS_*` variables |
 | `test_cdc_s3.py` | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`. Add `PG2LAKE_TEST_CDC_S3=1` to run the other replication tests in S3 too |
@@ -343,6 +344,10 @@ if a column name had a space or other special character).
 **Fixed on 2026-12-26:** `verify` on a replicated table that was changing reported differences that weren't faults (part of
 K16), and an open `Lake` kept reading the version it was opened with after another process had replicated changes. A second conversion to Vortex in
 one process couldn't be read there, because DuckDB's Vortex reader remembers files by their path.
+
+**Fixed on 2026-12-30:** replication lost deletes without an error after a primary key or `REPLICA IDENTITY` was changed
+([issue 84](https://github.com/aaadddi/pg2lake/issues/84)). Replication from an older copy of the project folder lost changes without an error
+([issue 79](https://github.com/aaadddi/pg2lake/issues/79)).
 
 **Fixed on 2026-12-27:** K12 (a failed first conversion kept the folder for that database) and K23 (a partitioned copy of an
 empty table had no files). `doctor` on a table that isn't in Iceberg showed a Python error. A registration that failed

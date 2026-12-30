@@ -11,9 +11,9 @@ from pg2lake.sources.postgres.pgoutput import (UNCHANGED, Begin, Commit, Delete,
 COLS = (("id", 23, -1), ("v", 25, -1), ("big", 25, -1))
 
 
-def fold(*changes, applied=0, commit=100, columns=COLS):
-    b = Batch("public", {"t": COLS}, {"t": [0]}, {"t": applied})
-    for m in (Begin(commit), Relation(1, "public", "t", columns), *changes, Commit(commit + 10)):
+def fold(*changes, applied=0, commit=100, columns=COLS, keys=(0,), identity=(0,)):
+    b = Batch("public", {"t": COLS}, {"t": list(keys)}, {"t": applied})
+    for m in (Begin(commit), Relation(1, "public", "t", columns, identity), *changes, Commit(commit + 10)):
         b.add(m)
     return b
 
@@ -70,12 +70,42 @@ def test_schema_change_is_reported_only_when_it_is_new():
         fold(columns=(COLS[0], ("v", 23, -1), COLS[2]))
 
 
+def test_rows_identified_by_other_columns_stop_it():
+    """Such a deleted row arrives without the key the copy is matched by, so it would silently stay in the copy."""
+    gone = Delete(1, [None, "a", None])
+    with pytest.raises(SchemaChanged, match="identifies the rows of t by v, not by id"):
+        fold(gone, identity=(1,))
+    with pytest.raises(SchemaChanged, match="by no column"):
+        fold(gone, identity=())
+    with pytest.raises(SchemaChanged, match="by id, not by complete rows"):
+        fold(gone, keys=())
+    assert rows(fold(Delete(1, ["1", "a", None]), identity=None)) == {("1",): None}       # complete rows have the key too
+    assert fold(gone, identity=(1,), applied=110).tables == {}                            # the copy holds it already
+
+
+def test_an_unusable_definition_still_counts_for_later_changes():
+    """Postgres sends a table's definition once. It may come with a transaction the copy already holds."""
+    b = fold(Delete(1, [None, "a", None]), identity=(1,), applied=110)
+    b.add(Begin(120))
+    with pytest.raises(SchemaChanged, match="identifies the rows of t by v"):
+        b.add(Delete(1, [None, "b", None]))
+
+
+@pytest.mark.parametrize("change", [Delete(1, [None, "a", None]), Update(1, [None, "a", None], ["1", "b", None]),
+                                    Insert(1, [None, "a", None])])
+def test_a_row_without_its_key_stops_it(change):
+    with pytest.raises(SchemaChanged, match="row of t arrived without its primary key"):
+        fold(change)
+
+
 def test_decoder():
     text = lambda s: b"t" + struct.pack("!I", len(s.encode())) + s.encode()  # noqa: E731
     assert decode(b"B" + struct.pack("!QqI", 7, 0, 1)) == Begin(7, 946_684_800_000_000, 1)
     assert decode(b"C" + struct.pack("!BQQq", 0, 7, 9, 0)) == Commit(9)
-    rel = b"R" + struct.pack("!I", 5) + b"s\0t\0d" + struct.pack("!H", 1) + b"\x01id\0" + struct.pack("!Ii", 23, -1)
-    assert decode(rel) == Relation(5, "s", "t", (("id", 23, -1),))
+    rel = lambda how: (b"R" + struct.pack("!I", 5) + b"s\0t\0" + how + struct.pack("!H", 2) + b"\0v\0"  # noqa: E731
+                       + struct.pack("!Ii", 25, -1) + b"\x01id\0" + struct.pack("!Ii", 23, -1))
+    assert decode(rel(b"d")) == decode(rel(b"i")) == Relation(5, "s", "t", (("v", 25, -1), ("id", 23, -1)), (1,))
+    assert decode(rel(b"f")).identity is None
     row = struct.pack("!H", 3) + text("é") + b"n" + b"u"
     assert decode(b"I" + struct.pack("!I", 5) + b"N" + row) == Insert(5, ["é", None, UNCHANGED])
     assert decode(b"U" + struct.pack("!I", 5) + b"K" + row + b"N" + row).old == ["é", None, UNCHANGED]

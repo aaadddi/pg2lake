@@ -2,6 +2,7 @@
 """Fill a Postgres, MySQL/MariaDB or MongoDB database with the eight TPC-H tables, as test data.
 
 No database to fill? `uv run python scripts/test_database.py up` starts one in Docker and fills it.
+To be asked for everything instead of giving options: `uv run python scripts/load_tpch_cli.py`.
 
     export TPCH_PASSWORD=...        # or -W to be asked for it
 
@@ -35,7 +36,7 @@ from urllib.parse import quote
 import duckdb
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from pg2lake.connection.duck import load_extension
 from pg2lake.sources.mysql import source as mysql
@@ -99,10 +100,13 @@ class Postgres:
     after_failure = "Nothing was changed: the load was rolled back."
 
     def __init__(self, a, password):
-        """Work out the address. The first connection is made by existing()."""
-        tls = {"sslmode": "require"} if a.tls else {}
-        self.dsn = make_conninfo(host=a.host, port=a.port or 5432, user=a.user or "postgres", password=password or None,
-                                 dbname=a.database or "postgres", connect_timeout=CONNECT_SECONDS, **tls)
+        """Work out the address, or use a.dsn, a complete one (load_tpch_cli.py). existing() is the first to connect."""
+        if dsn := getattr(a, "dsn", ""):
+            self.dsn = make_conninfo(**{"connect_timeout": CONNECT_SECONDS} | conninfo_to_dict(dsn))
+        else:
+            tls = {"sslmode": "require"} if a.tls else {}
+            self.dsn = make_conninfo(host=a.host, port=a.port or 5432, user=a.user or "postgres", password=password or None,
+                                     dbname=a.database or "postgres", connect_timeout=CONNECT_SECONDS, **tls)
         self.schema = a.schema or "public"
         self.place = '"' + self.schema.replace('"', '""') + '"'
         self.name = f"Postgres {postgres.describe(self.dsn, self.schema)}, schema {self.schema}"
@@ -154,11 +158,14 @@ class MySQL:
     after_failure = INCOMPLETE
 
     def __init__(self, a, password):
-        """Work out the address. The first connection is made by existing()."""
-        host = f"[{a.host}]" if ":" in a.host else a.host
-        options = f"connect_timeout={CONNECT_SECONDS}" + ("&ssl_mode=required" if a.tls else "")
-        user = quote(a.user or "root", safe="")
-        self.dsn = mysql.build_dsn(f"mysql://{user}@{host}:{a.port or mysql.DEFAULT_PORT}/?{options}", password)
+        """Work out the address, or use a.dsn, a complete one (load_tpch_cli.py). existing() is the first to connect."""
+        if dsn := getattr(a, "dsn", ""):
+            self.dsn = dsn if "connect_timeout=" in dsn else f"{dsn} connect_timeout={CONNECT_SECONDS}"
+        else:
+            host = f"[{a.host}]" if ":" in a.host else a.host
+            options = f"connect_timeout={CONNECT_SECONDS}" + ("&ssl_mode=required" if a.tls else "")
+            user = quote(a.user or "root", safe="")
+            self.dsn = mysql.build_dsn(f"mysql://{user}@{host}:{a.port or mysql.DEFAULT_PORT}/?{options}", password)
         self.database = a.database or "tpch"
         self.place = "`" + self.database.replace("`", "``") + "`"
         self.name = f"{'MariaDB' if a.kind == 'mariadb' else 'MySQL'} {mysql.describe(self.dsn, self.database)}"

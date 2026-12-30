@@ -36,7 +36,8 @@ class Pipeline:
     retention_s  how long past versions of the data can be opened
     history_s    how long snapshot records and the change log are kept
     state       "snapshot" while the first copy is being made, then "replicating"
-    position    log position confirmed to the source
+    position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
+                ahead of it if another copy of this folder has read on
     last_error  why the latest run failed ({at, message}); None after a run that worked
     """
     columns: dict[str, list]
@@ -63,6 +64,11 @@ class Pipeline:
     def tables(self) -> list[str]:
         """The replicated tables."""
         return list(self.columns)
+
+    def is_behind(self, confirmed: int) -> bool:
+        """Was the source told that everything up to `confirmed` is stored, although it isn't stored here? Then another copy of
+        this folder has read on. A copy from just before the first position was saved has 0: it can't know, so it counts too."""
+        return self.position < confirmed
 
 
 def _connect(warehouse: Path) -> sqlite3.Connection:
