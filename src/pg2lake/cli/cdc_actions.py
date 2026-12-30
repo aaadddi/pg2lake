@@ -97,8 +97,10 @@ def _print_setup_sql(cdc: CDC, args) -> None:
     if statements or publication != args.publication:
         # Not repeated here, because an address can contain a password.
         options = " (with the same connection options as now)" if args.url or args.ask_password or args.schema or args.home else ""
-        print(f"\nThen check again{options}: " + shlex.join(["pg2lake", "cdc", "check", *args.tables,
-                                                   *(["--publication", publication] if publication else [])]))
+        named = [f"--publication={publication}"] if publication else []             # with "=", a name can begin with a dash
+        dashed = any(table.startswith("-") for table in args.tables)
+        rest = [*named, "--", *args.tables] if dashed else [*args.tables, *named]
+        print(f"\nThen check again{options}: " + shlex.join(["pg2lake", "cdc", "check", *rest]))
 
 
 def _init(settings: Settings, args) -> None:

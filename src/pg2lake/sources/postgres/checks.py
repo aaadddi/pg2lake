@@ -207,6 +207,8 @@ def publication_problems(publication: replication.Publication, tables: list[str]
                    "taken out for a while. It has to name them")
     if publication.left_out:
         out.append(f"{publication.name} doesn't send {', '.join(publication.left_out)}")
+    if publication.via_root:
+        out.append(f"{publication.name} has publish_via_partition_root, with which changes to a partition can be missing without a trace")
     if publication.filtered:
         out.append(f"{publication.name} leaves out rows or columns of {', '.join(sorted(publication.filtered))}, so the copy could never match")
     return out
@@ -306,7 +308,7 @@ def _publication_sql(conn, schema: str, tables: list[str], wanted: str) -> tuple
     if not wanted and (fitting := _fitting(conn, schema, tables)):
         return fitting[0], []
     there = replication.read_publication(conn, wanted, schema, tables) if wanted and not OUR_NAMES.fullmatch(wanted) else None
-    if there and not there.left_out and not there.filtered:
+    if there and not there.left_out and not there.via_root and not there.filtered:
         missing = [t for t in tables if t not in there.tables] + _only_as_parts(there, tables)
         return wanted, [f"ALTER PUBLICATION {_quoted(wanted)} ADD TABLE {_quoted(schema, t)};" for t in missing]
     name = _free_name(conn) if there or not wanted or OUR_NAMES.fullmatch(wanted) else wanted

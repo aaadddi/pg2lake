@@ -261,6 +261,7 @@ class Publication:
 
     id, version   change if it is made anew, or if its options or owner are changed. Not if a table is added or removed
     left_out      the kinds of changes it doesn't send
+    via_root      changes to a partition can be sent as changes to its partitioned table (publish_via_partition_root)
     tables        table -> (its id in Postgres, ids of the entries that put it in this publication), only for those it has. No entries:
                   it is only in it as a part of a partitioned table
     filtered      tables of which it leaves out rows or columns
@@ -270,6 +271,7 @@ class Publication:
     id: int
     version: str
     left_out: list[str]
+    via_root: bool = False
     tables: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
     filtered: set[str] = field(default_factory=set)
     unnamed: set[str] = field(default_factory=set)
@@ -281,16 +283,17 @@ class Publication:
 
 def read_publication(conn, name: str, schema: str, tables: list[str]) -> Publication | None:
     """The publication with this name, or None. Works for any user."""
-    row = conn.execute("SELECT oid::int8, xmin::text, puballtables, pubinsert, pubupdate, pubdelete, pubtruncate FROM pg_publication "
-                       "WHERE pubname = %s", (name,)).fetchone()
+    row = conn.execute("SELECT oid::int8, xmin::text, puballtables, COALESCE(to_jsonb(p)->>'pubviaroot', 'false') = 'true', "
+                       "pubinsert, pubupdate, pubdelete, pubtruncate FROM pg_publication p WHERE pubname = %s", (name,)).fetchone()
     if row is None:
         return None
-    publication, version, everything, *sends = row
-    # A whole schema can be published since Postgres 15; filters are from then too, so they are read by name.
+    publication, version, everything, via_root, *sends = row
+    # A whole schema can be published since Postgres 15; filters are from then too, and via_root from 13, so those are read by name.
     whole_schema = [r[0] for r in conn.execute(
         "SELECT p.oid::int8 FROM pg_publication_namespace p JOIN pg_namespace n ON n.oid = p.pnnspid WHERE p.pnpubid = %s AND n.nspname = %s",
         (publication, schema))] if conn.info.server_version >= 150000 else []
-    found = Publication(name, publication, version, [what for what, sent in zip(("inserts", "updates", "deletes", "truncates"), sends) if not sent])
+    found = Publication(name, publication, version, [what for what, sent in zip(("inserts", "updates", "deletes", "truncates"), sends) if not sent],
+                        via_root)
     for table, table_id, entry, filtered in conn.execute(
             "SELECT c.relname::text, c.oid::int8, r.oid::int8, "
             "       COALESCE(to_jsonb(r)->>'prqual', to_jsonb(r)->>'prattrs') IS NOT NULL "

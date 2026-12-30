@@ -256,6 +256,7 @@ In Python: `lake.cdc().init(["orders", "customers"], publication="pg2lake")`. Th
 - **pg2lake then creates only the slot** and never changes a table's settings, even if it may. `cdc drop` removes only the slot, and shows
   the SQL to remove the rest.
 - **It has to send inserts, updates, deletes and truncates.** Row filters and column lists are refused: the copy could never match.
+  So is `publish_via_partition_root`, with which changes to a partition can be missing without a trace.
 - **Other tables in it are ignored.** Tables are recognised by Postgres's id, so a renamed or replaced one is noticed.
 - **`REPLICA IDENTITY FULL` must be set before a table without a key is published.** Otherwise Postgres refuses the application's
   updates. The SQL that `cdc check` prints does both in one transaction, or neither.

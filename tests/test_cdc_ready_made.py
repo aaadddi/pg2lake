@@ -243,6 +243,22 @@ def test_a_partition_has_to_be_named(few):
     few.same("part")
 
 
+@pytest.mark.parametrize("what", ["whole", "part"])
+def test_a_publication_that_sends_partitions_as_their_table(few, what):
+    """Adding the partition wouldn't help, and naming it isn't enough: if its table is added for a while, changes are sent as that
+    table's. So another publication is suggested, and this one stays as it is."""
+    src = few.src  # noqa: F811
+    src.sql("CREATE TABLE whole (id int PRIMARY KEY) PARTITION BY RANGE (id)", "CREATE TABLE part PARTITION OF whole FOR VALUES FROM (0) TO (100)")
+    few.grant("part")
+    few.publish(f"TABLE {what} WITH (publish_via_partition_root = true)")
+    assert "publish_via_partition_root" in few.check("part")["publication"].detail
+    statements, name = few.cdc.setup_sql(["part"], few.name)
+    assert name != few.name and [s.split(" FOR ")[0] for s in statements] == [f'CREATE PUBLICATION "{name}"']
+    few.name = f"{src.schema}_second"
+    src.sql(*(s.replace(f'PUBLICATION "{name}"', f'PUBLICATION "{few.name}"') for s in statements))
+    assert few.check("part")["publication"].ok
+
+
 @pytest.mark.parametrize("name", ["Upper", 'comma, "quote" and space'])
 def test_any_name_of_a_publication(few, name):
     few.src.sql(SIMPLE, FILL)
@@ -334,6 +350,7 @@ def test_copying_again_goes_on_with_the_same_publication(ready):
     ("TABLE t WHERE (id < 100), k", "leaves out rows or columns of t"),
     ("TABLE t (id, v), k", "leaves out rows or columns of t"),
     ("TABLE t, k WITH (publish = 'insert, update')", "doesn't send deletes, truncates"),
+    ("TABLE t, k WITH (publish_via_partition_root = true)", "has publish_via_partition_root"),
 ])
 def test_an_unfit_publication_is_refused(few, what, message):
     few.src.sql(SIMPLE, FILL, KEYLESS, "ALTER TABLE k REPLICA IDENTITY FULL")
@@ -491,7 +508,7 @@ def test_the_commands(few, tmp_path, request):
     request.addfinalizer(lambda: CDC(settings).drop(force=True) if state.load(settings.warehouse) else None)
     missing = run("check", "t", "k", "--publication", few.name)
     assert missing.returncode == 1 and "An administrator can run this" in missing.stdout, missing
-    assert f"(with the same connection options as now): pg2lake cdc check t k --publication {few.name}" in missing.stdout and "few-rights" not in missing.stdout
+    assert f"(with the same connection options as now): pg2lake cdc check t k --publication={few.name}" in missing.stdout and "few-rights" not in missing.stdout
     refused = run("init", "t", "k", "--publication", few.name)
     assert refused.returncode and "pg2lake cdc check" in refused.stdout + refused.stderr
     block = missing.stdout.split("same database:\n\n")[1].split("\n\nThen check again")[0]

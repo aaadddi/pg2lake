@@ -1,5 +1,6 @@
 """A requirement that is met can still have a warning (changes.Check.warning): the command line and the page show it."""
 
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -33,7 +34,21 @@ def test_the_next_command_mentions_connection_options(capsys, given):
     args = {"tables": ["a"], "publication": "p", "url": None, "ask_password": False, "schema": None, "home": None} | given
     cdc_actions._print_setup_sql(cdc, SimpleNamespace(**args))
     out = capsys.readouterr().out
-    assert ("same connection options" in out) == bool(given) and "pg2lake cdc check a --publication p" in out and "secret" not in out
+    assert ("same connection options" in out) == bool(given) and "pg2lake cdc check a --publication=p" in out and "secret" not in out
+
+
+@pytest.mark.parametrize("tables, publication", [(["a", "b c"], "p"), (["a"], "-p"), (["-t", "b"], "-p"), (["--url"], ""), ([], "p")])
+def test_the_next_command_can_be_run(capsys, monkeypatch, tables, publication):
+    """Read by the real command line, it asks for the same tables and publication, whatever they are called."""
+    from pg2lake.cli import main
+
+    cdc = SimpleNamespace(setup_sql=lambda tables, name: (["GRANT ...;"], publication))
+    cdc_actions._print_setup_sql(cdc, SimpleNamespace(tables=tables, publication="", url=None, ask_password=False, schema=None, home=None))
+    command = shlex.split(capsys.readouterr().out.splitlines()[-1].split("Then check again: ")[1])
+    seen = []
+    monkeypatch.setitem(cdc_actions.ACTIONS, "check", lambda settings, args: seen.append((args.tables, args.publication)))
+    main.main(["cdc", "--url", "postgresql://me@db/x", *command[2:]])
+    assert command[0] == "pg2lake" and seen == [(tables, publication)]
 
 
 @pytest.mark.parametrize("chosen, expected", [(["a"], 1), (["a", "b"], 2)])
