@@ -263,7 +263,8 @@ In Python: `lake.cdc().init(["orders", "customers"], publication="pg2lake")`. Th
   again, and when options or the owner were changed. Changes may have been lost in between, and the log doesn't show it. That also stops it after a
   harmless edit of the options. Adding a table doesn't.
 - **Name the tables** instead of using `FOR ALL TABLES` or a whole schema. With those, a table that is made `UNLOGGED` or moved to another
-  schema for a while loses changes without a trace; `cdc check` warns about it, and `verify` finds the difference.
+  schema for a while loses changes without a trace; `cdc check` warns about it, and `verify` finds the difference. A partition has to be
+  named itself: one that is only published through its partitioned table is refused.
 
 ### Tables without a primary key
 

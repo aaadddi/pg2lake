@@ -22,6 +22,7 @@ from .source import redact
 OLDEST = 120000
 CONNECT_S = 5                # for finding out whether the server can be reached at all
 SUGGESTED_NAME = "pg2lake"
+MORE_SLOTS = 5               # how many are suggested, if none is free
 # The names of publications that pg2lake makes itself (cdc.main.CDC._name). It also removes them, so they can't be shared.
 OUR_NAMES = re.compile(r"pg2lake_.*_[0-9a-f]{8}")
 
@@ -97,11 +98,11 @@ def check(conn, schema: str, tables: list[str], publication: str = "") -> list[C
     found = _look(conn, schema, tables)
     out += [_check_reading(found, schema), *_check_server(found)]
     if publication:
-        return out + [_check_table(t, True) for t in found.tables] + [_check_publication(conn, schema, found, publication)]
+        return out + [_check_table(t, found, schema, True) for t in found.tables] + [_check_publication(conn, schema, found, publication)]
     return out + [Check("create publication", found.may_publish, f"{found.user} {'has' if found.may_publish else 'lacks'} CREATE on this "
                         "database" + ("" if found.may_publish else ". Or name a publication that an administrator made (--publication)"),
                         group=REPLICATION),
-                  *(_check_table(t, False) for t in found.tables)]
+                  *(_check_table(t, found, schema, False) for t in found.tables)]
 
 
 def _address(conn) -> str:
@@ -140,8 +141,10 @@ def _check_server(found: _Found) -> list[Check]:
         Check("wal_level", logical, found.wal_level + ("" if logical else
               "; needs logical. Run ALTER SYSTEM SET wal_level = 'logical' and restart Postgres "
               "(on a managed service, change its parameter)"), group=REPLICATION),
-        Check("replication slots", found.slots_used < found.slots, f"{found.slots_used} of {found.slots} used", freed_by_removal=True,
-              group=REPLICATION),
+        Check("replication slots", found.slots_used < found.slots, f"{found.slots_used} of {found.slots} used"
+              + ("" if found.slots_used < found.slots else "; needs a free one. Raise max_replication_slots and restart Postgres (on a "
+                 "managed service, change its parameter), or remove a slot in pg_replication_slots that nothing uses any more"),
+              freed_by_removal=True, group=REPLICATION),
         Check("replication role", found.may_replicate, f"{found.user} {'may' if found.may_replicate else 'may not'} replicate"
               + ("" if found.may_replicate else f"; run {_role_sql(found)}"), group=REPLICATION)]
 
@@ -152,9 +155,11 @@ def _role_sql(found: _Found) -> str:
     return f"GRANT rds_replication TO {user}" if found.on_rds else f"ALTER ROLE {user} REPLICATION"
 
 
-def _check_table(rights: _Rights, ready_made: bool) -> Check:
+def _check_table(rights: _Rights, found: _Found, schema: str, ready_made: bool) -> Check:
     """Can this table be replicated? With a ready-made publication, its settings have to be right already."""
     table, problems = rights.table, list(rights.table.problems)
+    if rights.exists and not found.may_use_schema:
+        problems.append(f"this user has no USAGE on the schema {schema}")
     if rights.exists and not rights.readable:
         problems.append("this user may not read it")
     if rights.exists and not rights.owned and not ready_made:
@@ -184,7 +189,7 @@ def _check_publication(conn, schema: str, found: _Found, name: str) -> Check:
         fitting = _fitting(conn, schema, tables)
         return Check("publication", False, f"there is no publication {name}" + (f". These have the tables: {', '.join(fitting)}" if fitting
                      else ""), group=REPLICATION)
-    problems = _publication_problems(publication, tables)
+    problems = publication_problems(publication, tables)
     # Tried: Postgres refuses the first for a table that a publication names, and still sends its changes after the second.
     warning = (f"{name} publishes everything, or a whole schema, instead of naming {', '.join(sorted(publication.unnamed))}. If such a table is "
                "made UNLOGGED or moved to another schema for a while, its changes are lost without a trace. A publication that names the "
@@ -192,11 +197,14 @@ def _check_publication(conn, schema: str, found: _Found, name: str) -> Check:
     return Check("publication", not problems, "; ".join(problems) or f"{name} sends every change to the tables", warning, group=REPLICATION)
 
 
-def _publication_problems(publication: replication.Publication, tables: list[str]) -> list[str]:
+def publication_problems(publication: replication.Publication, tables: list[str]) -> list[str]:
     """Why changes to these tables would be missing."""
     out = []
     if missing := [t for t in tables if t not in publication.tables]:
         out.append(f"{publication.name} doesn't have {', '.join(missing)}")
+    if parts := _only_as_parts(publication, tables):
+        out.append(f"{publication.name} has {', '.join(parts)} only as part of a partitioned table, so pg2lake couldn't notice if that is "
+                   "taken out for a while. It has to name them")
     if publication.left_out:
         out.append(f"{publication.name} doesn't send {', '.join(publication.left_out)}")
     if publication.filtered:
@@ -204,11 +212,16 @@ def _publication_problems(publication: replication.Publication, tables: list[str
     return out
 
 
+def _only_as_parts(publication: replication.Publication, tables: list[str]) -> list[str]:
+    """The tables that are only published because the partitioned table they belong to is."""
+    return [t for t in tables if t in publication.tables and not publication.tables[t][1]]
+
+
 def _fitting(conn, schema: str, tables: list[str]) -> list[str]:
     """The ready-made publications that send every change to all these tables."""
     names = [r[0] for r in conn.execute("SELECT pubname::text FROM pg_publication ORDER BY 1") if not OUR_NAMES.fullmatch(r[0])]
     read = [replication.read_publication(conn, name, schema, tables) for name in names] if tables else []
-    return [p.name for p in read if p and not _publication_problems(p, tables)]
+    return [p.name for p in read if p and not publication_problems(p, tables)]
 
 
 # ---------------------------------------------------------------- without a connection
@@ -218,7 +231,10 @@ def connection_failed(settings, error: Exception) -> list[Check]:
     given = {o.keyword.decode(): o.val.decode() for o in pq.Conninfo.get_defaults() if o.val} | conninfo_to_dict(settings.dsn)
     why = " ".join(redact(str(error), settings.dsn).split())
     host = str(given.get("hostaddr") or given.get("host") or "")
-    if not host or host.startswith("/"):
+    if not host or host.startswith("/"):                         # a socket of this computer
+        if "FATAL:" in why:                                      # only a server says that
+            return [Check("network", True, "Postgres answers on this computer", group=NETWORK), Check("login", False, why, group=LOGIN),
+                    *not_checked(LOGIN)]
         return [Check("network", False, why, group=NETWORK), *not_checked(NETWORK)]
     hosts, ports = host.split(","), str(given.get("port") or 5432).split(",")
     tried = {_shown(h, p): _reach(h, p) for h, p in zip(hosts, ports if len(ports) == len(hosts) else ports[:1] * len(hosts))}
@@ -259,6 +275,9 @@ def setup_sql(conn, schema: str, tables: list[str], publication: str = "") -> tu
     out, user = [], _quoted(found.user)
     if found.wal_level != "logical":
         out.append("ALTER SYSTEM SET wal_level = 'logical';  -- then restart Postgres. On a managed service, change its parameter instead")
+    if found.slots_used >= found.slots:
+        out.append(f"ALTER SYSTEM SET max_replication_slots = {found.slots_used + MORE_SLOTS};  -- then restart Postgres. On a managed "
+                   "service, change its parameter instead. Not needed if you remove a slot that nothing uses any more")
     if not found.may_replicate:
         out.append(f"{_role_sql(found)};")
     if not found.may_use_schema:
@@ -288,7 +307,7 @@ def _publication_sql(conn, schema: str, tables: list[str], wanted: str) -> tuple
         return fitting[0], []
     there = replication.read_publication(conn, wanted, schema, tables) if wanted and not OUR_NAMES.fullmatch(wanted) else None
     if there and not there.left_out and not there.filtered:
-        missing = [t for t in tables if t not in there.tables]
+        missing = [t for t in tables if t not in there.tables] + _only_as_parts(there, tables)
         return wanted, [f"ALTER PUBLICATION {_quoted(wanted)} ADD TABLE {_quoted(schema, t)};" for t in missing]
     name = _free_name(conn) if there or not wanted or OUR_NAMES.fullmatch(wanted) else wanted
     return name, [f"CREATE PUBLICATION {_quoted(name)} FOR TABLE {listed};"]

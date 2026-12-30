@@ -5,9 +5,11 @@ Needs the Postgres of test_cdc_postgres.py. Each test has a user of its own, who
 
 import subprocess
 import sys
+from dataclasses import replace
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 import pg2lake
@@ -24,9 +26,10 @@ FILL_KEYLESS = "INSERT INTO k SELECT i % 50, 'x' FROM generate_series(1, 200) i"
 
 
 class Limited:
-    """`src`, used by a user with few rights. `src.sql` stays the administrator."""
+    """`src`, used by a user with few rights, with a project of its own in `home`. `src.sql` stays the administrator."""
 
     def __init__(self, src, home):  # noqa: F811
+        """Makes the user, without any rights."""
         self.src, self.user, self.name = src, f"{src.schema}_user", f"{src.schema}_pub"
         src.sql(f"DROP ROLE IF EXISTS {self.user}", f"CREATE ROLE {self.user} LOGIN PASSWORD 'few-rights'")
         self.dsn = make_conninfo(URL, user=self.user, password="few-rights")
@@ -39,12 +42,15 @@ class Limited:
                      f"GRANT SELECT ON {', '.join(tables)} TO {self.user}")
 
     def publish(self, what):
+        """The administrator's publication."""
         self.src.sql(f"CREATE PUBLICATION {self.name} FOR {what}")
 
     def init(self, *tables, **options):
+        """Set up replication with that publication."""
         return self.cdc.init(list(tables), publication=self.name, **options)
 
     def same(self, *tables):
+        """The copies are identical to the tables."""
         res = self.lake.verify(list(tables), engines="duckdb")
         assert res and all(r["ok"] for r in res), res
 
@@ -53,16 +59,18 @@ class Limited:
         return {c.name: c for c in self.cdc.check(list(tables), self.name if publication is None else publication)}
 
     def close(self):
+        """Remove this user's replication, its publications, and the user. The tables are removed with `src`."""
         if state.load(self.lake.settings.warehouse):
             self.cdc.drop(force=True)
         self.lake.close()
         for name, in self.src.con.execute("SELECT pubname FROM pg_publication WHERE pubname LIKE %s", (f"{self.src.schema}%",)).fetchall():
-            self.src.sql(f'DROP PUBLICATION "{name}"')
+            self.src.con.execute(sql.SQL("DROP PUBLICATION {}").format(sql.Identifier(name)))
         self.src.sql(f"DROP OWNED BY {self.user}", f"DROP ROLE {self.user}")
 
 
 @pytest.fixture
 def few(src, tmp_path):  # noqa: F811
+    """A Limited in the folder `limited`."""
     limited = Limited(src, tmp_path / "limited")
     try:
         yield limited
@@ -156,9 +164,12 @@ def test_other_tables_are_ignored(few, what):
     assert list(done) == ["t"] and done["t"]["changes"] == 1
     few.same("t")
     src.sql("CREATE TABLE later (id int PRIMARY KEY)", "INSERT INTO later VALUES (1)", "TRUNCATE t, other")
+    written = src.con.execute("SELECT pg_current_wal_flush_lsn()").fetchone()[0]
     few.cdc.run_once()
     few.same("t")
-    assert few.cdc.status()["behind_bytes"] < 1 << 20                       # the log of other tables isn't kept
+    kept = src.con.execute("SELECT confirmed_flush_lsn >= %s::pg_lsn FROM pg_replication_slots WHERE slot_name = %s",
+                           (written, few.cdc.status()["slot"])).fetchone()
+    assert kept == (True,)                                                  # the log of other tables isn't kept
     if what.startswith("TABLE "):
         src.sql(f"ALTER PUBLICATION {few.name} ADD TABLE later", "DELETE FROM later", "INSERT INTO t VALUES (1, 'back', 0)")
         few.cdc.run_once()                                                  # a table more is no reason to stop
@@ -202,6 +213,48 @@ def test_naming_the_tables_is_safer(few):
         few.cdc.run_once()
 
 
+def test_two_tables_that_swap_names_for_a_while(few):
+    """Their ids and names are the same as before afterwards, but the rows of one were logged under the name of the other."""
+    src = few.src  # noqa: F811
+    src.sql(SIMPLE, FILL, "CREATE TABLE u (LIKE t INCLUDING ALL)")
+    few.grant("t", "u")
+    few.publish("TABLE t, u")
+    few.init("t", "u")
+    swap = ["ALTER TABLE t RENAME TO between", "ALTER TABLE u RENAME TO t", "ALTER TABLE between RENAME TO u"]
+    src.sql(*swap, "INSERT INTO u VALUES (9999, 'of t', 1)", *swap)
+    with pytest.raises(NeedsNewCopy, match="t was renamed to"):
+        few.cdc.run_once()
+
+
+def test_a_partition_has_to_be_named(few):
+    """Through its partitioned table only, nothing would show that it was taken out for a while."""
+    src = few.src  # noqa: F811
+    src.sql("CREATE TABLE whole (id int PRIMARY KEY, v text) PARTITION BY RANGE (id)",
+            "CREATE TABLE part PARTITION OF whole FOR VALUES FROM (0) TO (100)", "INSERT INTO whole VALUES (1, 'a')")
+    few.grant("part")
+    few.publish("TABLE whole")
+    assert "only as part of a partitioned table" in few.check("part")["publication"].detail
+    statements, name = few.cdc.setup_sql(["part"], few.name)
+    assert name == few.name and len(statements) == 1
+    src.sql(*statements)
+    few.init("part")
+    src.sql("INSERT INTO whole VALUES (2, 'b')")
+    few.cdc.run_once()
+    few.same("part")
+
+
+@pytest.mark.parametrize("name", ["Upper", 'comma, "quote" and space'])
+def test_any_name_of_a_publication(few, name):
+    few.src.sql(SIMPLE, FILL)
+    few.grant("t")
+    few.name = f"{few.src.schema}_{name}"
+    few.src.con.execute(sql.SQL("CREATE PUBLICATION {} FOR TABLE t").format(sql.Identifier(few.name)))
+    few.init("t")
+    few.src.sql("UPDATE t SET v = 'x' WHERE id = 1")
+    few.cdc.run_once()
+    few.same("t")
+
+
 # ---------------------------------------------------------------- a publication that changes
 
 LOSE = "UPDATE t SET v = 'lost' WHERE id = 1"
@@ -233,6 +286,7 @@ def test_a_change_during_a_round_is_noticed_before_it_is_applied(ready, monkeypa
     real = replication.read_round
 
     def meanwhile(*args):
+        """A round, and a change to the publication right after it."""
         yield from real(*args)
         ready.src.sql(f"ALTER PUBLICATION {ready.name} DROP TABLE t", LOSE, f"ALTER PUBLICATION {ready.name} ADD TABLE t")
 
@@ -241,6 +295,24 @@ def test_a_change_during_a_round_is_noticed_before_it_is_applied(ready, monkeypa
         with pytest.raises(NeedsNewCopy, match="taken out"):
             ready.cdc.run_once()
     assert change_log.read(ready.lake.settings, "t") == []
+
+
+def test_a_change_between_the_checks_and_the_plan(ready, monkeypatch):
+    """What setup saves to compare with later has to be complete itself."""
+    source = ready.cdc.source
+    real = source.check
+
+    def then_narrowed(*args):
+        """The checks pass, and then the publication sends less."""
+        found = real(*args)
+        ready.src.sql(f"ALTER PUBLICATION {ready.name} SET (publish = 'insert')")
+        return found
+
+    with monkeypatch.context() as m:
+        m.setattr(source, "check", then_narrowed)
+        with pytest.raises(ValueError, match="doesn't send updates"):
+            ready.init("t", "k")
+    assert ready.src.slots() == 0 and state.load(ready.lake.settings.warehouse) is None
 
 
 def test_copying_again_goes_on_with_the_same_publication(ready):
@@ -297,6 +369,23 @@ def test_missing_rights_are_named(few):
     assert found["read tables"].detail == f"no USAGE on the schema {few.src.schema}; no SELECT on t, k"
     assert "may not read it" in found["table t"].detail and "doesn't own the table" in found["table t"].detail
     assert [c.group for c in few.cdc.check(["t"])][:4] == ["Network", "Login", "Server", "Tables"]
+
+
+def test_an_owner_without_the_schema(few):
+    """Each table says it, because the page offers the tables whose own check is met."""
+    few.src.sql(SIMPLE, f"ALTER TABLE t OWNER TO {few.user}")
+    found = few.check("t", publication="")
+    assert "no USAGE on the schema" in found["table t"].detail and not found["table t"].ok
+
+
+def test_no_free_slot(src, monkeypatch):  # noqa: F811
+    """Both the check and the SQL say what helps."""
+    src.sql(SIMPLE)
+    real = checks._look
+    monkeypatch.setattr(checks, "_look", lambda *args: replace(real(*args), slots=2, slots_used=2))
+    found = {c.name: c for c in src.cdc.check(["t"])}["replication slots"]
+    assert not found.ok and "max_replication_slots" in found.detail
+    assert [s.split(";")[0] for s in src.cdc.setup_sql(["t"])[0]] == ["ALTER SYSTEM SET max_replication_slots = 7"]
 
 
 def test_row_level_security_says_what_helps(ready):
@@ -364,6 +453,7 @@ def test_an_owner_needs_no_sql(src):  # noqa: F811
 
 def test_how_far_connecting_got(src, few):  # noqa: F811
     def found(**change):
+        """The checks with something in the address changed."""
         cdc = CDC(make_settings(make_conninfo(few.dsn, **change), None, src.schema, few.lake.settings.warehouse.parent))
         return cdc.check(["t"])
 
@@ -376,19 +466,32 @@ def test_how_far_connecting_got(src, few):  # noqa: F811
     assert "no computer with this name" in found(host="nowhere.invalid")[0].detail
 
 
+@pytest.mark.parametrize("error, answered", [
+    ('connection to server on socket "/tmp/.s.PGSQL.5432" failed: FATAL:  Peer authentication failed for user "me"', True),
+    ('connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory', False)])
+def test_a_socket_of_this_computer(tmp_path, error, answered):
+    """There is nothing to try there, but only a server can refuse a login."""
+    found = checks.connection_failed(make_settings("host=/tmp dbname=x", None, "public", tmp_path), psycopg.OperationalError(error))
+    assert found[0].ok == answered and (found[1].skipped, found[1].ok) == (not answered, False) and len(found) == 5
+
+
 # ---------------------------------------------------------------- the commands
 
-def test_the_commands(few, tmp_path):
+def test_the_commands(few, tmp_path, request):
+    """Checking, running the SQL as it was printed, setting up and removing."""
     src = few.src  # noqa: F811
     src.sql(SIMPLE, FILL, KEYLESS, FILL_KEYLESS)
 
     def run(*args, dsn=few.dsn):
+        """`pg2lake cdc ...` in a process of its own, with its project in `commands`."""
         return subprocess.run([sys.executable, "-c", "from pg2lake.cli.main import main; main()", "cdc", *args, "--url", dsn,
                                "--schema", src.schema, "--home", str(tmp_path / "commands")], capture_output=True, text=True, timeout=60)
 
+    settings = make_settings(few.dsn, None, src.schema, tmp_path / "commands")
+    request.addfinalizer(lambda: CDC(settings).drop(force=True) if state.load(settings.warehouse) else None)
     missing = run("check", "t", "k", "--publication", few.name)
     assert missing.returncode == 1 and "An administrator can run this" in missing.stdout, missing
-    assert f"cdc check t k --publication {few.name}" in missing.stdout and "few-rights" not in missing.stdout
+    assert f"(with the same connection options as now): pg2lake cdc check t k --publication {few.name}" in missing.stdout and "few-rights" not in missing.stdout
     refused = run("init", "t", "k", "--publication", few.name)
     assert refused.returncode and "pg2lake cdc check" in refused.stdout + refused.stderr
     block = missing.stdout.split("same database:\n\n")[1].split("\n\nThen check again")[0]

@@ -165,7 +165,7 @@ def _tables(settings: Settings, tables: list[str], plan: dict) -> bool:
             return False
     checks = st.session_state.cdc_checks
     per_table = {c.name.removeprefix("table "): c for c in checks if c.name.startswith("table ")}
-    # Whether each table can be read is in the table's own check, so one that can't doesn't hold up the others.
+    # Whether each table can be read, with the right on its schema, is in the table's own check, so one that can't doesn't hold up the others.
     server = [c for c in checks if not c.name.startswith("table ") and not c.skipped and c.group != TABLES]
     good = [t for t in tables if t in per_table and per_table[t].ok]
     for c in server:

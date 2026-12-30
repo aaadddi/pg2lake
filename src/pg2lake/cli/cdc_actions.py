@@ -95,7 +95,9 @@ def _print_setup_sql(cdc: CDC, args) -> None:
     if statements:
         print("\nAn administrator can run this, connected to the same database:\n\n" + "\n".join(statements))
     if statements or publication != args.publication:
-        print("\nThen check again: " + shlex.join(["pg2lake", "cdc", "check", *args.tables,
+        # Not repeated here, because an address can contain a password.
+        options = " (with the same connection options as now)" if args.url or args.schema or args.home else ""
+        print(f"\nThen check again{options}: " + shlex.join(["pg2lake", "cdc", "check", *args.tables,
                                                    *(["--publication", publication] if publication else [])]))
 
 

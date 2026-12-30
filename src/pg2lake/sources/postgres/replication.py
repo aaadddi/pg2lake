@@ -261,7 +261,8 @@ class Publication:
 
     id, version   change if it is made anew, or if its options or owner are changed. Not if a table is added or removed
     left_out      the kinds of changes it doesn't send
-    tables        table -> (its id in Postgres, ids of the entries that put it in this publication), only for those it has
+    tables        table -> (its id in Postgres, ids of the entries that put it in this publication), only for those it has. No entries:
+                  it is only in it as a part of a partitioned table
     filtered      tables of which it leaves out rows or columns
     unnamed       tables it only has because it publishes their whole schema, or everything
     """
@@ -300,7 +301,7 @@ def read_publication(conn, name: str, schema: str, tables: list[str]) -> Publica
         found.tables[table] = table_id, [*([entry] if entry else []), *whole_schema, *([publication] if everything else [])]
         if filtered:
             found.filtered.add(table)
-        if not entry:
+        if not entry and found.tables[table][1]:
             found.unnamed.add(table)
     return found
 
@@ -313,12 +314,13 @@ def current_position(conn) -> tuple[int, float]:
 
 
 def read_round(conn, slot: str, publication: str, upto: int, limit: int = ROUND_CHANGES):
-    """(position, raw message) of the next whole transactions, up to position `upto`. Doesn't move the slot."""
+    """(position, raw message) of the next whole transactions, up to position `upto`. Doesn't move the slot. pgoutput reads the
+    publication's name as an SQL identifier, so it has to be quoted."""
     with conn.cursor() as cur:
         for lsn, data in cur.stream(
                 "SELECT (lsn - '0/0'::pg_lsn)::int8, data FROM pg_logical_slot_peek_binary_changes(%s, %s::pg_lsn, %s, "
                 "'proto_version', '1', 'publication_names', %s)",
-                (slot, lsn_to_str(upto), limit, publication), binary=True):
+                (slot, lsn_to_str(upto), limit, sql.Identifier(publication).as_string(conn)), binary=True):
             yield lsn, data
 
 

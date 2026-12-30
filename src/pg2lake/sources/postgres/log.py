@@ -55,6 +55,8 @@ def plan(conn, schema: str, p, name: str, others: list) -> None:
         found = replication.read_publication(conn, p.publication, schema, p.tables)
         if found is None:
             raise ValueError(f"There is no publication {p.publication}")
+        if problems := checks.publication_problems(found, p.tables):       # it may have changed since the checks
+            raise ValueError("; ".join(problems))
         p.slot, p.published = name, found.saved()
         return
     p.slot = p.publication = name
@@ -190,24 +192,28 @@ def read_round(settings, conn, p, until: int, limit: int | None = None):
     """Peek at the slot: reading doesn't move it, confirm() does. Whether another copy of the project moved it is checked
     afterwards, because that could happen just before the reading. So is an administrator's publication."""
     size = () if limit is None else (limit,)
+    ours = {table["id"]: name for name, table in p.published["tables"].items()} if p.published else None
     for lsn, raw in replication.read_round(conn, p.slot, p.publication, until, *size):
-        if (message := _about_ours(p, settings.schema, decode_message(raw))) is not None:
+        if (message := _about_ours(ours, settings.schema, decode_message(raw))) is not None:
             yield lsn, message, raw
     _check_ours(conn, p)
     if p.published:
         _check_ready_made(conn, settings.schema, p)
 
 
-def _about_ours(p, schema: str, message):
-    """The message, or None if it is about tables that aren't replicated: an administrator's publication can have others too. Tables are
-    recognised by Postgres's id, so that one that was renamed isn't taken for another."""
-    if not p.published:
+def _about_ours(ours: dict[int, str] | None, schema: str, message):
+    """The message, or None if it is about tables that aren't replicated: an administrator's publication can have others too. `ours`:
+    Postgres's id -> table, None if pg2lake made the publication. A table that had another name for a while is an error, also if that is
+    the name of another replicated table: its rows would go to the wrong copy."""
+    if ours is None:
         return message
-    ours = {table["id"] for table in p.published["tables"].values()}
-    if isinstance(message, Relation) and message.id not in ours:
-        if message.schema == schema and message.table in p.columns:
+    if isinstance(message, Relation):
+        name = ours.get(message.id)
+        if name and (message.schema, message.table) != (schema, name):
+            raise LogBroken(f"{name} was renamed to {message.schema}.{message.table}, at least for a while")
+        if not name and message.schema == schema and message.table in ours.values():
             raise LogBroken(f"{message.table} was replaced for a while by another table with its name")
-        return None
+        return message if name else None
     if isinstance(message, (Insert, Update, Delete)) and message.relation not in ours:
         return None
     if isinstance(message, Truncate):
