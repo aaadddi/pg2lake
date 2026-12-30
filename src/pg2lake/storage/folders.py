@@ -68,9 +68,9 @@ def _managed_in_s3(settings: Settings) -> list[str]:
         location.rpartition("/metadata/")[0] for _, _, location in lakehouse.every_version(settings) if catalog.is_s3(location)]
 
 
-def holds_files(path: Path) -> bool:
-    """Whether there is a file at this path or anywhere below it. Empty folders don't count."""
-    return path.exists() and (not path.is_dir() or any(p.is_file() for p in path.rglob("*")))
+def holds_files(path: Path, besides: str = "") -> bool:
+    """Whether there is a file at this path or anywhere below it, other than the one called `besides`. Empty folders don't count."""
+    return path.exists() and (not path.is_dir() or any(p.is_file() and p != path / besides for p in path.rglob("*")))
 
 
 def create_folder(folder: Path) -> None:

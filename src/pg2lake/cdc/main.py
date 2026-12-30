@@ -204,7 +204,8 @@ class CDC:
                                "own (--replication NAME).")
             if old and old.state != "replicating":    # a copy that was killed
                 self.check_newest(conn)
-                self._undo(conn, old, not again)
+                if self._undo(conn, old, False) and not again:          # else its files in S3 are still there: remember them
+                    state.delete(s.warehouse)
             if failed := [c for c in self.source.check(conn, s.schema, tables) if not c.ok and not (again and c.freed_by_removal)]:
                 raise CDCError("Not ready for CDC:\n" + "\n".join(f"  {c.name}: {c.detail}" for c in failed))
             exist = sorted(set(tables) & set(list_tables(s)))
@@ -305,24 +306,27 @@ class CDC:
 
     def _undone(self, conn, p: state.Pipeline, forget: bool) -> bool:
         """_undo after something failed. If that fails too, such as without a connection, it is only logged, so that the first error
-        is the one that is shown. The saved plan then still has what is left in the source, and the next try removes it."""
+        is the one that is shown. The saved plan then still has what is left in the source or in S3, and the next try removes it."""
         try:
-            self._undo(conn, p, forget)
-            return True
+            undone = self._undo(conn, p, False)
+            if undone and forget:
+                state.delete(self.settings.warehouse)
+            return undone
         except Exception as error:
             self.logger.warning("could not clean up yet: %s", redact(str(error), self.settings.dsn, self.settings.kind))
             return False
 
-    def _undo(self, conn, p: state.Pipeline, forget: bool = True) -> None:
+    def _undo(self, conn, p: state.Pipeline, forget: bool = True) -> bool:
         """Take back what was prepared in the source and `forget` the pipeline. The Iceberg tables
-        stay, as ordinary ones."""
+        stay, as ordinary ones. False if S3 is away, so that files of an unfinished copy are left there."""
         with state.setup_lock(workspaces.project(self.settings).warehouse):
             self.source.undo(self.settings, conn, p)
-        iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating",
-                               p.mark)
+        clean = iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating",
+                                      p.mark)
         for t in p.tables:
             iceberg.release(self.settings, t)
         (state.delete if forget else state.clear_running)(self.settings.warehouse)
+        return clean
 
     def _same_columns(self, conn, table: str, columns: list) -> None:
         """Stop if the source table no longer has these columns."""

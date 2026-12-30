@@ -29,7 +29,7 @@ from ..sources import logs
 from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
-from .destination import is_marked, mark, s3_staging, staging_folder, table_folder, unmark
+from .destination import FILLING, mark, mark_of, s3_staging, staging_folder, table_folder, unmark
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
 REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
@@ -92,7 +92,7 @@ def create_table(settings: Settings, table: str, folder: Path | str, position: i
             "write.metadata.delete-after-commit.enabled": "true",
             "write.metadata.previous-versions-max": str(keep_versions),
         })
-    unmark(settings, folder, table)
+    unmark(settings, folder, table, owner)
 
 
 def target_bytes(settings: Settings, table: str) -> int:
@@ -108,25 +108,27 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
         tx.set_properties({"write.metadata.previous-versions-max": str(keep_versions)})
 
 
-def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, owner: str = "") -> None:
+def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, owner: str = "") -> bool:
     """Delete what a first snapshot left. `unfinished`: it failed or was killed, so a table that isn't listed may have files in its
     own folder too. They are only deleted if the folder has the mark of this plan (`owner`): else they are someone else's. S3 being
-    away is no error: this also runs when replication is removed, which must always free the source's log."""
+    away is no error, but False is returned: this also runs when replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
     if not unfinished:
-        return
+        return True
     listed = list_tables(settings)
     try:
         for t in tables:
             if is_s3(folder):
                 s3.delete_folder(s3_staging(settings, folder, t))
-            if is_marked(settings, folder, t, owner):
-                if t not in listed:
+            if found := mark_of(settings, folder, t, owner):
+                if found == FILLING and t not in listed:
                     _remove_files(table_folder(settings, folder, t))
-                unmark(settings, folder, t)
+                unmark(settings, folder, t, owner)
     except s3.S3Error as e:
         logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, e)
+        return False
+    return True
 
 
 def _remove_files(location: Path | str) -> None:

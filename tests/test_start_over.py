@@ -1,6 +1,7 @@
 """CDC.start_over: all tables are copied again in place of the old copies, for each kind of source."""
 
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ import pg2lake
 from pg2lake.cdc import CDC, CDCError, destination, history, iceberg, move, replications, state
 from pg2lake.sources import logs
 from pg2lake.sources.changes import LogBroken
+from pg2lake.storage import s3
 
 live = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 
@@ -210,10 +212,13 @@ def test_a_folder_that_someone_else_uses_now(src, monkeypatch, tmp_path, project
 
 
 @live
-def test_a_folder_that_is_taken_during_the_copy(src, monkeypatch, tmp_path):  # noqa: F811
-    """Copying can take long. A folder that another project began to use meanwhile is noticed before anything there is touched."""
+@pytest.mark.parametrize("step", ["write_snapshots", "create_table", "_write_mark"])
+def test_a_folder_that_is_taken_during_the_copy(src, monkeypatch, tmp_path, step):  # noqa: F811
+    """Copying can take long. A folder that another project began to use meanwhile is noticed before anything there is touched, also
+    if it is done at the last moment. Neither uses the other's temporary files."""
     src.sql(SIMPLE, FILL)
-    folder, real = s3_folder(monkeypatch) if S3 else str(tmp_path / "there"), iceberg.write_snapshots
+    where = destination if step == "_write_mark" else iceberg
+    folder, real = s3_folder(monkeypatch) if S3 else str(tmp_path / "there"), getattr(where, step)
     with pg2lake.connect(URL, schema=src.schema, home=tmp_path / "other") as lake:
         other = lake.cdc()
 
@@ -224,13 +229,35 @@ def test_a_folder_that_is_taken_during_the_copy(src, monkeypatch, tmp_path):  # 
             return real(*args)
 
         with monkeypatch.context() as patch, pytest.raises(ValueError, match="already has files"):
-            patch.setattr(iceberg, "write_snapshots", meanwhile)
+            patch.setattr(where, step, meanwhile)
             src.cdc.init(["t"], folder=folder)
         assert state.load(src.lake.settings.warehouse) is None
         src.sql("DELETE FROM t WHERE id < 9")
         other.run_once()
         assert all(r["ok"] for r in lake.verify(["t"], engines="duckdb"))
         other.drop()
+
+
+@live
+def test_two_projects_at_the_same_moment(src, monkeypatch, tmp_path):  # noqa: F811
+    """The second makes its mark while the first is between its own mark and its check: it gives way, and only its mark goes."""
+    folder = s3_folder(monkeypatch) if S3 else tmp_path / "there"
+    first = src.lake.settings
+    second = replace(first, warehouse=tmp_path / "second")
+    real = destination.check_unused
+
+    def together(settings, *args):
+        """The second one does the same between the first one's mark and its check."""
+        if settings is first:
+            with pytest.raises(ValueError, match="already has files"):
+                destination.mark(second, folder, "t", "b")
+        real(settings, *args)
+
+    monkeypatch.setattr(destination, "check_unused", together)
+    destination.mark(first, folder, "t", "a")                                       # the second one gave way, so there is one
+    assert destination.mark_of(first, folder, "t", "a") == destination.FILLING
+    assert destination.mark_of(second, folder, "t", "b") == ""
+    assert destination.staging_folder(first, folder, "t") != destination.staging_folder(second, folder, "t")
 
 
 @live
@@ -247,9 +274,10 @@ def test_a_folder_that_was_being_filled(src, monkeypatch, tmp_path, step):  # no
     with pg2lake.connect(URL, schema=src.schema, home=tmp_path / "other") as lake:
         with pytest.raises(ValueError, match="already has files"):
             lake.cdc().init(["t"], folder=folder)
-    assert destination.is_marked(s, destination.saved_folder(s, folder), "t", state.load(s.warehouse).mark)
+    assert destination.mark_of(s, destination.saved_folder(s, folder), "t", state.load(s.warehouse).mark) == destination.FILLING
     src.cdc.init(["t"], folder=folder)
-    assert not destination.is_marked(s, destination.saved_folder(s, folder), "t", state.load(s.warehouse).mark)
+    own = destination.table_folder(s, destination.saved_folder(s, folder), "t")
+    assert not [f for f in (s3.files(own) if S3 else map(str, own.rglob("*"))) if "unfinished" in f]
     src.check("t")
 
 
