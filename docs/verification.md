@@ -109,8 +109,8 @@ What to know:
   `TRUNCATE` wait until the check ends, and statements that come after them wait too. Only one session can show the snapshot, so if
   another copy of the table can't be read, the check goes on with what it had read of the source before.
 - **MySQL's totals** are computed by DuckDB, which also compares the rows, so they aren't an independent check as Postgres's own are.
-- If the application writes faster than pg2lake can read its log, the copy falls behind, and at some point `verify` can't catch up in its
-  time: "waiting". A longer `--timeout` helps only if the application slows down.
+- If the application writes faster than pg2lake can read its log, each check has more to catch up on than the one before, and at some
+  point ends with "waiting". A check only has to reach the position it noted at its start, so a longer `--timeout` can still let it finish.
 - Parquet and other copies made by `convert` stay as they were made, so they are "outdated" once the source has changed.
 
 Measured on one laptop, with an application writing about 80 transactions a second:
