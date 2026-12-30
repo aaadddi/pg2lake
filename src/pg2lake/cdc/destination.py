@@ -51,6 +51,14 @@ def prepare(folder: Path | str) -> None:
         folders.create_folder(folder)
 
 
+def user_of(settings: Settings, target: Path | str) -> str:
+    """The replication of this project whose copy is in this table folder, or ""."""
+    for other in workspaces.every(settings).values():
+        if str(target) in {iceberg_files.plain(place).rpartition("/metadata/")[0] for _, place in versions(other)}:
+            return workspaces.name_of(other)
+    return ""
+
+
 def check_unused(settings: Settings, folder: Path | str, tables: list[str]) -> None:
     """Refuse a folder that already has files where a table would go. They may belong to another project, and
     cleaning up after a snapshot deletes files the table doesn't use. The table's own earlier version is fine."""
@@ -64,9 +72,7 @@ def check_unused(settings: Settings, folder: Path | str, tables: list[str]) -> N
                 continue
         except (NoSuchTableError, FileNotFoundError):       # no earlier version, or its files are gone
             pass
-        for other in workspaces.every(settings).values():
-            if str(target) in {iceberg_files.plain(place).rpartition("/metadata/")[0] for _, place in versions(other)}:
-                raise ValueError(f"{target} holds the copy that the replication {workspaces.name_of(other)} made. Choose "
-                                 "another folder.")
+        if other := user_of(settings, target):
+            raise ValueError(f"{target} holds the copy that the replication {other} made. Choose another folder.")
         if s3.files(target) if is_s3(target) else folders.holds_files(target):
             raise ValueError(f"{target} already has files that this project doesn't use. Choose another folder.")

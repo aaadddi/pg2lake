@@ -43,6 +43,8 @@ class Pipeline:
     copied_at   table -> when it was last copied again
     copy_again_s  the least time between two such copies of a table
     target_bytes  the size of the tables' files; 0 if it was set up before this was saved
+    replacing   the table whose files are being put into its folder right now, by a first copy or a new one; "" otherwise. Only these
+                may be deleted after a kill: another project can have begun to use the folder of a table that wasn't there yet
     state       "snapshot" while the first copy is being made, then "replicating". "snapshot" with a `reason` in last_error: all
                 tables were being copied again, which isn't finished
     position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
@@ -71,6 +73,7 @@ class Pipeline:
     copied_at: dict[str, float] = field(default_factory=dict)
     copy_again_s: float = 3600
     target_bytes: int = 0
+    replacing: str = ""
     state: str = "snapshot"
     position: int = 0
     created_at: float = field(default_factory=time.time)

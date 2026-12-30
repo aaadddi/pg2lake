@@ -1,11 +1,12 @@
 """CDC.start_over: all tables are copied again in place of the old copies, for each kind of source."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
-from test_cdc_postgres import FILL, S3, SIMPLE, URL, src  # noqa: F401  (src is a fixture)
+from test_cdc_postgres import FILL, S3, SIMPLE, URL, s3_folder, src  # noqa: F401  (src is a fixture)
 
+import pg2lake
 from pg2lake.cdc import CDC, CDCError, history, iceberg, move, replications, state
 from pg2lake.sources import logs
 from pg2lake.sources.changes import LogBroken
@@ -179,6 +180,32 @@ def test_killed_while_a_table_is_replaced(src, monkeypatch, tmp_path, step, agai
         (own / "notes.txt").unlink()
     retry()
     src.check("t")
+
+
+@live
+@pytest.mark.parametrize("project", ["same", "another"])
+@pytest.mark.parametrize("ends", ["again", "drop"])
+def test_a_folder_that_someone_else_uses_now(src, monkeypatch, tmp_path, project, ends):  # noqa: F811
+    """A first copy was killed before anything was in the table's folder, and another replication took it. Its files stay."""
+    src.sql(SIMPLE, FILL)
+    folder = s3_folder(monkeypatch) if S3 else str(tmp_path / "there")
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="killed"):
+        patch.setattr(iceberg, "write_snapshots", lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))
+        patch.setattr(src.cdc, "_undone", lambda *_: False)
+        src.cdc.init(["t"], folder=folder)
+    with pg2lake.connect(URL, schema=src.schema, home=tmp_path / "other") if project == "another" else nullcontext(src.lake) as lake:
+        other = lake.cdc("main" if project == "another" else "other")
+        other.init(["t"], folder=folder)
+        if ends == "again":
+            with pytest.raises(ValueError, match="already has files|holds the copy"):
+                src.cdc.init(["t"], folder=folder)
+        else:
+            src.cdc.drop()
+        src.sql("UPDATE t SET v = 'later' WHERE id < 9")
+        other.run_once()
+        target = "iceberg" if project == "another" else "iceberg@other"
+        assert all(r["ok"] for r in lake.verify(["t"], targets=[target], engines="duckdb"))
+        other.drop()
 
 
 @live

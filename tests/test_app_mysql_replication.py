@@ -186,6 +186,39 @@ def test_the_schedule_goes_on_if_a_copy_cannot_begin(db):
 
 
 @needs_mysql
+@pytest.mark.parametrize("stopped_before", [False, True])
+def test_a_schedule_that_is_busy(db, monkeypatch, stopped_before):
+    """It can't be stopped in time, so nothing is copied and it goes on, unless the user had asked it to stop before."""
+    from pg2lake.cdc import background
+    from pg2lake.ui.views.replication_copy_again import _copy
+
+    s = db.settings
+    db.cdc.init(["orders"], every_s=1)
+    before = state.load(s.warehouse).created_at
+    going_on, really = threading.Event(), CDC.run_once
+    monkeypatch.setattr(CDC, "run_once", lambda self: (going_on.wait(60), really(self))[1])
+    monkeypatch.setattr(background, "stop", lambda settings, stop=background.stop: stop(settings, 1))
+    busy = threading.Thread(target=db.cdc.start)
+    busy.start()
+    try:
+        until(lambda: state.runner_active(s.warehouse))
+        if stopped_before:
+            state.request_stop(s.warehouse)
+        with pytest.raises(ValueError, match="still busy"):
+            _copy(s)
+        assert state.stop_requested(s.warehouse) == stopped_before and state.load(s.warehouse).created_at == before
+        going_on.set()
+        if stopped_before:
+            busy.join(20)
+            assert not busy.is_alive()
+        else:
+            until(lambda: state.load(s.warehouse).last_run)
+            assert busy.is_alive()
+    finally:
+        going_on.set(), db.cdc.stop(), busy.join(30)
+
+
+@needs_mysql
 def test_a_new_copy_that_was_killed(db, monkeypatch):
     """The page offers to copy again with the same settings, not a new setup. While it is being copied, it says so."""
     s = db.settings

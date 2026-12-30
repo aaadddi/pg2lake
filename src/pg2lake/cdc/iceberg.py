@@ -29,7 +29,7 @@ from ..sources import logs
 from ..storage import iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
-from .destination import s3_staging, staging_folder, table_folder
+from .destination import s3_staging, staging_folder, table_folder, user_of
 from .values import duckdb_type, text_array, to_copy_text, typed_sql, unchanged_array
 
 REPLACED = "pg2lake.cdc.replaced"        # table property: see replace_rows
@@ -106,25 +106,26 @@ def set_kept_metadata(settings: Settings, table: str, keep_versions: int) -> Non
         tx.set_properties({"write.metadata.previous-versions-max": str(keep_versions)})
 
 
-def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool) -> None:
-    """Delete what a first snapshot left. `unfinished`: it failed or was killed, so a table that isn't listed may have files
-    in its own folder too. That folder was empty or its own before (check_unused). S3 being away is no error: this also
-    runs when replication is removed, which must always free the source's log."""
+def clear_staging(settings: Settings, tables: list[str], folder: Path | str, unfinished: bool, replacing: str = "") -> None:
+    """Delete what a first snapshot left. `unfinished`: it failed or was killed. The table it was `replacing` may then have files in
+    its own folder that no list has. The others don't, so whatever is in their folders belongs to someone else. S3 being away is no
+    error: this also runs when replication is removed, which must always free the source's log."""
     for t in tables:
         shutil.rmtree(staging_folder(settings, folder, t), ignore_errors=True)
     if not unfinished:
         return
-    listed = list_tables(settings)
+    own = table_folder(settings, folder, replacing) if replacing and replacing not in list_tables(settings) else None
+    if own and user_of(settings, own):
+        own = None
     if not is_s3(folder):
-        for own in [table_folder(settings, folder, t) for t in tables if t not in listed]:
-            for part in ("data", "metadata"):                    # anything else there isn't ours
-                shutil.rmtree(own / part, ignore_errors=True)
+        for part in ("data", "metadata") if own else ():          # anything else there isn't ours
+            shutil.rmtree(own / part, ignore_errors=True)
         return
     try:
         for t in tables:
             s3.delete_folder(s3_staging(settings, folder, t))
-            if t not in listed:
-                s3.delete_folder(table_folder(settings, folder, t))
+        if own:
+            s3.delete_folder(own)
     except s3.S3Error as e:
         logging.getLogger(__name__).warning("unfinished files may be left in %s: %s", folder, e)
 

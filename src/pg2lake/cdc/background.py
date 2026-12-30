@@ -20,6 +20,7 @@ START_TIMEOUT_S = 20
 MOVE_START_TIMEOUT_S = 60            # longer than a move waits for a capture to end (move.LOCK_WAIT_S)
 STOP_TIMEOUT_S = 15
 RESTART_TIMEOUT_S = 300
+WITHDRAW_TIMEOUT_S = 3
 
 
 def output_file(settings: Settings) -> Path:
@@ -66,6 +67,18 @@ def stop(settings: Settings, timeout_s: float = STOP_TIMEOUT_S) -> bool:
             return True
         time.sleep(0.2)
     return False
+
+
+def withdraw_stop(settings: Settings) -> None:
+    """After a stop() that returned False: let the scheduled run go on after all. If it saw the request at the last moment, it ends,
+    and is started again."""
+    state.clear_stop_request(settings.warehouse)
+    deadline = time.monotonic() + WITHDRAW_TIMEOUT_S
+    while state.runner_active(settings.warehouse):
+        if time.monotonic() > deadline:                 # it is still at its capture, so it hasn't seen the request
+            return
+        time.sleep(0.2)
+    start(settings)
 
 
 def restart(settings: Settings) -> None:

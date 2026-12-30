@@ -246,8 +246,10 @@ class CDC:
                 if is_s3(root):
                     iceberg.upload_snapshots(s, tables, root)
                 for t in tables:
+                    p.replacing = t                   # first, so that what a kill leaves in its folder can be removed
+                    state.save(s.warehouse, p)
                     iceberg.create_table(s, t, root, position, target_bytes, keep_versions=metadata_to_keep(p.every_s, p.retention_s))
-                p.state, p.position, p.last_error = "replicating", position, None
+                p.state, p.position, p.last_error, p.replacing = "replicating", position, None, ""
                 state.save(s.warehouse, p)
                 record_first_snapshot(s, rows, captured_at, position, time.perf_counter() - began)
             except BaseException as e:
@@ -318,7 +320,8 @@ class CDC:
         stay, as ordinary ones."""
         with state.setup_lock(workspaces.project(self.settings).warehouse):
             self.source.undo(self.settings, conn, p)
-        iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating")
+        iceberg.clear_staging(self.settings, p.tables, saved_folder(self.settings, p.folder), p.state != "replicating",
+                               p.replacing)
         for t in p.tables:
             iceberg.release(self.settings, t)
         (state.delete if forget else state.clear_running)(self.settings.warehouse)

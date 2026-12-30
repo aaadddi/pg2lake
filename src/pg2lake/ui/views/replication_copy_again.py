@@ -94,9 +94,12 @@ def _start_again(settings: Settings, error: Exception) -> None:
 def _copy(settings: Settings) -> str:
     """Stop the schedule, copy, and start it. Returns why it didn't start, or "". Draws nothing, so that Streamlit can't end it halfway
     when the page is closed."""
-    was_running = state.runner_active(settings.warehouse)
-    if was_running and not background.stop(settings):
-        raise ValueError("The schedule is still busy. Try again when its current capture is done.")
+    active = state.runner_active(settings.warehouse)
+    was_running = active and not state.stop_requested(settings.warehouse)          # else the user has stopped it, and it is ending
+    if active and not background.stop(settings):
+        if was_running:
+            background.withdraw_stop(settings)
+        raise ValueError("The schedule is still busy with a capture, so nothing was copied. Try again when that is done.")
     try:
         CDC(settings).start_over()
     except Exception as error:
