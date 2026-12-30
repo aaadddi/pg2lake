@@ -82,17 +82,20 @@ def test_a_write_that_takes_longer_than_the_wait(table, monkeypatch, stuck):
 
 
 AT_EXIT = """
-import sys, time
+import sys, threading, time
 import test_cdc_new_files as t
 from pg2lake.storage import iceberg_files
-create = iceberg_files.PyArrowFileIO.new_output
+create, writing = iceberg_files.PyArrowFileIO.new_output, threading.Event()
 def new_output(io, location):
     file, number = create(io, location), int(location.rsplit("/", 1)[1].split("-")[1])
     make = file.create
     def slow(overwrite=False):
         if number == 0:
+            writing.wait(20)                     # the slow one has begun
             raise OSError("disk full")
-        time.sleep(1.5 if number == 1 else 0)
+        if number == 1:
+            writing.set()
+            time.sleep(1.5)
         return make(overwrite)
     file.create = slow
     return file
@@ -104,7 +107,7 @@ with t.connect_duckdb() as con:
     try:
         t.iceberg._write_files(con, t.SqlCatalog("test", **t.options(sys.argv[1])).load_table("n.t"), t.ROWS)
     except OSError as error:
-        print(error)
+        print(error, writing.is_set())
 """
 
 
@@ -113,7 +116,7 @@ def test_the_process_ends_before_a_slow_write(table, tmp_path, thread):
     """Python waits for the write itself, and then its file is deleted."""
     done = subprocess.run([sys.executable, "-c", AT_EXIT, str(tmp_path), thread], capture_output=True, text=True, timeout=60,
                           env=os.environ | {"PYTHONPATH": os.pathsep.join([str(Path(__file__).parent), *sys.path])})
-    assert done.returncode == 0 and done.stdout.startswith("disk full"), done.stderr
+    assert done.returncode == 0 and done.stdout == "disk full True\n", done.stderr
     assert files(table) == []
 
 

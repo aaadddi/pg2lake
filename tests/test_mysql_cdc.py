@@ -149,6 +149,9 @@ def test_what_a_logged_statement_changes(sql, ours):
 @pytest.mark.parametrize("table, sql", [
     ("set", "UPDATE shop.set SET v = 1"), ("set", "UPDATE archive a, shop . set SET v = 1"), ("where", "DELETE FROM shop.where WHERE id = 1"),
     ("values", "INSERT INTO shop.values VALUES (1)"), ("select", "INSERT shop.select SELECT 1"), ("table", "REPLACE INTO shop.table SET id = 1"),
+    ("ignore", "DELETE shop.ignore FROM shop.ignore, archive AS shop"), ("quick", "DELETE a, quick FROM archive a JOIN quick"),
+    ("quick", "DELETE QUICK IGNORE shop.quick.* FROM quick JOIN archive shop"), ("quick", "DELETE quick.* FROM quick JOIN archive"),
+    ("ignore", "DELETE FROM shop.ignore USING shop.ignore, archive AS shop"), ("ignore", "UPDATE shop.ignore, archive shop SET shop.ignore.v = 1"),
     ("value", "INSERT INTO value VALUES (1)"), ("value", "INSERT value VALUE (1)"), ("value", "INSERT INTO value (id) VALUES (1)")])
 def test_tables_named_like_a_keyword(table, sql):
     """MySQL allows these without quotes."""

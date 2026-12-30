@@ -108,6 +108,8 @@ def _tokens(sql: str, mode: int) -> list[tuple[str, str]]:
 # What can stand before the one table of an INSERT or REPLACE. MySQL doesn't take these for a name without quotes.
 _BEFORE_TABLE = {"LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE", "INTO"}
 
+_DELETE_OPTIONS = {"LOW_PRIORITY", "QUICK", "IGNORE"}
+
 
 def _changed(tokens: list) -> list:
     """The part of an UPDATE, DELETE, INSERT or REPLACE with the tables it changes, without those that it only reads, if that is
@@ -121,7 +123,9 @@ def _changed(tokens: list) -> list:
         return _without_read(tables, [_table_of(part) for part in _by_commas(_split(rest, "WHERE")[0])])
     if first == "DELETE":
         before, rest = _split(tokens[1:], "FROM")
-        named = [t for t in before if t[0] != "word" or t[1].upper() not in ("LOW_PRIORITY", "QUICK", "IGNORE")]
+        named = before                               # without the options, but shop.ignore and quick.* are tables
+        while named and named[0][0] == "word" and named[0][1].upper() in _DELETE_OPTIONS and named[1:2] != [("sign", ".")]:
+            named = named[1:]
         tables = _split(rest, "WHERE")[0]
         if not named:                                # DELETE FROM table, or DELETE FROM a, b USING tables
             named, using = _split(tables, "USING")
