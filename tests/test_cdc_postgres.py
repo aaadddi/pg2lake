@@ -17,6 +17,7 @@ import pytest
 import pg2lake
 from pg2lake import sources
 from pg2lake.cdc import CDC, CDCError, iceberg, replications, state
+from pg2lake.cdc.main import NeedsNewCopy
 from pg2lake.copies import catalog
 from pg2lake.sources.postgres import replication as postgres
 
@@ -433,3 +434,124 @@ def test_drop_keeps_the_copy(src):
     src.same("t")
     with pytest.raises(CDCError, match="not set up"):
         src.cdc.run_once()
+
+
+# ---------------------------------------------------------------- tables that change names
+
+SWAP = ["ALTER TABLE t RENAME TO between", "ALTER TABLE u RENAME TO t", "ALTER TABLE between RENAME TO u"]
+NEW_T = ["ALTER TABLE t RENAME TO old", "CREATE TABLE t (LIKE old INCLUDING ALL)", "INSERT INTO t VALUES (1, 'new', 1)"]
+TO_U = "INSERT INTO u VALUES (9999, 'x', 1)"
+WHOLE_ROWS = SIMPLE.replace(" PRIMARY KEY", "")
+
+
+def two_alike(src, create=SIMPLE):
+    """Replicates t and u, with the same columns and other rows. Not in the order of their names or ids."""
+    src.sql(create, FILL, "CREATE TABLE u (LIKE t INCLUDING ALL)", "INSERT INTO u SELECT i, 'u ' || i, i FROM generate_series(1, 30) i")
+    src.cdc.init(["u", "t"])
+
+
+def forget_ids(src):
+    """Makes the plan one from before the ids were saved."""
+    p = state.load(src.lake.settings.warehouse)
+    assert p.published
+    p.published = {}
+    state.save(src.lake.settings.warehouse, p)
+
+
+@pytest.mark.parametrize("create", [SIMPLE, WHOLE_ROWS], ids=["key", "whole rows"])
+@pytest.mark.parametrize("statements, message, message_old", [
+    ([*SWAP, TO_U, *SWAP], "was renamed to .*, at least for a while", "was renamed to .*, at least for a while"),
+    ([*SWAP, TO_U], "no longer the table that was copied", "Since the first copy, names of the tables u, t were swapped"),
+    (SWAP, "no longer the table that was copied", "Since the first copy, names of the tables u, t were swapped"),
+    (NEW_T, "No longer published: t", "No longer published: t"),
+    ([*NEW_T, "ALTER TABLE t REPLICA IDENTITY FULL", "ALTER PUBLICATION {p} DROP TABLE old", "ALTER PUBLICATION {p} ADD TABLE t"],
+     "no longer the table that was copied", "Since the first copy, names of the tables u, t were swapped"),
+    (["ALTER PUBLICATION {p} DROP TABLE t", "DELETE FROM t WHERE id = 1", "ALTER PUBLICATION {p} ADD TABLE t"],
+     "t was taken out of the publication", "or the publication .* was changed"),
+], ids=["swapped for a while", "swapped, insert", "swapped", "replaced", "replaced and published", "taken out"])
+@pytest.mark.parametrize("old_plan", [False, True], ids=["ids", "no ids"])
+def test_a_table_that_is_no_longer_the_one_copied(src, create, statements, message, message_old, old_plan):
+    two_alike(src, create)
+    if old_plan:
+        forget_ids(src)
+    before = src.cdc.status()
+    src.sql(*(s.format(p=before["publication"]) for s in statements))
+    for _ in range(2):                                 # and it stays stopped
+        with pytest.raises(NeedsNewCopy, match=message_old if old_plan else message):
+            src.cdc.run_once()
+    assert src.cdc.status()["position"] == before["position"]
+    with pytest.raises(NeedsNewCopy):
+        src.cdc.pending()
+
+
+def test_a_new_copy_after_a_swap(src):
+    two_alike(src)
+    src.sql(*SWAP, TO_U)
+    with pytest.raises(NeedsNewCopy):
+        src.cdc.run_once()
+    src.cdc.start_over()
+    src.sql("DELETE FROM u WHERE id = 9999", "UPDATE t SET v = 'y' WHERE id = 2")
+    src.check("t", "u")
+
+
+@pytest.mark.parametrize("old_plan", [False, True], ids=["ids", "no ids"])
+def test_names_that_are_back_before_a_change_go_on(src, old_plan):
+    two_alike(src)
+    if old_plan:
+        forget_ids(src)
+    src.sql(*SWAP, *SWAP, *NEW_T, "DROP TABLE t", "ALTER TABLE old RENAME TO t", TO_U, "UPDATE t SET v = 'y' WHERE id = 2")
+    src.check("t", "u")
+
+
+def test_a_plan_without_ids_goes_on_and_gets_them(src):
+    two_alike(src)
+    saved = state.load(src.lake.settings.warehouse).published
+    forget_ids(src)
+    src.sql(TO_U)
+    assert len(src.cdc.pending()) == 1
+    src.check("t", "u")
+    p = state.load(src.lake.settings.warehouse)
+    assert p.published == saved and not p.ready_made
+    src.cdc.drop()                                     # its publication is still recognised as pg2lake's own
+    assert not src.con.execute("SELECT 1 FROM pg_publication WHERE pubname = %s", (p.publication,)).fetchall()
+
+
+def test_a_plan_without_ids_and_more_tables_in_the_publication(src):
+    """One that somebody added, and one that Postgres adds by itself because it inherits."""
+    src.sql(SIMPLE, FILL, "CREATE TABLE child (PRIMARY KEY (id)) INHERITS (t)", "CREATE TABLE u (LIKE t INCLUDING ALL)",
+            "CREATE TABLE more (id int PRIMARY KEY)")
+    src.cdc.init(["u", "t"])
+    forget_ids(src)
+    src.sql(f"ALTER PUBLICATION {src.cdc.status()['publication']} ADD TABLE more", TO_U, "UPDATE t SET v = 'y' WHERE id = 2")
+    src.check("t", "u")
+    src.sql("INSERT INTO more VALUES (1)")             # ignoring it could hide a mistake
+    with pytest.raises(NeedsNewCopy, match="more is not one of the replicated tables"):
+        src.cdc.run_once()
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_swap_during_the_first_copy(src, monkeypatch, back):
+    """Before its snapshot, and maybe put back while the tables are read."""
+    src.sql(SIMPLE, FILL, "CREATE TABLE u (LIKE t INCLUDING ALL)")
+    create, write = postgres.create_slot, iceberg.write_snapshots
+
+    def swapped(*args):
+        """A slot that begins after a swap."""
+        src.sql(*SWAP)
+        return create(*args)
+
+    def put_back(*args):
+        """The copy, and the names as before after it."""
+        rows = write(*args)
+        if back:
+            src.sql(*SWAP)
+        return rows
+
+    with monkeypatch.context() as m:
+        m.setattr(postgres, "create_slot", swapped)
+        m.setattr(iceberg, "write_snapshots", put_back)
+        with pytest.raises(ValueError, match="changed during the first copy: .* no longer the table that was copied.* Try again"):
+            src.cdc.init(["t", "u"])
+    assert src.slots() == 0 and state.load(src.lake.settings.warehouse) is None
+    src.cdc.init(["t", "u"])
+    src.same("t", "u")

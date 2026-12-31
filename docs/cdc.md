@@ -257,12 +257,10 @@ In Python: `lake.cdc().init(["orders", "customers"], publication="pg2lake")`. Th
   the SQL to remove the rest.
 - **It has to send inserts, updates, deletes and truncates.** Row filters and column lists are refused: the copy could never match.
   So is `publish_via_partition_root`, with which changes to a partition can be missing without a trace.
-- **Other tables in it are ignored.** Tables are recognised by Postgres's id, so a renamed or replaced one is noticed.
+- **Other tables in it are ignored.** In pg2lake's own publication, a change to a table that isn't replicated stops it.
 - **`REPLICA IDENTITY FULL` must be set before a table without a key is published.** Otherwise Postgres refuses the application's
   updates. The SQL that `cdc check` prints does both in one transaction, or neither.
-- **If the publication changes, replication may stop** and need a new first snapshot: when a table was taken out, even if it was added
-  again, and when options or the owner were changed. Changes may have been lost in between, and the log doesn't show it. That also stops it after a
-  harmless edit of the options. Adding a table doesn't.
+- **If the publication changes, replication may stop**, as with [pg2lake's own](#tables-that-change-names).
 - **Name the tables** instead of using `FOR ALL TABLES` or a whole schema. With those, a table that is made `UNLOGGED` or moved to another
   schema for a while loses changes without a trace; `cdc check` warns about it, and `verify` finds the difference. A partition has to be
   named itself: one that is only published through its partitioned table is refused.
@@ -386,6 +384,28 @@ after a crash two tables can be at different positions until the next run.
 A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
 invalidated slot all stop replication with the reason. The copy stays at its last good position.
 
+#### Tables that change names
+
+Two replicated tables with the same columns can swap names, which is a common way to put a rebuilt table live. The log and the copies go by
+name, so pg2lake also saves Postgres's own id of each table and of its place in the publication, and compares them before each run, after
+each round, and with every table description in the log. Replication stops and needs a [new copy](#copying-the-tables-again) if:
+
+- a table has the name of another one now, even if no row changed since;
+- a row was changed while its table had another name, even if the names are back;
+- a table was taken out of the publication, even if it was added again, or the publication's options or owner were changed. Changes may
+  have been lost in between, and the log doesn't show it. That also stops it after a harmless edit of the options.
+
+Names that were changed and put back before any row changed are fine, and so is adding a table to the publication. The same check
+runs during the first copy, which has to be made again if a table was swapped meanwhile.
+
+**Replications from before 2026-12-31** have no saved ids for pg2lake's own publication. Their next run finds them in Postgres's catalog,
+which still shows the tables that the publication was made for, in the plan's order. So they go on without a new copy, unless something
+above has happened. One thing can't be found: a swap whose changes an older version already applied, and that was put back since.
+`verify` shows that.
+
+A major upgrade of Postgres with `pg_upgrade` that keeps the slots (from version 17 on) probably gives the publication new ids, and
+then a new copy is needed. Not tested.
+
 **A changed primary key** stops it too. The copy finds rows by the key the table had at setup, and Postgres sends only the key
 of a deleted row, so a delete logged under another key couldn't be applied. It is checked twice: in Postgres before each
 run, and in the log itself, which holds the state of the time each change was made. The second also notices a key or
@@ -460,6 +480,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
   errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
+  Also tables that swap names, are replaced or taken out of the publication, with and without saved ids.
 - `tests/test_cdc_ready_made.py`: an administrator's publication, used by a user with only `SELECT` and `REPLICATION`: every way it can
   change, other tables in it, and the SQL that `cdc check` prints, run as printed.
 - `tests/test_cdc_verify.py`, `tests/test_mysql_verify.py`: `verify` on tables that are changing, after crashes, and when it can't finish in time.
