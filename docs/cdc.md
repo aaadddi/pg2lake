@@ -387,8 +387,9 @@ invalidated slot all stop replication with the reason. The copy stays at its las
 #### Tables that change names
 
 Two replicated tables with the same columns can swap names, which is a common way to put a rebuilt table live. The log and the copies go by
-name, so pg2lake also saves Postgres's own id of each table and of its place in the publication, and compares them before each run, after
-each round, and with every table description in the log. Replication stops and needs a [new copy](#copying-the-tables-again) if:
+name, so pg2lake also saves Postgres's own id of each table and of its place in the publication. It compares both with Postgres's catalog
+before each run and after each round. Every table description in the log has the table's id too, and that is compared as well.
+Replication stops and needs a [new copy](#copying-the-tables-again) if:
 
 - a table has the name of another one now, even if no row changed since;
 - a row was changed while its table had another name, even if the names are back;

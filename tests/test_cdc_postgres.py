@@ -529,29 +529,32 @@ def test_a_plan_without_ids_and_more_tables_in_the_publication(src):
         src.cdc.run_once()
 
 
-@pytest.mark.parametrize("back", [False, True])
-def test_a_swap_during_the_first_copy(src, monkeypatch, back):
-    """Before its snapshot, and maybe put back while the tables are read."""
+@pytest.mark.parametrize("when", ["before the snapshot", "after the first check"])
+def test_a_swap_during_the_first_copy(src, monkeypatch, when):
+    """Both checks are needed. Putting the names back meanwhile isn't possible: Postgres locks a table that is being copied."""
     src.sql(SIMPLE, FILL, "CREATE TABLE u (LIKE t INCLUDING ALL)")
     create, write = postgres.create_slot, iceberg.write_snapshots
+    steps = []
 
-    def swapped(*args):
+    def slot(*args):
         """A slot that begins after a swap."""
-        src.sql(*SWAP)
+        steps.append("slot")
+        if when == "before the snapshot":
+            src.sql(*SWAP)
         return create(*args)
 
-    def put_back(*args):
-        """The copy, and the names as before after it."""
-        rows = write(*args)
-        if back:
-            src.sql(*SWAP)
-        return rows
+    def copy(*args):
+        """The copy, just after a swap: it reads each table under the other one's name."""
+        steps.append("copy")
+        src.sql(*SWAP)
+        return write(*args)
 
     with monkeypatch.context() as m:
-        m.setattr(postgres, "create_slot", swapped)
-        m.setattr(iceberg, "write_snapshots", put_back)
+        m.setattr(postgres, "create_slot", slot)
+        m.setattr(iceberg, "write_snapshots", copy)
         with pytest.raises(ValueError, match="changed during the first copy: .* no longer the table that was copied.* Try again"):
             src.cdc.init(["t", "u"])
+    assert steps == (["slot"] if when == "before the snapshot" else ["slot", "copy"])
     assert src.slots() == 0 and state.load(src.lake.settings.warehouse) is None
     src.cdc.init(["t", "u"])
     src.same("t", "u")
