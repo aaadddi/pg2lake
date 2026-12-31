@@ -37,6 +37,15 @@ def test_it_can_be_read_but_not_changed(newer):
     assert body(newer) == before and not state.runner_active(newer.warehouse) and not state.locked(newer.warehouse)
 
 
+def test_an_interrupted_one_stays_interrupted(newer):
+    """The home page finds it by the notes of its last run, so this version may not clear them when it refuses to go on."""
+    state.mark_running(newer.warehouse)
+    assert state.interrupted(newer.warehouse)
+    with pytest.raises(state.Newer):
+        CDC(newer).start()
+    assert state.interrupted(newer.warehouse)
+
+
 def test_a_plan_of_this_version(newer):
     """Has nothing unknown, and nothing about that is saved."""
     state.delete(newer.warehouse)

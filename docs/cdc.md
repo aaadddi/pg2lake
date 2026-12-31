@@ -304,7 +304,7 @@ log, so the copy doesn't get it. pg2lake can't repair that, but it looks for suc
 
 - **The warning** is in `cdc run`, `cdc status` and on the Replication page. It comes when such a session is first seen and when it is gone, for new ones at most
   every 5 minutes. Replication goes on. `pg2lake verify` shows whether the copy misses anything; if so, [copy the tables again](#copying-the-tables-again).
-- **pg2lake also says when it can't see enough**: the statistics are turned off or full, or its login may not read them. The warning has the command
+- **pg2lake also says when it can't see enough**: the statistics are turned off or full, keep too little of each statement, or its login may not read them. The warning has the command
   that helps. A setting changed with `UPDATE performance_schema...` is back to its old value after a restart of MySQL, unless it is also changed in MySQL's configuration.
 - **It also says when looking fails** for more than a minute, with the reason. It keeps trying, and replication goes on.
 - **Connections:** if the login may have fewer than 8 at once (`MAX_USER_CONNECTIONS`), pg2lake doesn't keep one open for this. It then looks for open sessions only every

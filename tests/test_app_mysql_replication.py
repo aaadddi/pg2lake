@@ -17,6 +17,7 @@ from test_mysql_first_copy import TABLES, copied, database, needs_mysql, rows_of
 
 from pg2lake.cdc import CDC, CDCError, iceberg, state  # noqa: E402
 from pg2lake.connection.config import make_settings  # noqa: E402
+from pg2lake.sources.mysql import hidden  # noqa: E402
 from pg2lake.sources.mysql import replication as checks  # noqa: E402
 from pg2lake.sources.mysql.source import _parse  # noqa: E402
 
@@ -366,7 +367,7 @@ def test_a_new_copy_that_was_killed(db, monkeypatch):
 
 
 @needs_mysql
-def test_how_often_to_look_for_hidden_changes(db):
+def test_how_often_to_look_for_hidden_changes(db, monkeypatch):
     """The setting is on the page, and a warning about statistics that can't be used is shown there."""
     db.cdc.init(["orders"], watch_sessions_s=10)
     at = app(db.settings)
@@ -377,11 +378,8 @@ def test_how_often_to_look_for_hidden_changes(db):
     chosen.select(300.0)
     click(at, "Save")
     assert state.load(db.settings.warehouse).watch_sessions_s == 300
-    db.execute("UPDATE performance_schema.setup_consumers SET enabled = 'NO' WHERE name = 'statements_digest'")
-    try:
-        db.cdc.run_once()
-    finally:
-        db.execute("UPDATE performance_schema.setup_consumers SET enabled = 'YES' WHERE name = 'statements_digest'")
+    monkeypatch.setattr(hidden, "_gap", lambda conn: "they are turned off")       # really: test_mysql_hidden.py
+    db.cdc.run_once()
     at.run()
     assert any("may go unnoticed" in w.value for w in at.warning)
 

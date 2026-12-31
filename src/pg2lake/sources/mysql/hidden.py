@@ -23,6 +23,8 @@ SILENCE_S = 30                               # a connection that says nothing fo
 LONGEST_WAIT_S = 60                          # between two tries to connect
 CONNECTIONS = 8                              # a login that may have fewer at once gets no connection only for looking. `verify` while
                                              # replication runs took 6 with it, and a page or a command may be open as well
+DIGEST_BYTES = 64                            # of a statement that MySQL has to keep for us to know it. Tried: the longest usual form of the SET
+                                             # fits, also after another setting
 SAY = "Changes made with logging off don't reach the copy"
 
 _DIGESTS = "performance_schema.events_statements_summary_by_digest"
@@ -95,6 +97,12 @@ def _gap(conn) -> str:
         name = "max_digest_length" if size else "performance_schema_digests_size"
         return (f"MySQL's statistics of statements are turned off ({name} is 0). An administrator can change that in MySQL's "
                 "configuration, which needs a restart")
+    # What is cut off before the name of the variable can't be recognised. Two settings limit it, and the smaller one counts.
+    in_table = replication._rows(conn, "SELECT @@performance_schema_max_digest_length")[0][0]
+    if min(length, in_table) < DIGEST_BYTES:
+        name = "max_digest_length" if length <= in_table else "performance_schema_max_digest_length"
+        return (f"MySQL's statistics keep only the first {min(length, in_table)} bytes of a statement ({name}), too few to recognise this one. "
+                f"An administrator can set it to {DIGEST_BYTES} or more (1024 by default) in MySQL's configuration, which needs a restart")
     for table, names in (("setup_consumers", "'global_instrumentation', 'statements_digest'"), ("setup_instruments", "'statement/sql/set_option'")):
         if off := replication._rows(conn, f"SELECT name FROM performance_schema.{table} WHERE name IN ({names}) AND enabled = 'NO' ORDER BY name"):
             return turn_on(table, off[0][0])
@@ -148,6 +156,7 @@ class Watch:
         self._open, self._may_ask, self._last, self._seen = False, True, 0.0, status.hidden_seen
         self._sparing = False                        # few connections: only look_along() looks
         self._read = self._told = float("-inf")
+        self._asked = self._sessions_of = self._statistics_of = 0         # looks are numbered: which one began last, and whose answers we have
 
     def start(self) -> None:
         """Begin."""
@@ -181,8 +190,12 @@ class Watch:
             self._note(error)
 
     def look(self, conn, all_of_it: bool = False) -> None:
-        """Ask for the open sessions, and for the statistics if it is time or `all_of_it` is wanted."""
+        """Ask for the open sessions, and for the statistics if it is time or `all_of_it` is wanted. The collector can ask at the same
+        time, on another connection, so an answer is only used if there is none yet from a look that began later."""
         now, last, blind = time.monotonic(), None, None
+        with self._lock:
+            self._asked += 1
+            number = self._asked
         if all_of_it or now - self._read >= STATISTICS_S:
             self._sparing = bool(few_connections(conn))
             sessions, last, blind = everything(conn)
@@ -193,21 +206,27 @@ class Watch:
         with self._lock:                             # not while asking: that can take long on a dead connection
             if self._ended.is_set():
                 return
-            if blind is not None:
+            if blind is not None and number > self._statistics_of:
+                self._statistics_of = number
                 self._read, self._may_ask, self.status.hidden_blind = now, sessions is not None, blind
-            self._see(sessions or 0, last)
+            else:
+                last = None
+            newest = number > self._sessions_of
+            self._sessions_of = max(number, self._sessions_of)
+            self._see(sessions or 0 if newest else None, last)
 
-    def _see(self, sessions: int, last: tuple[float, float] | None) -> None:
-        """Take note of what was found. A session that stays open counts when it is first seen and when it is gone, so that it is
-        told twice and not every second. What the statistics have counts once, however often it is read."""
+    def _see(self, sessions: int | None, last: tuple[float, float] | None) -> None:
+        """Take note of what was found; None for what isn't known. A session that stays open counts when it is first seen and when it is
+        gone, so that it is told twice and not every second. What the statistics have counts once, however often it is read."""
         at = 0.0
         if last and last[0] != self._seen:
             self._seen, at = last
-        if bool(sessions) != self._open:
-            self._open, at = bool(sessions), max(at, time.time())
+        if sessions is not None:
+            if bool(sessions) != self._open:
+                self._open, at = bool(sessions), max(at, time.time())
+            self.status.hidden_sessions = sessions
         if at > self.since:
             self._last = max(self._last, at)
-        self.status.hidden_sessions = sessions
         if self._last > (self.status.hidden_at or 0) and time.monotonic() - self._told >= STATISTICS_S:
             self.status.hidden_at, self._told = self._last, time.monotonic()
         if self._last <= (self.status.hidden_at or 0):                    # else it would be forgotten if we were killed now

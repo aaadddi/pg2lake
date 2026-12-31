@@ -319,7 +319,7 @@ These need a server, and are skipped without one:
 | `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
 | `test_mysql_verify.py` (`verify` on tables replicated from MySQL, while an application writes) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
 | `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
-| `test_mysql_hidden.py` (sessions that turn MySQL's logging off are seen and told once, and so are statistics that are off or full, and looking that fails) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
+| `test_mysql_hidden.py` (sessions that turn MySQL's logging off are seen and told once, and so are statistics that are off, full or cut off, and looking that fails; also while the saved log is full, and during a large transaction) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_cdc_newer_plan.py` (a plan saved by a newer version is shown, never changed) | nothing |
 | `test_app_mysql_replication.py` (the Replication page for MySQL: setup, settings, warnings, copying again after a confirmation) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_app_mysql_history.py` (Snapshots, History and Changes for MySQL: a change's proof, tables copied again) | `PG2LAKE_TEST_MYSQL`; not MariaDB |

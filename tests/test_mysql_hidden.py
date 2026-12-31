@@ -18,7 +18,7 @@ pymysql = pytest.importorskip("pymysql")
 pytest.importorskip("pymysqlreplication")
 
 from test_mysql_collector import caught_up, ready, until  # noqa: E402, F401  (ready is a fixture)
-from test_mysql_first_copy import DB, connection, needs_mysql  # noqa: E402
+from test_mysql_first_copy import DB, connection, needs_mysql, own_statistics  # noqa: E402
 
 from pg2lake.cdc import CDC, CDCError, state  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
@@ -27,7 +27,6 @@ from pg2lake.sources.mysql import collector, hidden, replication  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 MYSQL_AHEAD = 3600                           # its clock and ours differ
-DIGESTS = "performance_schema.events_statements_summary_by_digest"
 
 
 # ---------------------------------------------------------------- without a server
@@ -127,6 +126,45 @@ def test_looking_that_fails(watch, monkeypatch):
     assert s.hidden_sessions == 0 and s.hidden_failing is None
 
 
+def test_answers_that_arrive_in_the_wrong_order(watch, monkeypatch):
+    """The collector asks at the same time as the watcher. What an older look found can't replace what a newer one did, for the sessions and
+    for the statistics each by itself."""
+    old, older = (900 + MYSQL_AHEAD, 900), (800 + MYSQL_AHEAD, 800)
+    later = []
+
+    def slowly(conn):
+        """Another look begins and ends while this one waits for its answer."""
+        if later:
+            later.pop()()
+        return watch.answer_of_slow
+    fast = hidden.everything
+    monkeypatch.setattr(hidden, "everything", lambda conn: slowly(conn) if conn == "slow" else fast(conn))
+
+    watch.answer_of_slow = (0, older, "old reason")                        # began first, so all of it is old
+    later.append(lambda: watch.at(1000, 2, last=900))
+    watch.look("slow", True)
+    assert (watch.status.hidden_sessions, watch.status.hidden_seen, watch.status.hidden_blind) == (2, old[0], "")
+
+    watch.answer_of_slow = (0, (950 + MYSQL_AHEAD, 950), "full")           # the newer one only asked for sessions
+    later.append(lambda: watch.at(1001, 3))
+    watch.look("slow", True)
+    assert watch.status.hidden_sessions == 3 and watch._seen == 950 + MYSQL_AHEAD and watch.status.hidden_blind == "full"
+
+
+@pytest.mark.parametrize("length, in_table, name", [(1024, 1024, ""), (64, 64, ""), (1024, 63, "performance_schema_max_digest_length"),
+                                                    (16, 1024, "max_digest_length")])
+def test_statements_that_are_cut_off(monkeypatch, length, in_table, name):
+    """MySQL keeps only the beginning of a statement. Both limits can only be changed with a restart, so its answers are made up. Tried with a real
+    one: with 16 it only keeps SET, with 64 all that is needed."""
+    def rows(conn, sql):
+        """The answers of a server where everything else is fine."""
+        return ([(10_000, length)] if "digests_size" in sql else [(in_table,)] if "@@performance_schema_max" in sql else
+                [(1, 0)] if "setup_actors" in sql else [])
+    monkeypatch.setattr(hidden.replication, "_rows", rows)
+    says = hidden._gap(None)
+    assert f"({name})" in says and "64 or more" in says if name else not says
+
+
 def test_the_setting(tmp_path):
     """At least a second, and only where a session can hide something."""
     mysql, postgres = (CDC(make_settings(f"{url}://me@localhost:1/x", kind=kind, home=tmp_path / kind))
@@ -143,19 +181,20 @@ def test_the_setting(tmp_path):
 @pytest.fixture
 def clean(ready):  # noqa: F811
     """The statistics are empty, before and after."""
-    ready.execute(f"TRUNCATE {DIGESTS}")
-    yield ready
-    ready.execute(f"TRUNCATE {DIGESTS}")
+    with own_statistics(ready):
+        yield ready
 
 
 @contextmanager
 def switched_off(db, table, where):
-    """A part of the statistics is turned off."""
+    """A part of the statistics is turned off, and afterwards as it was."""
+    db.execute(f"SELECT DISTINCT enabled FROM performance_schema.{table} WHERE {where}")
+    (before,), = db.fetchall()
     db.execute(f"UPDATE performance_schema.{table} SET enabled = 'NO' WHERE {where}")
     try:
         yield
     finally:
-        db.execute(f"UPDATE performance_schema.{table} SET enabled = 'YES' WHERE {where}")
+        db.execute(f"UPDATE performance_schema.{table} SET enabled = '{before}' WHERE {where}")
 
 
 def found(db):
@@ -248,15 +287,23 @@ def test_a_session_is_seen_within_seconds(clean, way):
 
 
 @needs_mysql
-def test_its_connection_is_lost(clean):
+def test_its_connection_is_lost(clean, monkeypatch):
     """It connects again by itself, and saving the log isn't disturbed."""
+    ask, used = hidden.open_sessions, set()
+
+    def asked(conn):
+        """Remembers which connections the watcher itself had, not the collector's."""
+        if threading.current_thread().name == "pg2lake-mysql-hidden":
+            used.add(conn.thread_id())
+        return ask(conn)
+    monkeypatch.setattr(hidden, "open_sessions", asked)
     c = clean.collect()
     caught_up(clean)
 
     def mine():
-        """Its connection: the one that asks for sessions."""
-        clean.execute("SELECT id FROM information_schema.processlist WHERE command = 'Sleep' AND db IS NULL AND id <> CONNECTION_ID()")
-        return {row[0] for row in clean.fetchall()}
+        """Those that are open now."""
+        clean.execute("SELECT id FROM information_schema.processlist")
+        return {row[0] for row in clean.fetchall()} & used
     until(mine)
     old = mine()
     for number in old:
@@ -267,6 +314,7 @@ def test_its_connection_is_lost(clean):
         until(lambda: c.status.hidden_sessions == 1)
     session.close()
     assert c.alive and c.status.state == collector.COLLECTING
+    assert mine() and not mine() & old
     c.stop()
     until(lambda: not mine())
 
@@ -330,6 +378,59 @@ def test_a_login_with_one_connection(few, monkeypatch):
     until(lambda: c.status.hidden_failing)
     found = collector.warnings(c.status, time.time() + 100)
     assert "max_user_connections" in found["hidden failing"] and c.status.state == collector.COLLECTING
+
+
+@needs_mysql
+def test_few_connections_and_no_room(few, monkeypatch):
+    """While the saved log is full, the collector still looks now and then, and says so if it can't."""
+    monkeypatch.setattr(collector, "LOOK_S", 0.5), monkeypatch.setattr(collector, "FULL_POLL_S", 0.2)
+    c = few.collect(settings=few.few, limit=1)
+    until(lambda: getattr(c, "status", None) and c.status.state == collector.FULL)
+    session = connection()
+    try:
+        with session.cursor() as cursor:
+            cursor.execute("SET sql_log_bin = 0")
+        until(lambda: collector.status(few.settings.warehouse).hidden_sessions == 1)
+    finally:                                         # else the next tests would see it
+        session.close()
+    until(lambda: c.status.hidden_sessions == 0)
+    few.execute("ALTER USER pg2lake_few ACCOUNT LOCK")
+    until(lambda: "locked" in collector.status(few.settings.warehouse).hidden_error)
+    assert c.alive and c.status.state == collector.FULL and "hidden failing" in collector.warnings(c.status, time.time() + 100)
+
+
+@needs_mysql
+def test_a_session_during_a_large_transaction(clean, monkeypatch):
+    """It is told while the transaction is read, not after it, and the transaction isn't taken for complete."""
+    clean.collect()
+    caught_up(clean)
+    before, saved = collector.status(clean.settings.warehouse), lambda: collector.status(clean.settings.warehouse)
+    assert before.hidden_sessions == 0
+    take, go_on, within = collector._Reader.take, threading.Event(), threading.Event()
+
+    def slowly(reader, event):
+        """Reads the transaction bit by bit until the test has seen enough."""
+        take(reader, event)
+        if reader.start is not None and reader.written:
+            within.set()
+            go_on.wait(0.3)
+    monkeypatch.setattr(collector._Reader, "take", slowly)
+    clean.execute("BEGIN")
+    for n in range(200):
+        clean.execute("INSERT INTO `no key` SELECT * FROM `no key` LIMIT 1")
+    clean.execute("COMMIT")
+    session = connection()
+    try:
+        assert within.wait(20)
+        with session.cursor() as cursor:
+            cursor.execute("SET sql_log_bin = 0")
+        until(lambda: saved().hidden_sessions == 1)
+        assert saved().position == before.position and saved().state == collector.COLLECTING
+    finally:
+        go_on.set()
+        session.close()
+    caught_up(clean)
+    assert saved().position > before.position
 
 
 @needs_mysql

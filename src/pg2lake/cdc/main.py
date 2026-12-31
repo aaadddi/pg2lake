@@ -737,7 +737,9 @@ class CDC:
         self._by_system = False
         earlier = state.last_stop_request(warehouse)      # meant for a run before this one
         with state.runner(warehouse):
-            self._pipeline()                              # it may have been removed before we had the lock
+            # It may have been removed before we had the lock. A newer plan is refused before anything is noted here: a replication that
+            # was interrupted would no longer be found.
+            state.refuse_newer(self._pipeline())
             state.forget_stop_request(warehouse, earlier)
             state.mark_running(warehouse)
             try:

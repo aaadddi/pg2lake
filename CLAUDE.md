@@ -234,6 +234,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   the shared Docker: it ran out of memory and killed servers. Give such a server its own `--memory`.
   Its thread may never end by an error (`_note` tells it instead). A login with fewer than `CONNECTIONS` gets no connection of its own for this: the
   collector asks along on its own (`look_along`). Never mix MySQL's clock with ours: `hidden_seen` is MySQL's, all other times are ours.
+  Watcher and collector can look at the same time: looks are numbered, and an older answer never replaces a newer one. Within a transaction only
+  `_tell` saves the status (never `tick`, which makes half a transaction safe). Tests that need the statistics use `own_statistics` (a lock on the server).
 - Plans of a newer version (2026-12-31): `state.load` leaves out unknown fields (`Pipeline.unknown`), `state.lock` and `state.save` raise `Newer`. So a new
   field needs a default, and everything that changes a replication must hold `state.lock`. `-k NAME` also matches file names: select one test with `file::test`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.

@@ -12,6 +12,8 @@ import pytest
 
 pymysql = pytest.importorskip("pymysql")
 
+from test_mysql_first_copy import own_statistics  # noqa: E402
+
 from pg2lake.connection.config import make_settings  # noqa: E402
 from pg2lake.sources.mysql import replication, source  # noqa: E402
 
@@ -161,8 +163,8 @@ def run_check(*tables, user=None):
 @needs_mysql
 def test_a_ready_server(server):
     """With the right settings there is nothing to say about the server."""
-    server.execute("TRUNCATE performance_schema.events_statements_summary_by_digest")          # other tests turn logging off
-    found = run_check()
+    with own_statistics(server):                     # other tests turn logging off
+        found = run_check()
     assert [c for c in found.values() if not c.ok or c.warning] == [] and "log retention" in found
 
 

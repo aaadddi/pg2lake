@@ -277,7 +277,7 @@ class Collector:
                                  # Not in the future, after the clock was put back: nothing new would be told until then
                                  hidden_at=min(before.hidden_at, now) if before and before.hidden_at else None,
                                  hidden_seen=before.hidden_seen if before else None, bytes=spool.size(self.folder))
-            self._grown, self._told, self._looked = deque(), 0.0, 0.0
+            self._grown, self._told, self._published, self._looked = deque(), 0.0, 0.0, 0.0
             self._spool, self._tries, self._refused = None, 0, 0
             self._say(CONNECTING, "")
             self._begun.set()
@@ -369,6 +369,7 @@ class Collector:
         self._say(FULL, why)
         while not self._stop.is_set() and self._room() < max(min(self.limit, KEEP_FREE) / 10, 1.5 * needed):
             self._stop.wait(FULL_POLL_S)
+            self._look_again()                       # that can take long, and nothing else looks if the login may have few connections
             self._say(FULL, why, since=self.status.since)
 
     def _new_file_when_full(self) -> None:
@@ -400,6 +401,7 @@ class Collector:
                     if self.status.state != COLLECTING:
                         self._say(COLLECTING, "")
                     reader.take(event)
+                    self._tell()
                     if self._stop.is_set():
                         break
             finally:
@@ -445,14 +447,26 @@ class Collector:
         self._say(COLLECTING, "", since=self.status.since)
         if self._room() <= 0:
             raise _Full(0, self._why_full())
-        if now - self._looked > LOOK_S:
-            self._looked = now
-            try:
-                with replication.connect(self.settings, SILENCE_S) as conn:
-                    self._look(conn)
-                    self._hidden.look_along(conn)
-            except pymysql.err.MySQLError as error:  # the next time, then
-                self._hidden.missed(error)
+        self._look_again()
+
+    def _look_again(self) -> None:
+        """If it is time, _look and look for hidden changes, on a connection only for that."""
+        if time.monotonic() - self._looked <= LOOK_S:
+            return
+        self._looked = time.monotonic()
+        try:
+            with replication.connect(self.settings, SILENCE_S) as conn:
+                self._look(conn)
+                self._hidden.look_along(conn)
+        except (pymysql.err.MySQLError, OSError) as error:         # the next time, then
+            self._hidden.missed(error)
+
+    def _tell(self) -> None:
+        """Within a transaction, which can take long: tell about once a second what is known, such as what hidden.Watch found. Nothing is
+        made safe and nothing new is followed before it is complete: that is for tick()."""
+        if time.monotonic() - self._published >= SAVE_S:
+            s = self.status
+            self._publish(s.state, s.message, s.since, s.lost)
 
     def check_room(self, written: int) -> None:
         """Within a large transaction. `written` are its bytes so far."""
@@ -474,9 +488,14 @@ class Collector:
                 self._watch(plan.cascades)
 
     def _say(self, state: str, message: str, since: float | None = None, lost: bool = False) -> None:
-        """Save the status, replacing the file at once so that nobody reads half of it."""
+        """Take over what was changed outside, and save the status."""
         self._follow()
-        self._told, now = time.monotonic(), time.time()
+        self._told = time.monotonic()
+        self._publish(state, message, since, lost)
+
+    def _publish(self, state: str, message: str, since: float | None, lost: bool) -> None:
+        """Save the status, replacing the file at once so that nobody reads half of it."""
+        self._published, now = time.monotonic(), time.time()
         s = self.status
         size = spool.size(self.folder)
         self._grown.append((now, max(0, size - s.bytes)))

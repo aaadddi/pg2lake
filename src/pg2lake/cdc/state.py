@@ -126,7 +126,7 @@ def load(warehouse: Path) -> Pipeline | None:
     return p
 
 
-def _refuse_newer(p: Pipeline | None) -> None:
+def refuse_newer(p: Pipeline | None) -> None:
     """Newer, if the plan has something that this version doesn't know."""
     if p and p.unknown:
         raise Newer("This replication was saved by a newer version of pg2lake, so this version can only show it. If pg2lake was updated, "
@@ -135,7 +135,7 @@ def _refuse_newer(p: Pipeline | None) -> None:
 
 def save(warehouse: Path, p: Pipeline) -> None:
     """Save the pipeline, replacing the previous state."""
-    _refuse_newer(p)
+    refuse_newer(p)
     with _connect(warehouse) as con:
         con.execute("INSERT OR REPLACE INTO cdc VALUES (1, ?)", (json.dumps(asdict(p)),))
 
@@ -155,7 +155,7 @@ def lock(warehouse: Path, wait_s: float = 0):
     warehouse.mkdir(parents=True, exist_ok=True)
     with exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
                                             f"{warehouse}; try again when it has finished", wait_s):
-        _refuse_newer(load(warehouse))
+        refuse_newer(load(warehouse))
         yield
 
 
