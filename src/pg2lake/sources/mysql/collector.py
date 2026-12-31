@@ -514,9 +514,9 @@ class Collector:
         s.bytes, s.limit, s.grown = size, self.limit, sum(n for _, n in self._grown)
         s.position = self._spool.saved if self._spool else s.position
         s.rules = cascades.version(self.finder.rules)
-        path = self.folder / STATUS_FILE
+        path, body = self.folder / STATUS_FILE, self._hidden.copy_of_status() if self._hidden else asdict(s)
         try:
-            path.with_suffix(".new").write_text(json.dumps(asdict(s)))
+            path.with_suffix(".new").write_text(json.dumps(body))
             os.replace(path.with_suffix(".new"), path)
         except OSError:                              # a full disk: it is said again soon
             pass

@@ -11,6 +11,7 @@ Whether a copy is wrong is only known after comparing it (`pg2lake verify`).
 
 import threading
 import time
+from dataclasses import asdict
 from datetime import UTC
 
 import pymysql
@@ -173,6 +174,12 @@ class Watch:
             self.status.hidden_seen = self._seen
             self.status.hidden_sessions = 0          # nobody looks any more
             self.status.hidden_failing, self.status.hidden_error = None, ""
+
+    def copy_of_status(self) -> dict:
+        """The status for saving, never in the middle of a change of ours: hidden_seen without its hidden_at would lose a warning if we were
+        killed then."""
+        with self._lock:
+            return asdict(self.status)
 
     def look_along(self, conn) -> None:
         """Ask for everything on a connection that the collector has for a moment. Never an error: saving the log matters more."""

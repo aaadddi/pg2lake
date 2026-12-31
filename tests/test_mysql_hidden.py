@@ -151,6 +151,32 @@ def test_answers_that_arrive_in_the_wrong_order(watch, monkeypatch):
     assert watch.status.hidden_sessions == 3 and watch._seen == 950 + MYSQL_AHEAD and watch.status.hidden_blind == "full"
 
 
+def test_the_status_is_not_saved_in_the_middle_of_a_change(watch, tmp_path):
+    """MySQL's time of a change without the warning about it: after a restart, it would count as told."""
+    half, go_on = threading.Event(), threading.Event()
+
+    class Slow(collector.Status):
+        """Stops between the two."""
+
+        def __setattr__(self, name, value):
+            """hidden_at is about to be set, or was just set."""
+            if name in ("hidden_at", "hidden_seen") and value:
+                half.set(), go_on.wait(10)
+            super().__setattr__(name, value)
+    watch.status = Slow(collector.COLLECTING, 0, 0, 1, 100)
+    c = SimpleNamespace(folder=tmp_path, status=watch.status, limit=100, finder=SimpleNamespace(rules=[]), _spool=None, _hidden=watch,
+                        _grown=collector.deque())
+    looks = threading.Thread(target=watch.at, args=(1000,), kwargs={"last": 900})
+    saves = threading.Thread(target=collector.Collector._publish, args=(c, collector.COLLECTING, "", None, False))
+    looks.start()
+    assert half.wait(10)
+    saves.start(), saves.join(0.3)
+    assert not (tmp_path / collector.STATUS_FILE).exists()
+    go_on.set(), looks.join(10), saves.join(10)
+    saved = json.loads((tmp_path / collector.STATUS_FILE).read_text())
+    assert (saved["hidden_at"], saved["hidden_seen"]) == (900, 900 + MYSQL_AHEAD)
+
+
 @pytest.mark.parametrize("length, in_table, name", [(1024, 1024, ""), (64, 64, ""), (1024, 63, "performance_schema_max_digest_length"),
                                                     (16, 1024, "max_digest_length")])
 def test_statements_that_are_cut_off(monkeypatch, length, in_table, name):
