@@ -400,9 +400,13 @@ def test_few_connections_and_no_room(few, monkeypatch):
 
 
 @needs_mysql
-def test_a_session_during_a_large_transaction(clean, monkeypatch):
-    """It is told while the transaction is read, not after it, and the transaction isn't taken for complete."""
-    clean.collect()
+@pytest.mark.parametrize("connections", [0, 2])
+def test_a_session_during_a_large_transaction(few, monkeypatch, connections):
+    """It is told while the transaction is read, not after it, and the transaction isn't taken for complete. Also if only the collector looks,
+    because the login may have few connections. A new setting is used at once."""
+    clean = few
+    monkeypatch.setattr(collector, "LOOK_S", 0.5 if connections else 300)
+    c = clean.collect(settings=clean.few if connections else clean.settings)
     caught_up(clean)
     before, saved = collector.status(clean.settings.warehouse), lambda: collector.status(clean.settings.warehouse)
     assert before.hidden_sessions == 0
@@ -425,6 +429,8 @@ def test_a_session_during_a_large_transaction(clean, monkeypatch):
         with session.cursor() as cursor:
             cursor.execute("SET sql_log_bin = 0")
         until(lambda: saved().hidden_sessions == 1)
+        CDC(clean.settings).configure(watch_sessions_s=7)
+        until(lambda: c._hidden.every_s == 7)
         assert saved().position == before.position and saved().state == collector.COLLECTING
     finally:
         go_on.set()

@@ -385,8 +385,9 @@ def test_how_often_to_look_for_hidden_changes(db, monkeypatch):
 
 
 @needs_mysql
-def test_a_page_that_is_older_than_the_saved_plan(db):
-    """pg2lake was updated while the page is open: it still shows the replication, and says what to do when something is changed."""
+def test_a_page_that_is_older_than_the_saved_plan(db, monkeypatch):
+    """pg2lake was updated while the page is open: it still shows the replication, and says what to do when something is changed. The schedule
+    of the newer version isn't stopped for a change that is then refused."""
     db.cdc.init(["orders"])
     with state._connect(db.settings.warehouse) as con:
         con.execute("UPDATE cdc SET body = json_set(body, '$.of_a_newer_version', 1)")
@@ -396,6 +397,19 @@ def test_a_page_that_is_older_than_the_saved_plan(db):
     assert not at.exception and not at.error and "Saving changes" in str([t.value for t in at.dataframe])
     click(at, "Save")
     assert not at.exception and any("newer version of pg2lake" in e.value for e in at.error)
+    from pg2lake.cdc import background
+    from pg2lake.ui.views.replication_copy_again import _copy
+
+    stopped = []
+    with monkeypatch.context() as running:
+        running.setattr(state, "runner_active", lambda warehouse: True)
+        running.setattr(background, "stop", lambda settings: stopped.append(settings) or True)
+        next(c for c in at.checkbox if c.label.startswith("I understand that starting")).check().run()
+        click(at, "Stop replicating")
+        assert any("newer version of pg2lake" in e.value for e in at.error)
+        with pytest.raises(state.Newer):
+            _copy(db.settings)
+    assert not stopped
     with state._connect(db.settings.warehouse) as con:                    # so that the test can clean up
         con.execute("UPDATE cdc SET body = json_remove(body, '$.of_a_newer_version')")
 

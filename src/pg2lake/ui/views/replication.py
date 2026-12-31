@@ -375,6 +375,7 @@ def _stop_replicating(settings: Settings) -> None:
             sure = sure and force
         if st.button("Stop replicating", disabled=not sure):
             try:
+                state.refuse_newer(state.load(settings.warehouse))         # before the schedule is stopped: we couldn't start it again
                 if state.runner_active(settings.warehouse):
                     background.stop(settings)
                 CDC(settings).drop(force)

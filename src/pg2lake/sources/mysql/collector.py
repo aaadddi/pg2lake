@@ -462,9 +462,14 @@ class Collector:
             self._hidden.missed(error)
 
     def _tell(self) -> None:
-        """Within a transaction, which can take long: tell about once a second what is known, such as what hidden.Watch found. Nothing is
-        made safe and nothing new is followed before it is complete: that is for tick()."""
+        """Within a transaction, which can take long: go on looking for hidden changes, and tell about once a second what is known. Nothing
+        is made safe and no other tables are followed before it is complete: that is for tick()."""
         if time.monotonic() - self._published >= SAVE_S:
+            from ...cdc import state
+
+            if plan := state.load(self.settings.warehouse):
+                self._look_every(plan.watch_sessions_s)
+            self._look_again()
             s = self.status
             self._publish(s.state, s.message, s.since, s.lost)
 
@@ -481,11 +486,15 @@ class Collector:
             self._stop.set()
         if plan := state.load(self.settings.warehouse):
             self.limit = self.limit if self._own_limit else plan.log_limit
-            self.watch_s = plan.watch_sessions_s
-            if self._hidden:
-                self._hidden.every_s = self.watch_s
+            self._look_every(plan.watch_sessions_s)
             if plan.cascades != self.finder.rules:
                 self._watch(plan.cascades)
+
+    def _look_every(self, seconds: float) -> None:
+        """How often to look for sessions without logging, from now on."""
+        self.watch_s = seconds
+        if self._hidden:
+            self._hidden.every_s = seconds
 
     def _say(self, state: str, message: str, since: float | None = None, lost: bool = False) -> None:
         """Take over what was changed outside, and save the status."""
