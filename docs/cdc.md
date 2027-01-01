@@ -406,7 +406,7 @@ above has happened. If one of the tables inherits from another, the order says t
 Two things can't be found: a swap whose changes an older version already applied, and that was put back since;
 and, from Postgres 18 on, changes made while the publication was gone, if someone dropped it and made it again with the same tables in
 the same order. Up to Postgres 17, Postgres itself refuses to read its log then, so replication stops (tested with 17 and 18).
-`verify` compares the rows as they are now, so it shows those that still differ. A row that was changed and changed back looks right,
+`verify` compares the rows as they are now: it counts those that still differ and shows examples. A row that was changed and changed back looks right,
 although the change log lacks both changes.
 
 A major upgrade of Postgres with `pg_upgrade` that keeps the slots (from version 17 on) probably gives the publication new ids, and
