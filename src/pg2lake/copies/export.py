@@ -78,6 +78,8 @@ def portable_columns(con, src: str, src_types: dict[str, str]) -> tuple[dict[str
     """Which columns of `src` need converting, as ({column: SQL expression}, {column: note}).
 
     uuid, enum, time and interval become text; arrays and composite types become JSON text.
+    A column that DuckDB itself types as JSON becomes text too, unchanged: Iceberg has no such type, and ClickHouse would
+    rewrite the values. Postgres's and MySQL's json columns arrive as text already; Amazon Redshift's SUPER doesn't.
     Unsigned integers become the next larger signed type.
     A Postgres `numeric` without precision, or a MySQL `decimal` of more than 38 digits, is read by
     DuckDB as DOUBLE (about 15 significant digits): nothing to cast, but it is noted, because it is
@@ -88,6 +90,8 @@ def portable_columns(con, src: str, src_types: dict[str, str]) -> tuple[dict[str
         q, src_type = _quote(name), src_types.get(name, typ)
         if typ.endswith("]") or typ.startswith(_AS_JSON):
             exprs[name], notes[name] = f"CAST(to_json({q}) AS VARCHAR)", f"{src_type} → JSON text"
+        elif typ == "JSON":
+            exprs[name], notes[name] = f"CAST({q} AS VARCHAR)", f"{src_type} → JSON text"
         elif typ.split("(")[0].split(" ")[0] in _AS_TEXT:
             exprs[name], notes[name] = f"CAST({q} AS VARCHAR)", f"{src_type} → text"
         elif typ in _SIGNED:
