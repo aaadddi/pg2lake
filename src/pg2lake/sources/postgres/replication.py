@@ -1,4 +1,4 @@
-"""The Postgres side of CDC: what replication needs, the publication and slot, and reading the WAL.
+"""The Postgres side of CDC: describing tables, the publication and slot, and reading the WAL. What replication needs is in checks.py.
 
 The WAL is read with SQL functions over a normal connection (pg_logical_slot_peek_binary_changes).
 Peeking doesn't move the slot: that is a separate step, done once the changes are safely stored.
@@ -9,12 +9,13 @@ import os
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 import psycopg
 from psycopg import sql
 from psycopg.pq import Format
 
-from ..changes import Check, Table, TooSlow
+from ..changes import Table, TooSlow
 from .pgoutput import lsn_to_int, lsn_to_str
 
 LOCK_WAIT_S = 5              # for changing a table's REPLICA IDENTITY
@@ -55,7 +56,7 @@ def converter(type_name: str, oid: int):
     return _array(oid) if type_name in ARRAYS else CONVERTERS.get(type_name)
 
 
-# ---------------------------------------------------------------- connection and checks
+# ---------------------------------------------------------------- connection and tables
 
 @contextmanager
 def connect(settings):
@@ -70,13 +71,12 @@ def connect(settings):
 def describe_table(conn, schema: str, table: str) -> Table:
     """Read a table's columns and key, and why it can't be replicated, if so."""
     row = conn.execute(
-        "SELECT c.oid, c.relkind::text, c.relpersistence::text, c.relreplident::text, row_security_active(c.oid), "
-        "       pg_has_role(c.relowner, 'USAGE') "
+        "SELECT c.oid, c.relkind::text, c.relpersistence::text, c.relreplident::text, row_security_active(c.oid) "
         "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s",
         (schema, table)).fetchone()
     if row is None:
         return Table(table, [], [], [], ["not found"])
-    oid, kind, persistence, identity, rls, owner = row
+    oid, kind, persistence, identity, rls = row
     cols = conn.execute(
         "SELECT a.attname, a.atttypid::int8, a.atttypmod, CASE t.typtype WHEN 'e' THEN 'enum' ELSE t.typname END, "
         "       t.typtype::text, a.attgenerated <> '', "
@@ -94,9 +94,8 @@ def describe_table(conn, schema: str, table: str) -> Table:
     if persistence != "p":
         problems.append("unlogged and temporary tables are not in the WAL")
     if rls:
-        problems.append("row-level security hides rows from this user")
-    if not owner:
-        problems.append("this user doesn't own the table, so it can't publish it")
+        problems.append("row-level security hides rows from this user. An administrator can let it read all rows, of every table it "
+                        "may read, with ALTER ROLE ... BYPASSRLS")
     if not keys and any(c[0].lower() == "file_row_number" for c in cols):
         problems.append("it has no usable primary key, and a column named file_row_number, which pg2lake needs itself")
     for name, _, _, typ, typtype, generated, _ in cols:
@@ -126,42 +125,6 @@ def _exact_key(type_name: str, typmod: int) -> bool:
 def _exact(typmod: int) -> bool:
     """numeric(p, s) with p <= 38 is a decimal in the copy; anything else is a double."""
     return typmod >= 4 and ((typmod - 4) >> 16) <= 38
-
-
-def check(conn, schema: str, tables: list[str]) -> list[Check]:
-    """Everything CDC needs, each with what to do about it. Reads only."""
-    show = dict(conn.execute("SELECT name, setting FROM pg_settings WHERE name IN "
-                             "('wal_level', 'max_replication_slots', 'server_version_num')").fetchall())
-    used = conn.execute("SELECT COUNT(*) FROM pg_replication_slots").fetchone()[0]
-    role = conn.execute(
-        "SELECT rolsuper OR rolreplication OR COALESCE((SELECT pg_has_role(current_user, r.oid, 'MEMBER') "
-        "  FROM pg_roles r WHERE r.rolname = 'rds_replication'), false), "
-        "has_database_privilege(current_database(), 'CREATE'), current_user FROM pg_roles WHERE rolname = current_user"
-    ).fetchone()
-    version, slots = int(show["server_version_num"]), int(show["max_replication_slots"])
-    out = [
-        Check("Postgres version", version >= 120000, f"{version // 10000} (12 or later is needed)"),
-        Check("wal_level", show["wal_level"] == "logical", show["wal_level"] + (
-            "" if show["wal_level"] == "logical" else
-            "; needs logical. Run ALTER SYSTEM SET wal_level = 'logical' and restart Postgres "
-            "(on a managed service, change its parameter)")),
-        Check("replication slots", used < slots, f"{used} of {slots} used", freed_by_removal=True),
-        Check("replication role", role[0], f"{role[2]} {'may' if role[0] else 'may not'} replicate" + (
-            "" if role[0] else f'; run ALTER ROLE "{role[2]}" REPLICATION')),
-        Check("create publication", role[1], f"{role[2]} {'has' if role[1] else 'lacks'} CREATE on this database"),
-    ]
-    for t in tables:
-        d = describe_table(conn, schema, t)
-        out.append(Check(f"table {t}", not d.problems, "; ".join(d.problems) or
-                         _describe_matching(d)))
-    return out
-
-
-def _describe_matching(table: Table) -> str:
-    """How the rows of a table that can be replicated are recognised in the copy."""
-    how = ("key: " + ", ".join(table.columns[i][0] for i in table.keys) if table.keys else
-           "no usable primary key, so complete rows are compared")
-    return how + ("; setup turns on REPLICA IDENTITY FULL" if table.needs_full else "")
 
 
 # ---------------------------------------------------------------- replica identity, publication and slot
@@ -269,10 +232,11 @@ def hold_snapshot(settings, snapshot: str, table: str):
         yield name
 
 
-def drop(conn, slot: str, publication: str) -> None:
-    """Remove the slot and the publication; either may already be gone."""
+def drop(conn, slot: str, publication: str = "") -> None:
+    """Remove the slot and, if it is given, the publication; either may already be gone."""
     conn.execute("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = %s", (slot,))
-    conn.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(sql.Identifier(publication)))
+    if publication:
+        conn.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(sql.Identifier(publication)))
 
 
 def slot_status(conn, slot: str) -> dict | None:
@@ -291,6 +255,60 @@ def published(conn, publication: str, schema: str) -> set[str]:
                                        "AND schemaname = %s", (publication, schema))}
 
 
+@dataclass(frozen=True)
+class Publication:
+    """A publication, as far as it matters for some tables.
+
+    id, version   change if it is made anew, or if its options or owner are changed. Not if a table is added or removed
+    left_out      the kinds of changes it doesn't send
+    via_root      changes to a partition can be sent as changes to its partitioned table (publish_via_partition_root)
+    tables        table -> (its id in Postgres, ids of the entries that put it in this publication), only for those it has. No entries:
+                  it is only in it as a part of a partitioned table
+    filtered      tables of which it leaves out rows or columns
+    unnamed       tables it only has because it publishes their whole schema, or everything
+    """
+    name: str
+    id: int
+    version: str
+    left_out: list[str]
+    via_root: bool = False
+    tables: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
+    filtered: set[str] = field(default_factory=set)
+    unnamed: set[str] = field(default_factory=set)
+
+    def saved(self) -> dict:
+        """What to keep in the plan, to notice changes later."""
+        return {"publication": [self.id, self.version], "tables": {t: {"id": i, "entries": entries} for t, (i, entries) in self.tables.items()}}
+
+
+def read_publication(conn, name: str, schema: str, tables: list[str]) -> Publication | None:
+    """The publication with this name, or None. Works for any user."""
+    row = conn.execute("SELECT oid::int8, xmin::text, puballtables, COALESCE(to_jsonb(p)->>'pubviaroot', 'false') = 'true', "
+                       "pubinsert, pubupdate, pubdelete, pubtruncate FROM pg_publication p WHERE pubname = %s", (name,)).fetchone()
+    if row is None:
+        return None
+    publication, version, everything, via_root, *sends = row
+    # A whole schema can be published since Postgres 15; filters are from then too, and via_root from 13, so those are read by name.
+    whole_schema = [r[0] for r in conn.execute(
+        "SELECT p.oid::int8 FROM pg_publication_namespace p JOIN pg_namespace n ON n.oid = p.pnnspid WHERE p.pnpubid = %s AND n.nspname = %s",
+        (publication, schema))] if conn.info.server_version >= 150000 else []
+    found = Publication(name, publication, version, [what for what, sent in zip(("inserts", "updates", "deletes", "truncates"), sends) if not sent],
+                        via_root)
+    for table, table_id, entry, filtered in conn.execute(
+            "SELECT c.relname::text, c.oid::int8, r.oid::int8, "
+            "       COALESCE(to_jsonb(r)->>'prqual', to_jsonb(r)->>'prattrs') IS NOT NULL "
+            "FROM pg_publication_tables v JOIN pg_namespace n ON n.nspname = v.schemaname "
+            "JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.tablename "
+            "LEFT JOIN pg_publication_rel r ON r.prpubid = %s AND r.prrelid = c.oid "
+            "WHERE v.pubname = %s AND v.schemaname = %s AND v.tablename = ANY(%s)", (publication, name, schema, tables)):
+        found.tables[table] = table_id, [*([entry] if entry else []), *whole_schema, *([publication] if everything else [])]
+        if filtered:
+            found.filtered.add(table)
+        if not entry and found.tables[table][1]:
+            found.unnamed.add(table)
+    return found
+
+
 def current_position(conn) -> tuple[int, float]:
     """(log position, Postgres's clock in seconds since 1970): every commit up to the position is on disk."""
     position, clock = conn.execute(
@@ -299,12 +317,13 @@ def current_position(conn) -> tuple[int, float]:
 
 
 def read_round(conn, slot: str, publication: str, upto: int, limit: int = ROUND_CHANGES):
-    """(position, raw message) of the next whole transactions, up to position `upto`. Doesn't move the slot."""
+    """(position, raw message) of the next whole transactions, up to position `upto`. Doesn't move the slot. pgoutput reads the
+    publication's name as an SQL identifier, so it has to be quoted."""
     with conn.cursor() as cur:
         for lsn, data in cur.stream(
                 "SELECT (lsn - '0/0'::pg_lsn)::int8, data FROM pg_logical_slot_peek_binary_changes(%s, %s::pg_lsn, %s, "
                 "'proto_version', '1', 'publication_names', %s)",
-                (slot, lsn_to_str(upto), limit, publication), binary=True):
+                (slot, lsn_to_str(upto), limit, sql.Identifier(publication).as_string(conn)), binary=True):
             yield lsn, data
 
 

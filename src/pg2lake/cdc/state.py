@@ -30,7 +30,8 @@ class Pipeline:
     columns     table -> [(name, type id, type modifier)] at the first snapshot
     types       table -> [the source's type names], in the same order
     keys        table -> positions of the primary key columns; empty if complete rows are compared
-    slot, publication           what was created in Postgres
+    slot, publication           what was created in Postgres, except that
+    published   isn't empty if an administrator made the publication: its ids and those of the tables in it, to notice changes to it
     server, log_name            for MySQL: the server and the name of its binlog files, which positions belong to
     any_case    for MySQL: are names that differ only in upper and lower case the same table there?
     identities  table -> the REPLICA IDENTITY to put back, for Postgres tables where setup turned on FULL
@@ -57,6 +58,7 @@ class Pipeline:
     keys: dict[str, list[int]]
     slot: str = ""
     publication: str = ""
+    published: dict = field(default_factory=dict)
     server: str = ""
     log_name: str = ""
     any_case: bool = True

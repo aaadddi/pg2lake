@@ -1,6 +1,7 @@
 """The `pg2lake cdc ...` commands: one function per action, called through run()."""
 
 import logging
+import shlex
 import signal
 import sys
 import time
@@ -71,13 +72,36 @@ def _source(settings: Settings) -> str:
 
 def _check(settings: Settings, args) -> None:
     """Is the database ready? Exit code 1 if not."""
-    checks = CDC(settings).check(args.tables or sources.list_tables(settings))
+    cdc, group = CDC(settings), ""
+    checks = cdc.check(args.tables or None, args.publication)
     for check in checks:
-        print(f"{'✓' if check.ok else '✗'} {check.name}: {check.detail}")
+        if check.group != group:
+            group = check.group
+            print(group)
+        indent = "  " if group else ""
+        print(f"{indent}{'–' if check.skipped else '✓' if check.ok else '✗'} {check.name}: {check.detail}")
         if check.warning:
-            print(f"  ⚠ {check.warning}")
-    if not all(check.ok for check in checks):
-        sys.exit(1)
+            print(f"{indent}  ⚠ {check.warning}")
+    if all(check.ok for check in checks):
+        return
+    if not any(check.skipped for check in checks):
+        _print_setup_sql(cdc, args)
+    sys.exit(1)
+
+
+def _print_setup_sql(cdc: CDC, args) -> None:
+    """What an administrator can run to add what is missing, and how to go on after that."""
+    statements, publication = cdc.setup_sql(args.tables or None, args.publication)
+    if statements:
+        print("\nAn administrator can run this, connected to the same database:\n\n" + "\n".join(statements))
+    if statements or publication != args.publication:
+        # Not repeated here, because an address can contain a password.
+        options = " (with the same connection options as now)" if args.url or args.ask_password or args.schema or args.home else ""
+        named = [f"--publication={publication}"] if publication else []             # with "=", a name can begin with a dash
+        dashed = any(table.startswith("-") for table in args.tables)
+        # Older versions of argparse don't read tables that come after both the action and an option.
+        rest = [*named, "check", "--", *args.tables] if dashed else ["check", *args.tables, *named]
+        print(f"\nThen check again{options}: " + shlex.join(["pg2lake", "cdc", *rest]))
 
 
 def _init(settings: Settings, args) -> None:
@@ -86,7 +110,7 @@ def _init(settings: Settings, args) -> None:
     schedule = {name: seconds for name, seconds in _schedule(args).items() if seconds is not None}
     rows = cdc.init(args.tables, format=args.format, destination=args.destination, folder=args.folder,
                     target_file_size=args.target_file_size, replace=args.replace, log_limit=_log_limit(args),
-                    copy_again_s=_copy_again(args), **schedule)
+                    copy_again_s=_copy_again(args), publication=args.publication, **schedule)
     for table, count in rows.items():
         print(f"✓ {table}: {count:,} rows in the first snapshot")
     which = "" if cdc.name == workspaces.MAIN else f" --replication {cdc.name}"
@@ -96,7 +120,10 @@ def _init(settings: Settings, args) -> None:
               f"every {duration_label(cdc.status()['every_s'])}.\n{_source(settings)} deletes its own log after a time, applied or not: "
               "changes that are deleted while nothing runs here are lost.")
         return
-    print(f"Created a publication and a replication slot in Postgres ({cdc.status()['slot']}).\n"
+    now = cdc.status()
+    made = f"a replication slot in Postgres, for the publication {now['publication']}" if now["ready_made"] else (
+        "a publication and a replication slot in Postgres")
+    print(f"Created {made} ({now['slot']}).\n"
           f"Postgres now keeps its WAL until pg2lake reads it: run `pg2lake cdc run{which}` regularly, "
           f"or `pg2lake cdc drop{which}` when you no longer need it.")
 
@@ -236,10 +263,15 @@ def _progress(move: dict) -> str:
 
 def _drop(settings: Settings, args) -> None:
     """Leave the source as it was; the copies stay."""
-    for table in CDC(settings).drop(args.force):
+    cdc = CDC(settings)
+    left = cdc.undo_sql()
+    for table in cdc.drop(args.force):
         print(f"✓ {table}: no longer updated; the Iceberg table stays")
     print("Deleted the changes that were saved on this computer." if logs.of(settings).SAVES_LOG else
-          "Removed the publication and replication slot from Postgres.")
+          "Removed the replication slot from Postgres." if left else "Removed the publication and replication slot from Postgres.")
+    if left:
+        print("The publication stays, because pg2lake didn't make it. If no other tool uses it or publishes these tables, an administrator can run, in this order:\n\n"
+              + "\n".join(left))
 
 
 def _log_limit(args) -> int | None:

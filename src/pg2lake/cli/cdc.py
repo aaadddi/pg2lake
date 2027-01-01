@@ -22,6 +22,8 @@ def add_commands(sub) -> None:
     p.add_argument("tables", nargs="*", help="for check (default: all), init and changes")
     p.add_argument("--replication", metavar="NAME", help="which one, if there are several. With init: a name for a new one, such as "
                                                          "backup (default: main)")
+    p.add_argument("--publication", metavar="NAME", default="", help="check, init (Postgres): use this publication, which an administrator "
+                                                                     "made. pg2lake then needs only SELECT and REPLICATION")
     p.add_argument("--format", default="iceberg", help="init: only iceberg for now")
     p.add_argument("--destination", default="", help="init: local or s3 (default: what --folder says)")
     p.add_argument("--folder", default="", help="init, move: where to write the tables: a full path, or s3://bucket/folder "

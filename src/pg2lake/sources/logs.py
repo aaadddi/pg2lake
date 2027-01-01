@@ -8,14 +8,19 @@ state.Pipeline, and positions are whole numbers that only go up:
     LOGS_ALL_CHANGES                           whether every changed row is in the log. If not, messages can be changes.OutOfDate
     TEXTS                                      a changes.LogTexts, for the interface
     CONNECTION_ERRORS                          exceptions that mean the source can't be reached now: a schedule tries again
+    READY_MADE_PUBLICATION                     whether init can use a publication that an administrator made
     connect(settings)                          context: a connection to the source
-    check(conn, schema, tables)                everything replication needs, as [Check]. Reads only
+    check(conn, schema, tables, publication)   everything replication needs, as [Check]. Reads only. `publication`: a ready-made one, or ""
+    connection_failed(settings, error)         how far connecting got, as [Check]; [] if it isn't known better than the error says
+    setup_sql(conn, schema, tables, publication)         ([what an administrator can run to add what is missing], the publication to use
+                                               then, or ""). Reads only
     describe_table(conn, schema, table)        the Table. Reads only
     plan(conn, schema, p, name, others)        write in `p` what prepare() will create and change. `others` are the plans of the
                                                connection's other replications. Changes nothing, so `p` can be saved first
     prepare(conn, schema, p)                   create and change it
     undo(settings, conn, p)                    take back what prepare() and first_snapshot() did, also if they were cut short
                                                or never began because plan() failed
+    undo_sql(settings, p)                      [what an administrator can run after undo() to remove what pg2lake didn't make]
     first_snapshot(settings, conn, p)          context: (position, the source's clock, DuckDB connection). The last one shows the
                                                source, attached as `src`, exactly at that position, in a transaction that is
                                                already open

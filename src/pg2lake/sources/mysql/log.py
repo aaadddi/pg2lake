@@ -13,10 +13,10 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from ..changes import Delete, Insert, LogBroken, LogStatus, LogTexts, LogWaits, Present, TooSlow, Truncate, Update
+from ..changes import Check, Delete, Insert, LogBroken, LogStatus, LogTexts, LogWaits, Present, TooSlow, Truncate, Update
 from . import binlog, cascades, collector, messages, replication, row_values, spool
 from .binlog import position, position_number, position_text
-from .replication import CONNECTION_ERRORS, check, describe_table
+from .replication import CONNECTION_ERRORS, describe_table
 
 __all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_number", "position_text"]
 
@@ -25,6 +25,7 @@ __all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_
 LOCK_WAIT_S = 5
 SAVES_LOG = True
 LOGS_ALL_CHANGES = False                     # not those that foreign keys make, before 9.6
+READY_MADE_PUBLICATION = False
 TEXTS = LogTexts(
     log="binlog",
     about="MySQL writes every change to this log. It deletes the log by age, whether or not it was read, so pg2lake saves the changes of "
@@ -70,6 +71,26 @@ def connect(settings):
                 raise collector.NeedsHelp(f"MySQL doesn't let pg2lake in: {error.args[-1]}") from None
             raise
         yield conn
+
+
+def check(conn, schema: str, tables: list[str], publication: str = "") -> list[Check]:
+    """Everything replication needs. MySQL has no publications."""
+    return replication.check(conn, schema, tables)
+
+
+def connection_failed(settings, error: Exception) -> list[Check]:
+    """Not sorted into groups for MySQL yet: the error says it."""
+    return []
+
+
+def setup_sql(conn, schema: str, tables: list[str], publication: str = "") -> tuple[list[str], str]:
+    """Not collected for MySQL yet: each check has its own command."""
+    return [], ""
+
+
+def undo_sql(settings, p) -> list[str]:
+    """Nothing: replication creates nothing in MySQL."""
+    return []
 
 
 def current_position(conn) -> tuple[int, float]:
