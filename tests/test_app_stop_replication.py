@@ -128,6 +128,23 @@ def test_a_database_that_fails_to_answer_doesnt_break_the_page(started, monkeypa
     assert "Paused 20 h ago." in text(home_page())
 
 
+def test_why_it_doesnt_run():
+    """Read again each time: a capture can be made elsewhere while the page is open, and the first one can fail."""
+    c, warehouse = interrupted("shop")
+    state.clear_running(warehouse)
+    says = lambda: replication_stop.how_long(c.settings())  # noqa: E731
+    p = state.load(warehouse)
+    p.last_run = None
+    state.save(warehouse, p)
+    assert says() == "The schedule was never started."
+    p.last_error = {"at": time.time() - 7200, "message": "a column was added"}
+    state.save(warehouse, p)
+    assert says() == "Not running. The last run failed 2 h ago."
+    p.last_error, p.last_run = None, {"at": time.time() - 10800, "tables": {}}
+    state.save(warehouse, p)
+    assert says() == "Not running. Last capture 3 h ago."
+
+
 # ---------------------------------------------------------------- one replication, without a database
 
 def popup_page(settings):

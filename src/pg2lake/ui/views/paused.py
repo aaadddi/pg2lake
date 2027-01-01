@@ -33,7 +33,7 @@ def render(rows: list[Row], held: dict[str, dict[str, int]], end: Callable[[Row]
 
 def _what(settings: Settings, r: Row, held_bytes: int | None) -> str:
     """Since when it doesn't run, and what its database does meanwhile. The last part is missing if a package for its kind is."""
-    since = replication_stop.how_long(r.found.settings, r.found.last_run)
+    since = replication_stop.how_long(r.found.settings)
     try:
         return f"{since} {replication_stop.what_waits(settings, held_bytes)}"
     except ImportError:

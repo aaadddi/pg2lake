@@ -116,13 +116,17 @@ def show_ended() -> None:
 
 # ---------------------------------------------------------------- the reminder
 
-def how_long(settings: Settings, last_run: float | None) -> str:
-    """Since when it doesn't run, and why: "Paused 20 h ago." `last_run` is when it last read the log, or None."""
-    last = f" Last capture {time_ago(last_run)}." if last_run else ""
+def how_long(settings: Settings) -> str:
+    """Since when it doesn't run, and why: "Paused 20 h ago." Read from the saved plan each time, because a capture can also be made
+    elsewhere, such as by `cdc run --once`, while a page is open."""
+    p = state.load(settings.warehouse)
+    last = f" Last capture {time_ago(p.last_run['at'])}." if p and p.last_run else ""
     if requested := state.last_stop_request(settings.warehouse):
         return f"Paused {time_ago(requested / 1e9)}."
     if state.interrupted(settings.warehouse):
         return f"Interrupted: this computer or pg2lake stopped while it was running.{last}"
+    if p and p.last_error:                               # also if the first capture failed, so that there is no last one
+        return f"Not running. The last run failed {time_ago(p.last_error['at'])}.{last}"
     return f"Not running.{last}" if last else "The schedule was never started."
 
 
@@ -139,11 +143,11 @@ def start_label(last_run: float | None) -> str:
 
 
 @st.fragment(run_every=5)
-def _since(settings: Settings, last_run: float | None, ask_now: Callable[[], dict | None]) -> None:
+def _since(settings: Settings, ask_now: Callable[[], dict | None]) -> None:
     """Since when it doesn't run, and how much log is kept. Asked again every 5 seconds, like the numbers above it."""
     now = ask_now()
     not_kept = bool(now and (now["why_lost"] or now["read_elsewhere"]))          # lost already, or kept for another copy of the project
-    st.markdown(f"**{how_long(settings, last_run)}**" + ("" if not_kept else f" {what_waits(settings, now and now['held_bytes'])}"))
+    st.markdown(f"**{how_long(settings)}**" + ("" if not_kept else f" {what_waits(settings, now and now['held_bytes'])}"))
 
 
 def reminder(settings: Settings, pipeline: state.Pipeline, ask_now: Callable[[], dict | None]) -> None:
@@ -151,7 +155,7 @@ def reminder(settings: Settings, pipeline: state.Pipeline, ask_now: Callable[[],
     `ask_now` gives CDC.status(), or None if the source can't be asked."""
     last_run = pipeline.last_run["at"] if pipeline.last_run else None
     with st.container(border=True):
-        _since(settings, last_run, ask_now)
+        _since(settings, ask_now)
         start, end, _ = st.columns([1, 1, 2])
         end.button(END_CHOICE, key="cdc_reminder_end", width="stretch", on_click=ask, args=(workspaces.name_of(settings), END))
         if not start.button(start_label(last_run), type="primary", key="cdc_start", width="stretch"):
