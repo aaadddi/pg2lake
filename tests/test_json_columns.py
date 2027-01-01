@@ -88,8 +88,8 @@ def test_mysql(tmp_path):
     """MySQL shows a JSON value in its own way, and MariaDB as it was written. 1e400 is left out: too large for MySQL."""
     pymysql = pytest.importorskip("pymysql")
     login = mysql._parse(MYSQL)
-    con = pymysql.connect(host=login["host"], port=int(login["port"]), user=login["user"], password=login["password"],
-                          autocommit=True, charset="utf8mb4")
+    con = pymysql.connect(host=login["host"], port=int(login.get("port", mysql.DEFAULT_PORT)), user=login["user"],
+                          password=login.get("password", ""), autocommit=True, charset="utf8mb4")
     with con, con.cursor() as cursor:
         cursor.execute(f"CREATE DATABASE {NAME}")
         try:
