@@ -95,6 +95,9 @@ TYPES = {
     "u": ("uuid", ["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "00000000-0000-0000-0000-000000000000"]),
     "dt": ("date", ["0044-03-15", "9999-12-31"]), "ts": ("timestamp", ["2024-01-01 10:00:00.123456", "1900-01-01"]),
     "tz": ("timestamptz", ["2024-06-01 10:00:00.5+05:30", "1883-01-01 00:00+00"]),
+    "di": ("date", ["infinity", "-infinity"]), "db": ("date", ["0044-03-15 BC", "20000-02-03"]),
+    "si": ("timestamp", ["infinity", "-infinity"]), "sb": ("timestamp", ["0044-03-15 00:00:00 BC", "20000-02-03 10:00:00.5"]),
+    "zi": ("timestamptz", ["infinity", "-infinity"]), "zb": ("timestamptz", ["0044-03-15 10:00:00.5+00 BC", "20000-02-03 00:00+00"]),
     "ti": ("time", ["08:01:02", "08:01:02.5"]), "ttz": ("timetz", ["08:01:02+03", "23:59:59.5-07"]),
     "e": ("mood", ["sad", "ok"]), "j": ("json", ['{"a":  1}', "[1,2]"]), "jb": ("jsonb", ['{"b":1,"a":  1.50}', '"x"']),
     "ba": ("bytea", ["\\x00ff10", "\\x"]), "ia": ("int[]", ["{1,NULL,3}", "{}"]),
@@ -394,19 +397,18 @@ def test_check_names_what_is_missing(src):
     assert src.slots() == 0
 
 
-def test_a_date_iceberg_cannot_store_is_named(src):
-    src.sql("CREATE TABLE t (id int PRIMARY KEY, d date)", "INSERT INTO t VALUES (1, 'infinity')")
-    with pytest.raises(ValueError, match="t holds a value Iceberg can't store"):
-        src.cdc.init(["t"])
-    assert src.slots() == 0
-    src.sql("DELETE FROM t")
-    src.cdc.init(["t"])                                # nothing is left in the way
-    for bad in ("infinity", "0044-03-15 BC"):
-        src.sql(f"INSERT INTO t VALUES (2, '{bad}')")
-        with pytest.raises(ValueError, match="t holds a value Iceberg can't store"):
-            src.cdc.run_once()
-        src.sql("DELETE FROM t")
-        src.check("t")                                 # the bad row is gone before the next run: it recovers
+def test_infinite_dates_come_and_go(src):
+    """Also as the key, which finds the row to replace. Another table of the same replication goes on too."""
+    src.sql("CREATE TABLE t (until date PRIMARY KEY, at timestamptz, n int)", "CREATE TABLE other (id int PRIMARY KEY)",
+            "INSERT INTO t VALUES ('infinity', '-infinity', 1), ('2024-01-02', now(), 2)")
+    src.cdc.init(["t", "other"])
+    src.same("t")
+    src.sql("UPDATE t SET n = 3 WHERE until = 'infinity'", "INSERT INTO t VALUES ('-infinity', 'infinity', 4), ('9999-12-31', NULL, 5)",
+            "INSERT INTO t VALUES ('0044-03-15 BC', '0044-03-15 00:00+00 BC', 6)", "INSERT INTO other VALUES (1)")
+    src.check("t", "other")
+    src.sql("UPDATE t SET until = '2025-01-01' WHERE until = 'infinity'", "DELETE FROM t WHERE until IN ('-infinity', '0044-03-15 BC')")
+    src.check("t")
+    assert src.lake.sql("SELECT n FROM t ORDER BY n", target="iceberg") == [{"n": 2}, {"n": 3}, {"n": 5}]
 
 
 def test_start_runs_until_stop(src):
