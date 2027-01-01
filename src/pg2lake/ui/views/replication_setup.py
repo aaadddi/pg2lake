@@ -34,6 +34,9 @@ LOG_LIMIT = "Disk for saved changes"
 LOG_LIMIT_HELP = ("The most that changes may take on this computer until they are applied, such as while S3 is away. Nothing that isn't "
                   "applied is deleted: when the space is used up, saving waits, and the page warns before.")
 COPY_AGAIN_EVERY = "Copy a table again at most every"
+WATCH_SESSIONS, WATCH_SESSIONS_EVERY = ["1s", "5s", "30s", "1m", "5m"], "Look for sessions without logging every"
+WATCH_SESSIONS_HELP = ("An administrator can turn MySQL's logging off for a session, and its changes then don't reach the copy. While such a "
+                       "session is open, pg2lake sees it. Each look is one small query.")
 AFTER_A_RESTART = "After a restart of this computer, open pg2lake to go on: it lists what was interrupted."
 
 

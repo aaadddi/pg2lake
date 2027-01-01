@@ -12,13 +12,15 @@ from contextlib import contextmanager
 import pymysql
 
 from ..changes import Check, Table
-from . import cascades, row_values, source
+from . import cascades, hidden, row_values, source
 
 DAY_S = 86400
 # What can go wrong on each version of MySQL, with what was tested. Warnings about the version link to it.
 REPORT = "https://github.com/aaadddi/pg2lake/issues/71"
 REFUSE_RETENTION_S, WARN_RETENTION_S = 1 * DAY_S, 7 * DAY_S
 CONNECTION_ERRORS = (pymysql.err.OperationalError, pymysql.err.InterfaceError)
+# Errors that stay until a person does something. Trying a wrong password again and again can lock the account.
+ONLY_A_PERSON = {1044, 1045, 1049, 1129, 1130, 1142, 1227, 1251, 1524, 1698, 1820, 1862, 3118, 3159, 3955}
 
 # Setting -> the value it must have, and why
 _LOG_SETTINGS = {
@@ -92,7 +94,7 @@ def check(conn, schema: str, tables: list[str]) -> list[Check]:
     out += _check_rights(conn, schema, show)
     if out[1].ok:
         out += _check_what_is_logged(conn, schema, show)
-        out += [_check_retention(conn, show, on_rds), _check_hidden(conn)]
+        out += [_check_retention(conn, show, on_rds), hidden.check(conn)]
     logged = _logs_cascades(show)
     return out + [_check_table(conn, schema, t, logged, show["version"]) for t in tables]
 
@@ -220,46 +222,6 @@ def _log_size(conn) -> str:
     except pymysql.err.MySQLError:
         return ""
     return f": the log takes {size / 1e9:.1f} GB now" if size >= 1e8 else f": the log takes {size / 1e6:.0f} MB now"
-
-
-# ---------------------------------------------------------------- changes that aren't logged
-
-def hidden_changes(conn) -> tuple[int, float | None] | None:
-    """(sessions that have logging turned off now, when a session last changed that: seconds since 1970). None if this user
-    may not ask, or the server doesn't count.
-
-    An administrator can turn the binlog off for their own session, with SET sql_log_bin = 0. What is changed then is in the
-    tables, but not in the log. MySQL's statistics only show that it happened, not to which tables, and they start again
-    with the server."""
-    try:
-        if not _rows(conn, "SELECT @@performance_schema")[0][0]:
-            return None
-        off = _rows(conn, "SELECT COUNT(*) FROM performance_schema.variables_by_thread "
-                          "WHERE variable_name = 'sql_log_bin' AND variable_value = 'OFF'")[0][0]
-        last = _rows(conn, "SELECT UNIX_TIMESTAMP(MAX(last_seen)) FROM performance_schema.events_statements_summary_by_digest "
-                           "WHERE LOWER(digest_text) LIKE 'set %sql_log_bin%' AND count_star > sum_errors")[0][0]
-    except pymysql.err.MySQLError:
-        return None
-    return off, None if last is None else float(last)
-
-
-def _check_hidden(conn) -> Check:
-    """Does somebody make changes that the log doesn't have?"""
-    name, found = "changes hidden from the log", hidden_changes(conn)
-    if found is None:
-        user, host = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
-        why = ("can't be checked. An administrator can turn logging off for a session (sql_log_bin = 0), and its changes would be "
-               f"missing in the copy. To let pg2lake look for that, run GRANT SELECT ON performance_schema.* TO '{user}'@'{host}';")
-        return Check(name, True, "can't be checked", warning=why)
-    off, last = found
-    if not off and last is None:
-        return Check(name, True, "none since MySQL started")
-    now = f"{off} open session{'' if off == 1 else 's'} have logging turned off now" if off != 1 else (
-        "1 open session has logging turned off now")
-    return Check(name, True, now if off else "logging was turned off or on for a session before", warning=(
-        (now if off else "Someone has turned logging off or on for a session since MySQL started")
-        + " (sql_log_bin). Changes made with logging off don't reach the copy. If that happens after the first copy, copy "
-          "the tables again"))
 
 
 # ---------------------------------------------------------------- rights

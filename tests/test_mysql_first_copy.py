@@ -62,6 +62,21 @@ def connection():
     return pymysql.connect(**login(), database=DB, autocommit=True)
 
 
+@contextmanager
+def own_statistics(cursor):
+    """MySQL's statistics of statements are for the whole server. Tests that need them empty, or turn parts of them off, take turns, also
+    with those of another run on the same server."""
+    digests, name = "performance_schema.events_statements_summary_by_digest", "pg2lake tests: statistics"
+    cursor.execute("SELECT GET_LOCK(%s, 600)", [name])
+    assert cursor.fetchone()[0] == 1, "another test run has the server's statistics for too long"
+    try:
+        cursor.execute(f"TRUNCATE {digests}")
+        yield
+        cursor.execute(f"TRUNCATE {digests}")
+    finally:
+        cursor.execute("SELECT RELEASE_LOCK(%s)", [name])
+
+
 @pytest.fixture(params=["REPEATABLE-READ", "READ-COMMITTED"])
 def db(request, tmp_path):
     """The test database, with each of the usual isolation levels."""

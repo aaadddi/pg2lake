@@ -7,7 +7,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 SCHEMA = "CREATE TABLE IF NOT EXISTS cdc (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL)"
@@ -21,6 +21,11 @@ ORIGIN_VARIABLE = "PG2LAKE_RUN_ORIGIN"       # set by background.py for the proc
 
 class Busy(ValueError):
     """Another process holds the lock."""
+
+
+class Newer(ValueError):
+    """The plan was saved by a newer version of pg2lake. This one can show it, but not go on with it: it would do so without what it
+    doesn't know, and lose that when it saves."""
 
 
 @dataclass
@@ -45,6 +50,7 @@ class Pipeline:
     out_of_date  table -> why its copy may be wrong until it is copied again (see out_of_date.py)
     copied_at   table -> when it was last copied again
     copy_again_s  the least time between two such copies of a table
+    watch_sessions_s  seconds between two looks for sessions that hide their changes from the log (MySQL: sql_log_bin = 0)
     target_bytes  the size of the tables' files; 0 if it was set up before this was saved
     mark        what this plan's first copy writes into a table's folder before it touches anything there (destination.mark)
     state       "snapshot" while the first copy is being made, then "replicating". "snapshot" with a `reason` in last_error: all
@@ -75,6 +81,7 @@ class Pipeline:
     out_of_date: dict[str, dict] = field(default_factory=dict)
     copied_at: dict[str, float] = field(default_factory=dict)
     copy_again_s: float = 3600
+    watch_sessions_s: float = 1
     target_bytes: int = 0
     mark: str = field(default_factory=lambda: uuid.uuid4().hex)
     state: str = "snapshot"
@@ -82,6 +89,7 @@ class Pipeline:
     created_at: float = field(default_factory=time.time)
     last_run: dict | None = None
     last_error: dict | None = None
+    unknown = ()                             # names in the saved plan that this version doesn't know. No type, so it isn't saved
 
     @property
     def ready_made(self) -> bool:
@@ -113,16 +121,29 @@ def _connect(warehouse: Path) -> sqlite3.Connection:
 
 
 def load(warehouse: Path) -> Pipeline | None:
-    """The saved pipeline, or None if CDC isn't set up. Creates nothing."""
+    """The saved pipeline, or None if CDC isn't set up. Creates nothing. What only a newer version knows is left out: see Newer."""
     if not (warehouse / "pg2lake.db").exists():
         return None
     with _connect(warehouse) as con:
         row = con.execute("SELECT body FROM cdc").fetchone()
-    return Pipeline(**json.loads(row[0])) if row else None
+    if not row:
+        return None
+    saved, known = json.loads(row[0]), {f.name for f in fields(Pipeline)}
+    p = Pipeline(**{name: value for name, value in saved.items() if name in known})
+    p.unknown = tuple(sorted(saved.keys() - known))
+    return p
+
+
+def refuse_newer(p: Pipeline | None) -> None:
+    """Newer, if the plan has something that this version doesn't know."""
+    if p and p.unknown:
+        raise Newer("This replication was saved by a newer version of pg2lake, so this version can only show it. If pg2lake was updated, "
+                    f"restart this process or page; otherwise update it. New in the saved settings: {', '.join(p.unknown)}")
 
 
 def save(warehouse: Path, p: Pipeline) -> None:
     """Save the pipeline, replacing the previous state."""
+    refuse_newer(p)
     with _connect(warehouse) as con:
         con.execute("INSERT OR REPLACE INTO cdc VALUES (1, ?)", (json.dumps(asdict(p)),))
 
@@ -137,10 +158,12 @@ def delete(warehouse: Path) -> None:
 @contextmanager
 def lock(warehouse: Path, wait_s: float = 0):
     """Only one process may change replicated tables. SQLite's own file lock, so it also works on
-    Windows and is released if the process dies. Busy is raised if it isn't free within `wait_s`."""
+    Windows and is released if the process dies. Busy is raised if it isn't free within `wait_s`, and Newer if this version
+    can't go on with the plan."""
     warehouse.mkdir(parents=True, exist_ok=True)
     with exclusive(warehouse / "cdc.lock", "Another pg2lake process is changing the replicated tables in "
                                             f"{warehouse}; try again when it has finished", wait_s):
+        refuse_newer(load(warehouse))
         yield
 
 

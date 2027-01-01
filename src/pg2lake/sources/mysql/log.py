@@ -25,6 +25,7 @@ __all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_
 LOCK_WAIT_S = 5
 SAVES_LOG = True
 LOGS_ALL_CHANGES = False                     # not those that foreign keys make, before 9.6
+CAN_HIDE_CHANGES = True                      # with SET sql_log_bin = 0: see hidden.py
 READY_MADE_PUBLICATION = False
 TEXTS = LogTexts(
     log="binlog",
@@ -66,7 +67,7 @@ def connect(settings):
         try:
             conn = held.enter_context(replication.connect(settings))
         except pymysql.err.OperationalError as error:
-            if error.args[0] in collector.ONLY_A_PERSON:
+            if error.args[0] in replication.ONLY_A_PERSON:
                 raise collector.NeedsHelp(f"MySQL doesn't let pg2lake in: {error.args[-1]}") from None
             raise
         yield conn

@@ -42,6 +42,7 @@ stay at the top.
 | `sources/mysql/collector.py` | Saves the changes of the replicated tables as soon as MySQL logs them, because MySQL deletes its log by age. Finds every gap, connects again by itself, keeps to a disk limit, and says what the user should know. `cdc run` keeps one going all the time, also after applying failed; other commands start one if none is running |
 | `sources/mysql/spool.py` | The files the log is saved in until it is applied (`warehouse/cdc-spool/`), and where to go on after a crash |
 | `sources/mysql/cascades.py` | Which foreign keys change child tables without a trace in MySQL's log, and which logged changes set them off |
+| `sources/mysql/hidden.py` | Sessions that turn MySQL's logging off (`sql_log_bin = 0`): the check at setup, and the look every second while replication runs, or every 5 minutes for a login that may have only few connections |
 | `sources/mysql/messages.py` | The saved log as the messages of `sources/changes.py` |
 | `sources/mysql/statements.py` | What an SQL statement in the log does to the replicated tables: nothing, `TRUNCATE`, or something that stops replication |
 | `storage/folders.py` | Checks for folders a user chooses. |

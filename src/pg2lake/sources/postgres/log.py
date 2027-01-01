@@ -22,6 +22,7 @@ __all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "conver
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it
 LOGS_ALL_CHANGES = True
+CAN_HIDE_CHANGES = False
 READY_MADE_PUBLICATION = True
 TEXTS = LogTexts(
     log="WAL",

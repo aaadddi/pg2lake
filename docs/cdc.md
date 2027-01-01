@@ -309,7 +309,7 @@ every `--every`. The first copy does that too, while it runs.
   always stay free. When it is full, saving waits until changes were applied. Nothing that wasn't applied is deleted. A transaction can
   exceed the limit by some MB before that is noticed.
 - **`cdc status`** shows the space used and the warnings: MySQL can't be reached, little room, a log that may be deleted soon, changed settings, and
-  sessions with logging turned off (`sql_log_bin`).
+  [sessions with logging turned off](#changes-that-mysql-doesnt-log).
 - **Lost changes stop replication.** The copy stays readable as it was. pg2lake never copies the tables again by itself after that, because it loads the
   database: [copy them again](#copying-the-tables-again) when it suits you.
 - **What else stops it:** `ALTER TABLE` that changes columns or the primary key ([#68](https://github.com/aaadddi/pg2lake/issues/68)), `RENAME`, `DROP`, writes in statement format, a
@@ -317,6 +317,34 @@ every `--every`. The first copy does that too, while it runs.
 - **The saved changes are rows of your tables, not encrypted.** Only your own account can read the files.
 
 Problems for each version of MySQL are in [the report](https://github.com/aaadddi/pg2lake/issues/71).
+
+### Changes that MySQL doesn't log
+
+An administrator can turn logging off for their own session with `SET sql_log_bin = 0`. What they change then is in the tables, but not in the
+log, so the copy doesn't get it. pg2lake can't repair that, but it looks for such sessions and warns:
+
+| It looks at | How often | What it sees |
+|---|---|---|
+| open sessions | every second; `--watch-sessions-every 10s` changes that, with `init` or `set` | who has logging turned off now, however they did it |
+| MySQL's statistics of statements | when it connects, then every 5 minutes | that a session did it, also if it is closed by now |
+
+- **The warning** is in `cdc run`, `cdc status` and on the Replication page. It comes when such a session is first seen and when it is gone, for new ones at most
+  every 5 minutes. Replication goes on. `pg2lake verify` shows whether the copy misses anything; if so, [copy the tables again](#copying-the-tables-again).
+- **pg2lake also says when it can't see enough**: the statistics are turned off or full, keep too little of each statement, or its login may not read them. The warning has the command
+  that helps. A setting changed with `UPDATE performance_schema...` is back to its old value after a restart of MySQL, unless it is also changed in MySQL's configuration.
+- **It also says when looking fails** for more than a minute, with the reason. It keeps trying, and replication goes on.
+- **Connections:** if the login may have fewer than 8 at once (`MAX_USER_CONNECTIONS`), pg2lake doesn't keep one open for this. It then looks for open sessions only every
+  5 minutes, on a connection that it opens for a moment anyway, and says so. Measured on MySQL 8.0 and 8.4 for one replication: the first copy needed up to 5
+  connections, a running replication 3, and `verify` during it 6.
+- **The times** in the warning are by this computer's clock, also if MySQL's differs.
+- **What it can miss:** a session that is open for less than the interval, if it ran the `SET` in a stored procedure or a prepared statement, because
+  the statistics don't show those. And all that happened while nothing ran here, if MySQL was restarted or its statistics were emptied since. Only `verify` finds everything.
+- **The load:** one more connection, and one small query each time. On MySQL 8.4 it took 0.3 ms with a few sessions, 7 ms with 300 and 12 ms with 500.
+
+### After an update of pg2lake
+
+Restart `cdc run` and the interface. One that is still running the older version can show a replication whose settings a newer version saved, but it
+refuses to run or change it, because it would lose what it doesn't know. The same holds if you go back to an older version. (Versions before this rule fail with an error instead.)
 
 ### Tables changed by foreign keys
 
