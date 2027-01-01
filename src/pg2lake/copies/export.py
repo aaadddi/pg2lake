@@ -16,14 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import sources
-from ..connection.config import Settings, source_id
+from ..connection.config import Settings, redact, source_id
 from ..connection.connections import connection_id
 from ..connection.duck import connect_with_source
 from ..doctor.health import parse_size
 from ..storage import s3, s3_copies
 from ..storage.folders import create_folder
 from ..verify.fingerprint import Tap
-from . import catalog, destination, formats
+from . import catalog, destination, formats, layout
 from .destination import check_unused, choose_folder
 
 TRANSFORMS = {
@@ -54,6 +54,10 @@ class ExportResult:
     metadata_bytes: int = 0
     file_sizes: list[int] = field(default_factory=list)
     conversions: dict[str, str] = field(default_factory=dict)   # column -> how its type was changed
+    layout_note: str = ""                                       # what happened to a layout the doctor had repaired
+    registered: list[str] = field(default_factory=list)         # table formats registered again over the new files
+    not_registered: dict[str, str] = field(default_factory=dict)   # those where that failed -> why
+    left_as_is: list[str] = field(default_factory=list)         # those that can't be made from a copy in S3
 
 
 def _quote(name: str) -> str:
@@ -120,9 +124,9 @@ def export_table(
     settings: Settings,
     table: str,
     fmt: str = "parquet",
-    target_file_size: str = "256MB",
+    target_file_size: str | None = None,
     partition_by: str | None = None,
-    transform: str = "month",
+    transform: str | None = None,
     sort_by: list[str] | None = None,
     folder: str = "",
 ) -> ExportResult:
@@ -133,29 +137,45 @@ def export_table(
     written; the same numbers go into the pg2lake catalog. `folder` is where to keep the copy
     (destination.py), on this computer or in S3; a copy already kept elsewhere is left there, but
     no longer used.
+
+    Without a choice, the layout is the one the doctor gave the table, or the default (layout.py). Iceberg and Delta tables
+    made from the previous Parquet copy are registered again. If that fails, the new copy stays and the result says why.
     """
     formats.get_format(fmt)
     if "/" in table or "\\" in table or '"' in table or table.startswith("."):
         raise ValueError(f"Can't convert {table!r}: the table name becomes a folder name")
     src_types = dict(sources.columns(settings, table))
     cols = list(src_types)
-    for c in [partition_by, *(sort_by or [])]:
+    chosen = layout.choose(settings, table, fmt, cols, target_file_size, partition_by, transform, sort_by)
+    for c in [chosen.partition_by, *(chosen.sort_by or [])]:
         if c and c not in cols:
             raise ValueError(f"Column {c!r} not in {table}. Columns: {', '.join(cols)}")
-    if transform not in TRANSFORMS:
+    if chosen.transform not in TRANSFORMS:
         raise ValueError(f"transform must be one of {', '.join(TRANSFORMS)}")
 
+    from . import tableformats
+
+    registered = tableformats.registered(settings, table) if fmt == "parquet" else []      # converting removes Delta's log
     claimed = catalog.claim(settings.warehouse, source_id(settings), connection_id(settings))
     try:
-        return _convert(settings, table, src_types, fmt, target_file_size, partition_by, transform, sort_by, folder)
+        result = _convert(settings, table, src_types, fmt, chosen, folder)
     except BaseException:
         if claimed:
             catalog.release(settings.warehouse)
         raise
+    if s3.is_s3(result.dest):
+        result.left_as_is, registered = registered, []
+    for table_format in registered:
+        try:
+            tableformats.register(settings, table, table_format)
+            result.registered.append(table_format)
+        except Exception as error:                 # the copy itself is fine
+            result.not_registered[table_format] = redact(str(error), settings.dsn, settings.kind)
+    return result
 
 
-def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str, target_file_size: str,
-             partition_by: str | None, transform: str, sort_by: list[str] | None, folder: str) -> ExportResult:
+def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str, chosen: layout.Layout,
+             folder: str) -> ExportResult:
     """Do what export_table describes, for options that are known to be right."""
     root = choose_folder(settings, table, fmt, folder)
     in_s3 = s3.is_s3(root)
@@ -172,7 +192,7 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
     with tempfile.TemporaryDirectory(prefix=".s3-", dir=settings.warehouse) as tmp:
         written = formats.location(Path(tmp), fmt, table) if in_s3 else dest
         with formats.storable(table, formats.get_format(fmt).label):
-            rows, notes, fingerprint, seconds = _write(settings, src, src_types, written, fmt, target_file_size, partition_by, transform, sort_by)
+            rows, notes, fingerprint, seconds = _write(settings, src, src_types, written, fmt, chosen)
         m = formats.measure(fmt, written)
         files, replaced = {}, []
         if in_s3:
@@ -183,8 +203,9 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
     stats = sources.table_stats(settings, table)
     catalog.record(settings.warehouse, catalog.Conversion(
         source_table=table, format=fmt, location=str(dest),
-        options={"target_file_size": target_file_size, "sort_by": sort_by,
-                 "partition_by": partition_by, "transform": transform if partition_by else None,
+        options={"target_file_size": chosen.target_file_size, "sort_by": chosen.sort_by,
+                 "partition_by": chosen.partition_by, "transform": chosen.transform if chosen.partition_by else None,
+                 **({layout.REPAIRED: True} if chosen.repaired else {}),
                  "conversions": notes, "fingerprint": fingerprint,
                  **({"folder": str(root)} if root != settings.out_dir else {}),
                  **({"files": files} if in_s3 else {})},
@@ -199,22 +220,22 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
         files=m["data_files"], bytes=m["data_bytes"], seconds=seconds,
         pg_total_bytes=stats["total_bytes"], pg_table_bytes=stats["table_bytes"],
         metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"],
-        file_sizes=m["file_sizes"], conversions=notes,
+        file_sizes=m["file_sizes"], conversions=notes, layout_note=chosen.note,
     )
 
 
-def _write(settings: Settings, src: str, src_types: dict[str, str], dest: Path, fmt: str, target_file_size: str,
-           partition_by: str | None, transform: str, sort_by: list[str] | None) -> tuple[int, dict[str, str], dict, float]:
+def _write(settings: Settings, src: str, src_types: dict[str, str], dest: Path, fmt: str,
+           chosen: layout.Layout) -> tuple[int, dict[str, str], dict, float]:
     """Read the table and write it to a local folder. Returns (rows, how column types were changed, the fingerprint of
     what was written, seconds)."""
     con = connect_with_source(settings)
     try:
         convert, notes = portable_columns(con, src, src_types)
-        tap = Tap(con, f"({source_query(src, None, transform, None, convert)})")
-        query = source_query(tap.relation, partition_by, transform, sort_by)
+        tap = Tap(con, f"({source_query(src, None, "", None, convert)})")
+        query = source_query(tap.relation, chosen.partition_by, chosen.transform, chosen.sort_by)
         start = time.perf_counter()
-        rows = formats.write(con, query, fmt, dest, parse_size(target_file_size),
-                             partition_col=PART_COL if partition_by else None)
+        rows = formats.write(con, query, fmt, dest, parse_size(chosen.target_file_size),
+                             partition_col=PART_COL if chosen.partition_by else None)
         return rows, notes, tap.result(), time.perf_counter() - start
     finally:
         con.close()

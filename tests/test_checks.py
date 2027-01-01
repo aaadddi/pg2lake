@@ -45,10 +45,11 @@ def test_a_new_copy_was_not_checked_yet(lake):  # noqa: F811
     now = checks.newest(lake, "t", ["parquet", "iceberg", "clickhouse:parquet"])
     assert [now[k] and now[k].status for k in now] == [MATCHED, MATCHED, None]
     export_table(lake, "t")
-    now = checks.newest(lake, "t", ["parquet", "iceberg"])
-    assert now["parquet"] is None and now["iceberg"]            # Iceberg still has its old registration
+    assert checks.newest(lake, "t", ["parquet", "iceberg"]) == {"parquet": None, "iceberg": None}   # registered again too
+    verify(lake)
     tableformats.register(lake, "t", "iceberg")
-    assert checks.newest(lake, "t", ["iceberg"]) == {"iceberg": None}
+    now = checks.newest(lake, "t", ["parquet", "iceberg"])
+    assert now["parquet"] and now["iceberg"] is None
 
 
 def test_the_newest_result_of_each_copy_counts(lake):  # noqa: F811

@@ -6,10 +6,12 @@ import streamlit as st
 
 from ... import sources
 from ...connection.config import Settings, redact
+from ...copies import layout
 from ...copies.catalog import is_s3
 from ...copies.destination import check_unused, formats_for, last_folder, resolve
 from ...copies.export import export_table
 from ...copies.formats import FORMATS, writable
+from ...copies.tableformats import TABLE_FORMATS
 from ...formatting import counted, human
 from ..parts.folder_picker import folder_input
 from ..parts.s3_login import s3_login
@@ -26,8 +28,13 @@ def render(settings: Settings, source_tables: list[str]) -> bool:
     formats = right.multiselect("Formats", writable(), default=writable(), format_func=lambda f: FORMATS[f].label)
     folder = _folder(settings, tables, formats)
     left, right = st.columns(2)
-    size = left.text_input("Target file size", "256MB")
+    size = left.text_input("Target file size", "", placeholder="256MB")
     sort_by = right.text_input("Sort by (comma-separated columns, optional)", "")
+    for table in tables if "parquet" in formats else []:
+        columns = [c for c, _ in sources.columns(settings, table)]
+        wanted = [c.strip() for c in sort_by.split(",") if c.strip() in columns] or None
+        if note := layout.choose(settings, table, "parquet", columns, size.strip() or None, sort_by=wanted).note:
+            st.caption(f"`{table}` in Parquet {note}.")
     ready = bool(tables and formats and folder)
     if not st.button("Convert", type="primary", disabled=not ready, key="convert_start"):
         return False
@@ -68,9 +75,15 @@ def _convert(settings: Settings, jobs: list[tuple[str, str]], folder: Path | str
         try:
             columns = {c for c, _ in sources.columns(settings, table)}
             sort_columns = [c.strip() for c in sort_by.split(",") if c.strip() in columns] or None
-            made = export_table(settings, table, fmt=fmt, target_file_size=size, sort_by=sort_columns, folder=str(folder))
+            made = export_table(settings, table, fmt=fmt, target_file_size=size.strip() or None, sort_by=sort_columns, folder=str(folder))
             st.write(f"✓ {table} → {label}: {made.rows:,} rows, {counted(made.files, 'file')}, {human(made.bytes)} "
-                     f"in {made.seconds:.1f}s")
+                     f"in {made.seconds:.1f}s"
+                     + (f". Registered {' and '.join(TABLE_FORMATS[t] for t in made.registered)} again" if made.registered else ""))
+            if made.left_as_is:
+                st.caption(f"{' and '.join(TABLE_FORMATS[t] for t in made.left_as_is)} can't be made from a copy in S3 yet, so "
+                           "they weren't updated.")
+            for table_format, why in made.not_registered.items():
+                st.error(f"{table} couldn't be registered as {TABLE_FORMATS[table_format]} again: {why}")
         except Exception as error:
             st.error(f"{table} → {label}: {redact(str(error), settings.dsn, settings.kind)}")
     bar.empty()

@@ -95,11 +95,15 @@ class Lake:
     # ---- copies
 
     def convert(self, tables: str | list[str] | None = None, formats: str | list[str] = "parquet", *,
-                target_file_size: str = "256MB", partition_by: str | None = None, transform: str = "month",
+                target_file_size: str | None = None, partition_by: str | None = None, transform: str | None = None,
                 sort_by: str | list[str] | None = None, folder: str = "") -> list[dict]:
         """Copy tables (default: all) into file formats ("all", "parquet,orc" or a list). `folder` is where to
         keep the copies: a full path or "s3://bucket/folder", by default where they are now, or the project's out folder.
-        "all" leaves out formats that can't be kept in S3."""
+        "all" leaves out formats that can't be kept in S3.
+
+        Files are 256MB and partitions monthly unless you say otherwise. Without partition_by and sort_by, a Parquet copy keeps
+        the layout the doctor gave its Iceberg table; "none" asks for no partitions or no sorting. Iceberg and Delta tables made
+        from the previous Parquet copy are registered again: see "registered" and "not_registered" in the result."""
         from dataclasses import asdict
 
         from .copies.destination import formats_for
@@ -119,14 +123,16 @@ class Lake:
         self.close()   # engines hold views over the previous copies
         return out
 
-    def register(self, tables: str | list[str] | None = None, table_formats: str | list[str] = "all") -> list[dict]:
-        """Make Iceberg and/or Delta tables over the Parquet copies (metadata only, no data copied)."""
+    def register(self, tables: str | list[str] | None = None, table_formats: str | list[str] = "all", *,
+                 replace: bool = False) -> list[dict]:
+        """Make Iceberg and/or Delta tables over the Parquet copies (metadata only, no data copied). An up-to-date Iceberg
+        table that the doctor repaired is kept ("kept" in the result), unless `replace` is set."""
         from dataclasses import asdict
 
         from .copies.tableformats import parse_registrable, register
 
         tfs = parse_registrable(table_formats if isinstance(table_formats, str) else ",".join(table_formats))
-        out = [asdict(register(self.settings, t, tf)) for t in self._targets(tables) for tf in tfs]
+        out = [asdict(register(self.settings, t, tf, replace)) for t in self._targets(tables) for tf in tfs]
         self.close()
         return out
 
