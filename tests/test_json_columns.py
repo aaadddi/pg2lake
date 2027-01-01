@@ -14,10 +14,9 @@ import pyarrow.parquet as pq
 import pytest
 
 import pg2lake
-from pg2lake.connection.config import Settings
+from pg2lake.connection.config import Settings, make_settings
 from pg2lake.copies import catalog, formats, lakehouse, tableformats
 from pg2lake.copies.export import portable_columns, source_query
-from pg2lake.sources.mysql import source as mysql
 
 PG, MYSQL = os.environ.get("PG2LAKE_TEST_PG"), os.environ.get("PG2LAKE_TEST_MYSQL")
 NAME = f"pg2lake_json_{os.getpid()}"
@@ -86,11 +85,10 @@ def test_postgres(tmp_path):
 @pytest.mark.skipif(not MYSQL, reason="set PG2LAKE_TEST_MYSQL to a disposable MySQL")
 def test_mysql(tmp_path):
     """MySQL shows a JSON value in its own way, and MariaDB as it was written. 1e400 is left out: too large for MySQL."""
-    pymysql = pytest.importorskip("pymysql")
-    login = mysql._parse(MYSQL)
-    con = pymysql.connect(host=login["host"], port=int(login.get("port", mysql.DEFAULT_PORT)), user=login["user"],
-                          password=login.get("password", ""), autocommit=True, charset="utf8mb4")
-    with con, con.cursor() as cursor:
+    pytest.importorskip("pymysql")
+    from pg2lake.sources.mysql import replication
+
+    with replication.connect(make_settings(MYSQL, schema=NAME, kind="mysql", home=tmp_path)) as con, con.cursor() as cursor:
         cursor.execute(f"CREATE DATABASE {NAME}")
         try:
             cursor.execute(f"CREATE TABLE {NAME}.t (id INT PRIMARY KEY, j JSON)")
