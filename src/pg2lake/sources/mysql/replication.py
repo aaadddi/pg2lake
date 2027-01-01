@@ -117,9 +117,9 @@ def _check_reading(conn, schema: str, tables: list[str]) -> Check:
 
 
 def _why_unreadable(conn, schema: str, table: str) -> str:
-    """What MySQL says when this user reads a table, "" if it may."""
+    """What MySQL says when this user reads a whole table, "" if it may. It can have the right for only some columns."""
     try:
-        _rows(conn, f"SELECT 1 FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
+        _rows(conn, f"SELECT * FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
     except pymysql.err.MySQLError as error:
         return str(error.args[-1])
     return ""

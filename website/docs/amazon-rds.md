@@ -138,22 +138,18 @@ The user from step 3 needs two things before it can sign in with a token:
 
 1. The role `rds_iam`. Afterwards it [can't sign in with its password any more](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.html), so only do this if you want tokens:
 
-    ```sql
-    GRANT rds_iam TO pg2lake;
-    ```
+        GRANT rds_iam TO pg2lake;
 
 2. An [IAM policy](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.IAMPolicy.html) for whoever creates the token. It allows `rds-db:connect` on this user. `RESOURCE-ID` is the database's resource ID on the **Configuration** tab, not its name:
 
-    ```json
-    {
-      "Version": "2012-10-17",
-      "Statement": [{
-        "Effect": "Allow",
-        "Action": "rds-db:connect",
-        "Resource": "arn:aws:rds-db:REGION:ACCOUNT-ID:dbuser:RESOURCE-ID/pg2lake"
-      }]
-    }
-    ```
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Action": "rds-db:connect",
+            "Resource": "arn:aws:rds-db:REGION:ACCOUNT-ID:dbuser:RESOURCE-ID/pg2lake"
+          }]
+        }
 
 Then create the token with `--username pg2lake`, and use `pg2lake` in the URL.
 

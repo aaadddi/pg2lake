@@ -265,11 +265,12 @@ def list_tables(settings) -> list[str]:
 
 
 def unreadable(settings, tables: list[str]) -> list[str]:
-    """Those that this user may not read. MySQL also lists tables on which a user has another right, such as INSERT."""
+    """Those that this user may not read. MySQL also lists tables on which a user has another right, such as INSERT,
+    or SELECT on only some columns: that is why all columns are asked for."""
     out, schema = [], settings.schema.replace("`", "``")
     with connect(settings) as con:
         for t in tables:
-            query = f"SELECT 1 FROM `{schema}`.`{t.replace('`', '``')}` LIMIT 0"
+            query = f"SELECT * FROM `{schema}`.`{t.replace('`', '``')}` LIMIT 0"
             try:
                 con.execute("SELECT * FROM mysql_query('src', ?)", [query]).fetchall()
             except duckdb.Error as error:

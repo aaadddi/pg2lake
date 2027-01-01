@@ -5,6 +5,7 @@ The tests with a server need the ones of test_cdc_postgres.py and test_mysql_set
 
 import os
 import socket
+import threading
 import time
 import uuid
 
@@ -67,6 +68,43 @@ def test_a_server_that_accepts_and_then_says_nothing(monkeypatch):
         began = time.monotonic()
         report = check_connection(make_settings(f"mysql://me@127.0.0.1:{silent.getsockname()[1]}/x", PW, "x", kind="mysql"))
     assert time.monotonic() - began < 10 and not report.can_copy
+
+
+def test_postgres_that_says_nothing_after_the_login(monkeypatch):
+    """libpq's own time limit ends with the login."""
+    from pg2lake.sources import connection_check
+
+    def serve():
+        """Let one client in, and never answer its first query."""
+        client = server.accept()[0]
+        while int.from_bytes(client.recv(1024)[4:8], "big") != 3 << 16:          # it asks for encryption first
+            client.sendall(b"N")
+        client.sendall(b"R\0\0\0\x08\0\0\0\0" + b"Z\0\0\0\x05I")                  # signed in, ready
+        while client.recv(1024):
+            pass
+        client.close()
+
+    monkeypatch.setattr(connection_check, "SILENCE_S", 1)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(target=serve, daemon=True).start()
+        began = time.monotonic()
+        report = check_connection(make_settings(f"postgresql://me@127.0.0.1:{server.getsockname()[1]}/x", PW, "public"))
+    assert time.monotonic() - began < 10 and not report.can_copy
+    assert "the server said nothing for 1 s" in report.of(LOGIN)[0].detail
+
+
+@needs_postgres
+def test_a_slow_answer_is_not_silence_without_a_limit(postgres):
+    """Only a limit that was asked for ends a statement, and answers in time are left alone."""
+    from pg2lake.sources.postgres import replication
+
+    settings = postgres[1]
+    with replication.connect(settings) as conn:
+        assert conn.execute("SELECT 1 FROM pg_sleep(1.5)").fetchone() == (1,)
+    with replication.connect(settings, 1) as conn:
+        assert conn.execute("SELECT count(*) FROM generate_series(1, 1000)").fetchone() == (1000,)
+        with pytest.raises(psycopg.OperationalError, match="said nothing for 1 s"):
+            conn.execute("SELECT pg_sleep(5)")
 
 
 def test_an_account_with_a_quote_in_its_name(monkeypatch):
@@ -244,6 +282,9 @@ def test_mysql_step_by_step(mysql):
     run(f"GRANT INSERT ON {name}.b TO {name}")                       # makes the table visible, but not its rows
     part = check_connection(settings)
     assert part.can_copy and part.tables == 1 and part.unreadable == ["b"]
+    run(f"GRANT SELECT (v) ON {name}.b TO {name}")
+    run(f"ALTER TABLE {name}.b ADD COLUMN secret INT")               # one column isn't enough for a copy
+    assert check_connection(settings).unreadable == ["b"]
     run(f"REVOKE SELECT ON {name}.a FROM {name}")
     run(f"GRANT INSERT ON {name}.a TO {name}")
     none = check_connection(settings)
@@ -269,6 +310,8 @@ def test_mysql_reading_without_the_package_for_replication(mysql, monkeypatch):
     run, settings, name = mysql
     monkeypatch.setattr(logs, "of", missing)
     run(f"GRANT INSERT ON {name}.* TO {name}")
+    run(f"ALTER TABLE {name}.b ADD COLUMN secret INT")
+    run(f"GRANT SELECT (v) ON {name}.b TO {name}")
     none = check_connection(settings)
     assert not none.can_copy and none.of(TABLES)[0].detail == "can't read a, b" and not none.empty
     run(f"GRANT SELECT ON {name}.a TO {name}")
