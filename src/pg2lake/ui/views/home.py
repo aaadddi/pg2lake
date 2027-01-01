@@ -1,7 +1,7 @@
 """The interface's home page: the connections, and making a new one.
 
   render       the list with each connection's state, and "New connection" in a popup: type, then details. Above it, the
-               replications that were interrupted (recovery.py)
+               replications that were interrupted (recovery.py), and a reminder of those that don't run (paused.py)
   open_/close  enter a connection (its Settings go in st.session_state.settings) and leave it again
 
 Passwords stay in this browser session. The list itself is saved without them (connections.py).
@@ -32,7 +32,7 @@ from ...formatting import plain
 from ...sources import logs
 from ..parts import connection_test
 from ..parts.utils import table_with_button
-from . import recovery
+from . import paused, recovery, replication_stop
 
 ICONS = {"postgres": "🐘", "mysql": "🐬"}
 PLANNED = {"MongoDB": "🍃", "Oracle": "🏛️", "Snowflake": "❄️", "BigQuery": "🔎"}     # shown, but not built yet
@@ -44,12 +44,15 @@ PROBE_TTL = 20               # and for how long an answer is believed
 
 # ---------------------------------------------------------------- entering and leaving a connection
 
-def open_(settings: Settings, name: str, stay: bool = False) -> None:
-    """Enter a connection: every page now works on it. `stay`: on the page that is open, instead of Overview."""
+def open_(settings: Settings, name: str, stay: bool = False, end: str | None = None) -> None:
+    """Enter a connection: every page now works on it. `stay`: on the page that is open, instead of Overview. `end`: on the Replication
+    page, with the question whether to end this replication."""
     _forget()
     st.session_state.settings, st.session_state.connection_name = settings, name
     st.session_state.lake_generation = st.session_state.get("lake_generation", 0) + 1
     st.session_state.just_opened = not stay  # Overview, whatever address the browser is at
+    if end:
+        replication_stop.ask(end, replication_stop.END)
     st.rerun()
 
 
@@ -88,24 +91,40 @@ def _copied(settings: Settings) -> int:
 def _probe(settings: Settings) -> tuple[bool, str]:
     """(reachable, "12 tables" or why not)."""
     try:
-        if settings.kind == "postgres" and "connect_timeout" not in settings.dsn:
-            settings = replace(settings, dsn=f"{settings.dsn} connect_timeout={PROBE_SECONDS - 1}")
-        n = len(sources.list_tables(settings))
+        n = len(sources.list_tables(_impatient(settings)))
         return True, f"{n} table{'s' if n != 1 else ''}"
     except Exception as e:
         return False, redact(str(e), settings.dsn, settings.kind)
 
 
+def _held(settings: Settings) -> dict[str, int]:
+    """{replication: how much log the database keeps for it}. Empty if it can't be asked. Gives up by itself: the page stops waiting,
+    but that doesn't end the question."""
+    found, _ = replications.listing(_impatient(settings), PROBE_SECONDS)
+    return {r.name: r.held_bytes for r in found if r.held_bytes}
+
+
+def _impatient(settings: Settings) -> Settings:
+    """The same settings, for a question that gives up before the page does."""
+    return sources.impatient(settings, PROBE_SECONDS - 1)
+
+
 def _probe_all(items: dict[str, Settings]) -> dict[str, tuple[bool, str]]:
-    """Ask every database at once, so one that doesn't answer can't hold up the page."""
-    seen = st.session_state.setdefault("probes", {})
+    """Whether each database answers."""
+    return _ask_all(items, _probe, "probes", (False, "No answer"))
+
+
+def _ask_all(items: dict[str, Settings], question, key: str, no_answer) -> dict:
+    """{id: question(settings)}. Asks every database at once, so one that doesn't answer can't hold up the page. Answers are kept for a
+    while in st.session_state[key]."""
+    seen = st.session_state.setdefault(key, {})
     todo = {i: s for i, s in items.items() if i not in seen or time.time() - seen[i][0] > PROBE_TTL}
     if todo:
         pool = ThreadPoolExecutor(len(todo))
-        jobs = {i: pool.submit(_probe, s) for i, s in todo.items()}
+        jobs = {i: pool.submit(question, s) for i, s in todo.items()}
         wait(jobs.values(), timeout=PROBE_SECONDS)
         for i, j in jobs.items():
-            seen[i] = (time.time(), j.result() if j.done() else (False, "No answer"))
+            seen[i] = (time.time(), j.result() if j.done() and not j.exception() else no_answer)
         pool.shutdown(wait=False)
     return {i: seen[i][1] for i in items}
 
@@ -173,8 +192,10 @@ def _list() -> None:
     if message := st.session_state.pop("home_message", None):
         st.success(message)
     passwords = st.session_state.passwords
-    recovery.render(shown | {i: (c.name, c.settings(passwords.get(i)), c.needs_password and i not in passwords)
-                             for i, c in saved.items() if c.archived}, _probe)
+    everything = shown | {i: (c.name, c.settings(passwords.get(i)), c.needs_password and i not in passwords)
+                          for i, c in saved.items() if c.archived}
+    recovery.render(everything, _probe)
+    _remind(everything, shown)
     if not shown:
         with st.container(border=True, horizontal_alignment="center"):
             st.subheader("No connections yet")
@@ -202,6 +223,22 @@ def _list() -> None:
     _archive([c for c in saved.values() if c.archived])
 
 
+def _remind(connections_: dict[str, tuple[str, Settings, bool]], shown: dict) -> None:
+    """The replications that don't run, also of archived connections (those not in `shown`), whose databases aren't contacted."""
+    rows = recovery.paused_rows(connections_)
+    ask = {r.connection: r.settings for r in rows if r.connection in shown and not r.locked}
+
+    def end(r: recovery.Row) -> None:
+        """Open its Replication page with the question."""
+        name = connections_[r.connection][0]
+        if r.locked:
+            ask_password(r.connection, name, r.settings, end=r.found.name)
+        else:
+            open_(r.settings, name, end=r.found.name)
+
+    paused.render(rows, _ask_all(ask, _held, "held_logs", {}) if ask else {}, end)
+
+
 def _table_row(name: str, settings: Settings, answer: tuple[bool, str] | None) -> dict:
     """One connection as a table row. `answer` is None if its password is needed."""
     status = "Password needed" if answer is None else "Connected" if answer[0] else "Not reachable"
@@ -210,8 +247,8 @@ def _table_row(name: str, settings: Settings, answer: tuple[bool, str] | None) -
             "copied": _copied(settings), "replicated": len(replicated(settings))}
 
 
-def ask_password(i: str, name: str, settings: Settings, stay: bool = False) -> None:
-    """Ask for the password of a saved connection, then open it, on the same page if `stay`."""
+def ask_password(i: str, name: str, settings: Settings, stay: bool = False, end: str | None = None) -> None:
+    """Ask for the password of a saved connection, then open it. `stay` and `end` are those of open_()."""
     @st.dialog(f"Open {name}")
     def ask() -> None:
         """The dialog's contents."""
@@ -219,7 +256,7 @@ def ask_password(i: str, name: str, settings: Settings, stay: bool = False) -> N
             password = st.text_input("Password", type="password", key=f"password_{i}",
                                      help="Kept in this browser session only.")
             if st.form_submit_button("Open", type="primary"):
-                _unlock(i, name, settings, password, stay)
+                _unlock(i, name, settings, password, stay, end)
 
     ask()
 
@@ -273,7 +310,7 @@ def _archive(archived: list[connections.Connection]) -> None:
         st.rerun()
 
 
-def _unlock(i: str, name: str, settings: Settings, password: str, stay: bool = False) -> None:
+def _unlock(i: str, name: str, settings: Settings, password: str, stay: bool = False, end: str | None = None) -> None:
     """Open a connection with the password just typed, if the database accepts it."""
     ready = make_settings(settings.dsn, password or None, settings.schema, settings.home, settings.kind)
     ok, why = _probe(ready)
@@ -282,7 +319,7 @@ def _unlock(i: str, name: str, settings: Settings, password: str, stay: bool = F
         return
     st.session_state.passwords[i] = password
     st.session_state.get("probes", {}).pop(i, None)
-    open_(ready, name, stay)
+    open_(ready, name, stay, end)
 
 
 def _pick_type() -> None:

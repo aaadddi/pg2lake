@@ -8,6 +8,7 @@ partition-aware byte sizes that DuckDB's postgres_scanner doesn't expose.
 
 import re
 from contextlib import contextmanager
+from dataclasses import replace
 from urllib.parse import quote, urlencode
 
 import duckdb
@@ -18,6 +19,13 @@ from ..column import Column
 
 LABEL = "Postgres"
 DEFAULT_PORT = 5432
+
+
+def impatient(settings, seconds: int):
+    """The same settings, for a question that gives up if the server doesn't let us in within `seconds`. One that the user set stays."""
+    if "connect_timeout" in conninfo_to_dict(settings.dsn):          # not by looking in the text: a password can contain anything
+        return settings
+    return replace(settings, dsn=f"{settings.dsn} connect_timeout={seconds}")
 
 
 def build_dsn(url: str, password: str | None = None) -> str:
@@ -109,10 +117,14 @@ def connect(settings, read_only: bool = True, timeout_s: int = 120):
 
 def list_schemas(settings) -> list[str]:
     """Schemas that hold at least one table this user can see (no system schemas), sorted."""
-    with connect(settings) as conn, conn.cursor() as cur:
-        cur.execute("SELECT DISTINCT table_schema FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
-                    "AND table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1")
-        return [r[0] for r in cur.fetchall()]
+    with connect(settings) as conn:
+        return schemas(conn)
+
+
+def schemas(conn) -> list[str]:
+    """The same, on an open connection."""
+    return [r[0] for r in conn.execute("SELECT DISTINCT table_schema FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
+                                       "AND table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1")]
 
 
 def list_tables(settings) -> list[str]:

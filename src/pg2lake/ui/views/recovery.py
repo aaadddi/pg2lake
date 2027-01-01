@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import pandas as pd
 import streamlit as st
 
-from ...cdc.recovery import FAILED, LOST, Interrupted, Outcome, interrupted, recover
+from ...cdc.recovery import FAILED, LOST, Interrupted, Outcome, interrupted, paused, recover
 from ...connection import workspaces
 from ...connection.config import Settings, make_settings
 from ...formatting import counted, plain, time_ago
@@ -23,7 +23,7 @@ ASK, RESULTS, HIDDEN = "recovery_ask", "recovery_results", "recovery_hidden"    
 
 @dataclass(frozen=True, eq=False)
 class Row:
-    """An interrupted replication of the connection with this id. locked: its password has to be typed first."""
+    """An interrupted or paused replication of the connection with this id. locked: its password has to be typed first."""
     connection: str
     label: str
     settings: Settings
@@ -41,12 +41,14 @@ def render(connections: dict[str, tuple[str, Settings, bool]], probe: Callable[[
     replication goes on as well. `probe(settings)` says whether a database lets us in, and if not, why."""
     _show_results()
     hidden = st.session_state.get(HIDDEN, set())
-    rows = [r for r in _rows(connections) if r.id not in hidden]
-    if not rows:
-        st.session_state.pop(ASK, None)
-        return
-    if asked := [r for r in rows if r.id in st.session_state.get(ASK, {})]:
+    rows = [r for r in _rows(connections, interrupted) if r.id not in hidden]
+    waiting = st.session_state.get(ASK, {})
+    if asked := [r for r in rows + (paused_rows(connections) if waiting else []) if r.id in waiting]:
         _ask_passwords(asked, probe)
+    else:
+        st.session_state.pop(ASK, None)
+    if not rows:
+        return
     with st.container(border=True):
         st.subheader("1 replication was interrupted" if len(rows) == 1 else f"{len(rows)} replications were interrupted")
         st.caption("This computer or pg2lake stopped while they were running, so their copies are no longer kept up to date. Choose "
@@ -54,20 +56,30 @@ def render(connections: dict[str, tuple[str, Settings, bool]], probe: Callable[[
         chosen = _choose(rows)
         recover_button, later, _ = st.columns([2, 1, 3])
         if recover_button.button("Recover selected", type="primary", disabled=not chosen, key="recovery_start", width="stretch"):
-            if any(r.locked for r in chosen):
-                st.session_state[ASK] = {r.id: "" for r in chosen}
-            else:
-                _recover({r: r.settings for r in chosen})
+            start(chosen)
             st.rerun()
         if later.button("Not now", key="recovery_later", width="stretch", help="They are listed again the next time you open pg2lake."):
             st.session_state[HIDDEN] = hidden | {r.id for r in rows}
             st.rerun()
 
 
-def _rows(connections: dict[str, tuple[str, Settings, bool]]) -> list[Row]:
-    """Every interrupted replication. One that isn't the main one is shown with its name."""
+def start(rows: list[Row]) -> None:
+    """Go on with these, after asking for the passwords that are needed. The page has to be drawn again afterwards."""
+    if any(r.locked for r in rows):
+        st.session_state[ASK] = {r.id: "" for r in rows}
+    else:
+        _recover({r: r.settings for r in rows})
+
+
+def paused_rows(connections: dict[str, tuple[str, Settings, bool]]) -> list[Row]:
+    """Those that were stopped, for the reminder (paused.py)."""
+    return _rows(connections, paused)
+
+
+def _rows(connections: dict[str, tuple[str, Settings, bool]], find: Callable[[Settings], list[Interrupted]]) -> list[Row]:
+    """Every replication that `find` gives. One that isn't the main one is shown with its name."""
     return [Row(i, name if found.name == workspaces.MAIN else f"{name} · {found.name}", settings, locked, found)
-            for i, (name, settings, locked) in connections.items() for found in interrupted(settings)]
+            for i, (name, settings, locked) in connections.items() for found in find(settings)]
 
 
 def _choose(rows: list[Row]) -> list[Row]:

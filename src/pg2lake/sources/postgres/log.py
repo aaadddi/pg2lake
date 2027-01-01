@@ -16,8 +16,10 @@ from .checks import check, connection_failed, setup_sql, visible_tables
 from .pgoutput import decode as decode_message
 from .pgoutput import lsn_to_int, lsn_to_str
 from .replication import connect, converter, current_position, describe_table
+from .source import schemas
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "converter", "current_position", "describe_table", "setup_sql", "visible_tables"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "converter", "current_position", "describe_table", "schemas", "setup_sql",
+           "visible_tables"]
 
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it
@@ -36,7 +38,8 @@ TEXTS = LogTexts(
           "the whole last one, even if it is nearly empty: 64 MB on Amazon RDS.",
     kept="Log kept by Postgres",
     kept_help="Postgres keeps its log until every replication has read it. This is what the one furthest behind needs.",
-    stopped="Postgres keeps its log until you start it again.",
+    stopped="Postgres keeps its log until you start it again, which can fill its disk.",
+    ends="Postgres no longer keeps its log for this replication.",
     removes="Removes the publication and replication slot from Postgres.",
     keep="Otherwise Postgres keeps its log for it.",
     sends="Postgres sends the new values, and only the key of a deleted row. The old values shown in \"before\" come from the copy.",

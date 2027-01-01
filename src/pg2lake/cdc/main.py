@@ -261,6 +261,8 @@ class CDC:
             p.log_limit = log_limit or p.log_limit
             p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
             p.watch_sessions_s = watch_sessions_s or p.watch_sessions_s
+            if not again and not state.runner_active(s.warehouse):
+                state.clear_stop_request(s.warehouse)          # meant for the one that was here before: this one was never stopped
             try:
                 began = time.perf_counter()
                 if again:                             # whichever of the two plans a kill leaves, start_over can go on from it

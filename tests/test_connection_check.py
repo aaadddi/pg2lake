@@ -8,11 +8,13 @@ import socket
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from pg2lake import sources
 from pg2lake.connection import connections
 from pg2lake.connection.config import make_settings
 from pg2lake.sources import logs
@@ -70,10 +72,18 @@ def test_a_server_that_accepts_and_then_says_nothing(monkeypatch):
     assert time.monotonic() - began < 10 and not report.can_copy
 
 
-def test_postgres_that_says_nothing_after_the_login(monkeypatch):
-    """libpq's own time limit ends with the login."""
-    from pg2lake.sources import connection_check
+@pytest.mark.parametrize("url, limit", [
+    ("postgresql://me@db/x", "7"), ("postgresql://me:connect_timeout@db/x", "7"), ("postgresql://me@db/x?connect_timeout=3", "3")])
+def test_the_time_limit_for_connecting(url, limit):
+    """Only an option counts as one, not a password with that text."""
+    from pg2lake.sources.postgres.source import impatient
 
+    assert conninfo_to_dict(impatient(make_settings(url, None, "public"), 7).dsn)["connect_timeout"] == limit
+
+
+@contextmanager
+def silent_postgres():
+    """The address of a server that says nothing after the login."""
     def serve():
         """Let one client in, and never answer its first query."""
         client = server.accept()[0]
@@ -84,11 +94,19 @@ def test_postgres_that_says_nothing_after_the_login(monkeypatch):
             pass
         client.close()
 
-    monkeypatch.setattr(connection_check, "SILENCE_S", 1)
     with socket.create_server(("127.0.0.1", 0)) as server:
         threading.Thread(target=serve, daemon=True).start()
+        yield f"postgresql://me@127.0.0.1:{server.getsockname()[1]}/x"
+
+
+def test_postgres_that_says_nothing_after_the_login(monkeypatch):
+    """libpq's own time limit ends with the login."""
+    from pg2lake.sources import connection_check
+
+    monkeypatch.setattr(connection_check, "SILENCE_S", 1)
+    with silent_postgres() as url:
         began = time.monotonic()
-        report = check_connection(make_settings(f"postgresql://me@127.0.0.1:{server.getsockname()[1]}/x", PW, "public"))
+        report = check_connection(make_settings(url, PW, "public"))
     assert time.monotonic() - began < 10 and not report.can_copy
     assert "the server said nothing for 1 s" in report.of(LOGIN)[0].detail
 
@@ -193,6 +211,16 @@ def test_postgres_step_by_step(postgres):
 
 
 @needs_postgres
+def test_a_publication_without_the_tables_that_cant_be_replicated(postgres):
+    """It has all it needs, so nothing is missing for the others."""
+    run, settings, name = postgres
+    run(f"CREATE UNLOGGED TABLE {name}.c (id int PRIMARY KEY); GRANT USAGE ON SCHEMA {name} TO {name}; "
+        f"GRANT SELECT ON {name}.a, {name}.c TO {name}; ALTER ROLE {name} REPLICATION; CREATE PUBLICATION {name} FOR TABLE {name}.a")
+    found = check_connection(settings)
+    assert found.can_replicate and found.publication == name and list(found.refused) == ["c"] and found.sql == []
+
+
+@needs_postgres
 def test_row_level_security(postgres):
     """Postgres leaves out rows without an error, so a copy would miss them."""
     run, settings, name = postgres
@@ -206,9 +234,10 @@ def test_row_level_security(postgres):
 
 
 @needs_postgres
-def test_a_schema_without_tables(postgres):
+def test_a_schema_without_tables(postgres, monkeypatch):
     """The schemas that have some are named, as after a typing mistake. The server is checked all the same."""
     _, _, name = postgres
+    monkeypatch.setattr(sources, "list_schemas", lambda settings: pytest.fail("asked on a connection without a time limit"))
     found = check_connection(make_settings(PG, None, "no_such_schema"))
     assert states(found) == {NETWORK: True, LOGIN: True, SERVER: True, TABLES: False, REPLICATION: True}
     assert name in found.of(TABLES)[0].detail and found.empty and not found.can_copy and not found.can_replicate
@@ -286,6 +315,8 @@ def test_mysql_step_by_step(mysql):
     run(f"GRANT INSERT ON {name}.b TO {name}")                       # makes the table visible, but not its rows
     part = check_connection(settings)
     assert part.can_copy and part.tables == 1 and part.unreadable == ["b"]
+    with logs.of(settings).connect(settings) as conn:
+        assert logs.of(settings).schemas(conn) == [name] == sources.list_schemas(settings)
     run(f"GRANT SELECT (v) ON {name}.b TO {name}")
     run(f"ALTER TABLE {name}.b ADD COLUMN secret INT")               # one column isn't enough for a copy
     assert check_connection(settings).unreadable == ["b"]

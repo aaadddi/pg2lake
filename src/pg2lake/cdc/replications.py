@@ -56,15 +56,16 @@ def tables(settings: Settings) -> list[str]:
     return sorted({t for s in active(settings).values() for t in state.load(s.warehouse).tables})
 
 
-def listing(settings: Settings) -> tuple[list[Replication], str]:
-    """(every active replication, why the source couldn't be asked about them, or ""). S3 isn't asked."""
+def listing(settings: Settings, silence_s: float | None = None) -> tuple[list[Replication], str]:
+    """(every active replication, why the source couldn't be asked about them, or ""). S3 isn't asked. A source that says nothing for
+    `silence_s` seconds counts as one that can't be asked."""
     found, source_logs, problem, source = active(settings), {}, "", None
     plans = {name: state.load(s.warehouse) for name, s in found.items()}
     plans = {name: p for name, p in plans.items() if p}                 # one can be removed at this moment
     if plans:
         try:
             source = logs.of(settings)
-            with source.connect(settings) as conn:
+            with source.connect(settings, silence_s) as conn:
                 source_logs = {name: source.status(found[name], conn, p) for name, p in plans.items()}
         except Exception as e:
             problem = redact(str(e), settings.dsn, settings.kind)

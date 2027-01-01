@@ -48,10 +48,23 @@ restart of the computer does: see below. It holds a lock file while it runs
 If snapshots take longer than the interval, they follow each other with a pause of a quarter of a second, so that a manual
 snapshot, a move or `doctor --apply` gets its turn.
 
+### Stopping the schedule
+
+A replication that doesn't run isn't harmless: Postgres keeps its log for it, which can fill the disk of the database, and MySQL deletes
+changes that weren't read. The log can't be freed alone, because it holds what isn't copied yet. So **Stop the schedule** asks first:
+
+- **Pause:** nothing is removed, and **Start again** goes on where it stopped.
+- **End the replication:** the same as **Stop replicating**. Postgres no longer keeps its log for it. The copies stay, but starting again copies the
+  tables from the beginning.
+
+While it doesn't run, its page and the home page say so, with both ways on. They say since when, and for Postgres how much log is kept. The
+home page only knows the size for connections whose password was entered, and asks no archived ones. It leaves out a replication that wasn't
+stopped and captured something within the last day: it is probably run by cron with `cdc run --once`.
+
 ### After a restart of the computer
 
 Open pg2lake. The home page lists the replications that were running when the computer or pg2lake stopped, also those of archived
-connections. Those that you stopped, or that an error ended, aren't listed. Choose which ones go on:
+connections. Those that you stopped, or that an error ended, are [listed apart](#stopping-the-schedule). Choose which ones go on:
 
 1. Passwords aren't saved, so one popup asks for those that are needed. A wrong one holds back only its own database.
 2. pg2lake checks that the database still has every change since the last read. If so, the replication goes on where it stopped.
@@ -537,6 +550,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
   slot and binlog; a wrong password. `tests/test_app_recovery.py`: the list on the home page, without a server.
 - `tests/test_app_cdc.py`, `tests/test_app_history.py`: the interface, clicked through against the same Postgres.
   `tests/test_app_mysql_replication.py`, `tests/test_app_mysql_history.py`: the same pages against MySQL.
+- `tests/test_app_stop_replication.py`: pausing or ending one, and the reminders, with a real schedule and without a server.
 - `tests/test_start_over.py`: copying all tables again: after `ALTER TABLE`, a lost slot, a new copy that failed, and while the schedule runs.
 
 Not tested: Spark reading a replicated table, Postgres versions other than 17, and managed services.

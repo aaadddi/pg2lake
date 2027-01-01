@@ -24,7 +24,7 @@ from ..column import Column
 LABEL = "MySQL"
 DEFAULT_PORT = 3306
 # Databases MySQL creates for itself: never real user tables.
-_SYSTEM_SCHEMAS = ("information_schema", "performance_schema", "mysql", "sys")
+SYSTEM_SCHEMAS = ("information_schema", "performance_schema", "mysql", "sys")
 
 
 # Options DuckDB's MySQL reader understands, besides the address and login. Anything else is refused: an option
@@ -241,14 +241,19 @@ def connect(settings, read_only: bool = True):
         con.close()
 
 
+def impatient(settings, seconds: int):
+    """The same settings: replication.connect already gives up after 10 seconds."""
+    return settings
+
+
 def list_schemas(settings) -> list[str]:
     """Databases that hold at least one table this user can see (no system schemas), sorted."""
-    placeholders = ", ".join("?" * len(_SYSTEM_SCHEMAS))
+    placeholders = ", ".join("?" * len(SYSTEM_SCHEMAS))
     with connect(settings) as con:
         rows = con.execute(
             "SELECT DISTINCT table_schema FROM src.information_schema.tables "
             f"WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ({placeholders}) ORDER BY 1",
-            list(_SYSTEM_SCHEMAS),
+            list(SYSTEM_SCHEMAS),
         ).fetchall()
         return [r[0] for r in rows]
 

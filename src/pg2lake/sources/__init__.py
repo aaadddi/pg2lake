@@ -30,6 +30,7 @@ Each `<kind>/source.py` provides:
     table_schema(settings, table) -> list[Column]       what a table looks like, in the database's own words
     all_table_stats(settings) -> dict                   table -> (rows_estimate or None, table_bytes)
     distinct_hint(settings, table) -> dict[str, int]    column -> approx distinct count, {} if unsupported
+    impatient(settings, seconds) -> Settings            the same, but connecting gives up after that time, unless the user set one
     attach(con, settings, read_only=True) -> None       ATTACH this source onto a DuckDB connection as `src`
 
 Adding a new kind means adding one folder here and one line in SOURCES; for replication also a log.py in it and a line in
@@ -82,6 +83,10 @@ def all_table_stats(settings) -> dict[str, tuple[int | None, int]]:
 
 def distinct_hint(settings, table: str) -> dict[str, int]:
     return get(settings.kind).distinct_hint(settings, table)
+
+
+def impatient(settings, seconds: int):
+    return get(settings.kind).impatient(settings, seconds)
 
 
 def attach(con, settings, read_only: bool = True) -> None:

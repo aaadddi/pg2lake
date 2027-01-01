@@ -171,6 +171,7 @@ class LogTexts:
     kept        the name of the number that says how much log is kept for the replications, and
     kept_help   what that number means
     stopped     what happens to new changes while the schedule is stopped
+    ends        what ending a replication means for the log, and for the source
     removes     what removing a replication deletes
     unlogged    what can change a table without being logged, and what is done then; "" if nothing can
     keep        why a connection isn't taken off the list while it has a replication
@@ -185,6 +186,7 @@ class LogTexts:
     kept: str
     kept_help: str
     stopped: str
+    ends: str
     removes: str
     keep: str
     sends: str
