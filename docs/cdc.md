@@ -229,15 +229,43 @@ pg2lake cdc set --every 15m --retention 1d --history 90d
 `cdc check` reports each of these:
 
 - `wal_level = logical` and a free replication slot.
-- A role with `REPLICATION` (or `rds_replication` on Amazon RDS), that owns the tables and may create a publication.
+- A user with `REPLICATION` (or `rds_replication` on Amazon RDS) that may read the tables, and either owns them and may create a
+  publication, or uses [one that an administrator made](#a-publication-that-an-administrator-made).
 - Ordinary, logged tables: no partitioned tables, generated columns or active row-level security.
 - Column types whose WAL text converts to exactly what the snapshot stores (`sources/postgres/replication.py`, `CONVERTERS`). Refused:
   `interval`, composite and geometric types, ranges, `money`, domains, and arrays other than integer, text and boolean.
 
-A primary key is not needed: see the next section.
+A primary key is not needed: see [below](#tables-without-a-primary-key). If connecting fails, the check says whether the network or the
+login is the problem. If a right or setting is missing, it ends with all the SQL an administrator has to run, in a safe order.
 
-`cdc init` is pg2lake's only write to the source database: one publication, one slot and, for tables without a usable
+Unless an administrator made the publication, `cdc init` is pg2lake's only write to the source database: one publication, one slot and, for tables without a usable
 key, the setting described below. `cdc drop` removes both and puts the setting back.
+
+### A publication that an administrator made
+
+Only the owner of a table can publish it, and an owner can also change and delete its rows. With a ready-made publication, pg2lake
+needs only `SELECT` and `REPLICATION`:
+
+```bash
+pg2lake cdc check orders customers --publication pg2lake -W    # shows the SQL for what is missing
+pg2lake cdc init orders customers --publication pg2lake -W
+```
+
+In Python: `lake.cdc().init(["orders", "customers"], publication="pg2lake")`. The interface can't choose one yet.
+
+- **pg2lake then creates only the slot** and never changes a table's settings, even if it may. `cdc drop` removes only the slot, and shows
+  the SQL to remove the rest.
+- **It has to send inserts, updates, deletes and truncates.** Row filters and column lists are refused: the copy could never match.
+  So is `publish_via_partition_root`, with which changes to a partition can be missing without a trace.
+- **Other tables in it are ignored.** Tables are recognised by Postgres's id, so a renamed or replaced one is noticed.
+- **`REPLICA IDENTITY FULL` must be set before a table without a key is published.** Otherwise Postgres refuses the application's
+  updates. The SQL that `cdc check` prints does both in one transaction, or neither.
+- **If the publication changes, replication may stop** and need a new first snapshot: when a table was taken out, even if it was added
+  again, and when options or the owner were changed. Changes may have been lost in between, and the log doesn't show it. That also stops it after a
+  harmless edit of the options. Adding a table doesn't.
+- **Name the tables** instead of using `FOR ALL TABLES` or a whole schema. With those, a table that is made `UNLOGGED` or moved to another
+  schema for a while loses changes without a trace; `cdc check` warns about it, and `verify` finds the difference. A partition has to be
+  named itself: one that is only published through its partitioned table is refused.
 
 ### Tables without a primary key
 
@@ -432,6 +460,8 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
   errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
+- `tests/test_cdc_ready_made.py`: an administrator's publication, used by a user with only `SELECT` and `REPLICATION`: every way it can
+  change, other tables in it, and the SQL that `cdc check` prints, run as printed.
 - `tests/test_cdc_verify.py`, `tests/test_mysql_verify.py`: `verify` on tables that are changing, after crashes, and when it can't finish in time.
 - `tests/test_cdc_no_key.py`: tables without a key: duplicates, NULLs, random changes, every type, crashes, putting the
   setting back, and an application writing during setup and removal without a failed statement.
