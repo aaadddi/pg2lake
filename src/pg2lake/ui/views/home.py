@@ -98,8 +98,9 @@ def _probe(settings: Settings) -> tuple[bool, str]:
 
 
 def _held(settings: Settings) -> dict[str, int]:
-    """{replication: how much log the database keeps for it}. Empty if it can't be asked."""
-    found, _ = replications.listing(_impatient(settings))
+    """{replication: how much log the database keeps for it}. Empty if it can't be asked. Gives up by itself: the page stops waiting,
+    but that doesn't end the question."""
+    found, _ = replications.listing(_impatient(settings), PROBE_SECONDS)
     return {r.name: r.held_bytes for r in found if r.held_bytes}
 
 

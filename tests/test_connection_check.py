@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -80,10 +81,9 @@ def test_the_time_limit_for_connecting(url, limit):
     assert conninfo_to_dict(impatient(make_settings(url, None, "public"), 7).dsn)["connect_timeout"] == limit
 
 
-def test_postgres_that_says_nothing_after_the_login(monkeypatch):
-    """libpq's own time limit ends with the login."""
-    from pg2lake.sources import connection_check
-
+@contextmanager
+def silent_postgres():
+    """The address of a server that says nothing after the login."""
     def serve():
         """Let one client in, and never answer its first query."""
         client = server.accept()[0]
@@ -94,11 +94,19 @@ def test_postgres_that_says_nothing_after_the_login(monkeypatch):
             pass
         client.close()
 
-    monkeypatch.setattr(connection_check, "SILENCE_S", 1)
     with socket.create_server(("127.0.0.1", 0)) as server:
         threading.Thread(target=serve, daemon=True).start()
+        yield f"postgresql://me@127.0.0.1:{server.getsockname()[1]}/x"
+
+
+def test_postgres_that_says_nothing_after_the_login(monkeypatch):
+    """libpq's own time limit ends with the login."""
+    from pg2lake.sources import connection_check
+
+    monkeypatch.setattr(connection_check, "SILENCE_S", 1)
+    with silent_postgres() as url:
         began = time.monotonic()
-        report = check_connection(make_settings(f"postgresql://me@127.0.0.1:{server.getsockname()[1]}/x", PW, "public"))
+        report = check_connection(make_settings(url, PW, "public"))
     assert time.monotonic() - began < 10 and not report.can_copy
     assert "the server said nothing for 1 s" in report.of(LOGIN)[0].detail
 

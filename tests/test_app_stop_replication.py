@@ -10,12 +10,14 @@ from test_app_cdc import app as page
 from test_app_cdc import live
 from test_app_recovery import PW, click, folder, headings, interrupted, started  # noqa: F401  (fixtures)
 from test_app_recovery import app as home_page
+from test_connection_check import silent_postgres
 from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture)
 
 from pg2lake.cdc import CDC, background, recovery, state
 from pg2lake.cdc.main import UsedElsewhere
 from pg2lake.cdc.recovery import FAILED, Outcome
 from pg2lake.connection import connections
+from pg2lake.connection.config import make_settings
 from pg2lake.formatting import plain
 from pg2lake.ui.views import home, replication_stop
 
@@ -116,6 +118,16 @@ def test_how_much_log_is_kept_is_only_asked_where_it_can_be(started, monkeypatch
     at = home_page()
     assert asked == ["shop"] and text(at).count("Log kept by Postgres:") == 1
     assert "**Old:**" in text(at) and "**Locked:**" in text(at)       # the reminder itself needs no database
+
+
+def test_asking_a_silent_database_ends(tmp_path, monkeypatch):
+    """The page stops waiting by itself, but the question would hold a thread and a connection."""
+    monkeypatch.setattr(home, "PROBE_SECONDS", 2)
+    with silent_postgres() as url:
+        settings = make_settings(url, PW, "public", home=tmp_path)
+        state.save(settings.warehouse, state.Pipeline({"t": []}, {}, {}, state="replicating"))
+        began = time.monotonic()
+        assert home._held(settings) == {} and time.monotonic() - began < 8
 
 
 def test_a_database_that_fails_to_answer_doesnt_break_the_page(started, monkeypatch):  # noqa: F811

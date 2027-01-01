@@ -78,7 +78,8 @@ def _look(settings, source, conn) -> Report:
     if report.publication:                           # this user can't make one. Is it there, or part of the SQL?
         with_it = replace(report, checks=source.check(conn, schema, tables, report.publication))
         # It doesn't need the tables that can't be replicated anyway.
-        fit = [t for t in tables if t not in with_it.refused]
+        refused = with_it.refused
+        fit = [t for t in tables if t not in refused]
         found = next((c for c in source.check(conn, schema, fit, report.publication) if c.name == "publication"), None)
         if found and found.ok:
             return replace(with_it, checks=[found if c.name == "publication" else c for c in with_it.checks])
