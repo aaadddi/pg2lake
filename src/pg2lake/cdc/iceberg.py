@@ -26,7 +26,7 @@ from ..copies.lakehouse import CDC_SOURCE as SOURCE
 from ..copies.lakehouse import drop_table, get_catalog, register_table
 from ..copies.lakehouse import versions as versions_now
 from ..sources import logs
-from ..storage import iceberg_files, s3
+from ..storage import disk_space, iceberg_files, s3
 from . import change_log, versions
 from .batch import TableBatch
 from .destination import FILLING, in_place, mark, mark_of, s3_staging, staging_folder, table_folder, unmark
@@ -44,6 +44,7 @@ def write_snapshots(settings: Settings, tables: list[str], folder: Path | str, c
     staging folder. Returns rows per table. Nothing existing is touched yet."""
     rows = {}
     for t in tables:
+        disk_space.check({staging_folder(settings, folder, t): 0})
         src = f"src.{_quote(settings.schema)}.{_quote(t)}"
         convert, _ = portable_columns(con, src, dict(sources.columns(settings, t)))
         rows[t] = formats.write(con, source_query(src, None, "month", None, convert), "parquet",
@@ -196,16 +197,17 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
                                     [source.converter(t, c[1]) for t, c in zip(types, columns)], key_at)
     files = _data_files(tbl)
 
-    with formats.storable(table, "Iceberg"), connect_duckdb() as con:
+    with formats.storable(table, "Iceberg"), connect_duckdb() as con, _new_files(tbl) as added:
         iceberg_files.let_read(con, tbl.location())
-        def write_log(copy_rows_sql: str | None) -> None:
-            """Write the change log; the SQL reads the rows of the copy that it refers to."""
+        def write_log(hit: list[str], copy_rows_sql: str | None) -> None:
+            """Write the change log, if there is room for everything; the SQL reads the rows of the copy that it refers to."""
+            _check_room(tbl, batch, [] if batch.truncated else [files[path] for path in hit], change_file)
             change_log.write(con, change_file, snapshot_id, batch, layout, copy_rows_sql)
 
         if key_at:
-            hit, added, n_rows = _rewrite_by_key(con, tbl, batch, layout, list(files), write_log)
+            hit, n_rows = _rewrite_by_key(con, tbl, batch, layout, list(files), write_log, added)
         else:
-            hit, added, n_rows = _rewrite_whole_rows(con, tbl, batch, layout, list(files), write_log, out_of_date)
+            hit, n_rows = _rewrite_whole_rows(con, tbl, batch, layout, list(files), write_log, out_of_date, added)
 
     _commit(tbl, [files[path] for path in hit], added, source.position_text(end_lsn))
     return {"changes": batch.changes, "rows_written": n_rows, "keys": len(batch.rows or batch.row_counts),
@@ -214,22 +216,52 @@ def apply(settings: Settings, table: str, batch: TableBatch, columns: list, type
             "bytes_read": sum(files[path].file_size_in_bytes for path in hit)}
 
 
+@contextlib.contextmanager
+def _new_files(tbl):
+    """A list for data files that are written but not part of the table yet. After an error they are deleted: it is tried again later,
+    and each try would leave some more."""
+    added = []
+    try:
+        yield added
+    except BaseException:
+        for file in added:
+            with contextlib.suppress(Exception):      # the first error is the one to show
+                tbl.io.delete(file.file_path)
+        raise
+
+
+def _check_room(tbl, batch: TableBatch, rewritten: list, change_file: Path) -> None:
+    """disk_space.NoRoom if this batch may not fit. The files that are rewritten stay about as large as they are, and the changes
+    themselves take about what the source's log did, in the table and in the change log."""
+    changes = sum(len(change.entry.raw or b"") for change in batch.log)
+    needed = {change_file.parent: changes}
+    if not is_s3(tbl.location()):
+        needed[Path(iceberg_files.plain(tbl.location()))] = changes + sum(f.file_size_in_bytes for f in rewritten)
+    disk_space.check(needed)
+
+
+def check_room_to_copy(settings: Settings, tables: list[str], folder: Path | str) -> None:
+    """disk_space.NoRoom if these tables may not fit when they are copied again: for a moment there are the staged files and the new
+    ones, each about as large as the present copy."""
+    needed = {}
+    for t in tables:
+        size = sum(f.file_size_in_bytes for f in _data_files(get_catalog(settings).load_table((settings.namespace, t))).values())
+        needed[staging_folder(settings, folder, t)] = size
+        if not is_s3(folder):
+            needed[table_folder(settings, folder, t)] = size
+    disk_space.check(needed)
+
+
 def replace_rows(settings: Settings, table: str, folder: Path | str, position: int, mark: str) -> int:
     """Replace all rows by those that write_snapshots() has staged, which are the table at `position`, in one commit. Earlier versions
     stay, as after any other change. The commit also saves `mark`, so that last_replaced() can tell whether it has happened: an empty
     table that stays empty gets no new version. Returns the number of rows."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
-    old, added = _data_files(tbl), []
+    old = _data_files(tbl)
     names = ", ".join(_quote(f.name) for f in tbl.schema().fields)
-    with formats.storable(table, "Iceberg"), connect_duckdb() as con:
-        try:
-            for path in formats.parquet_files(staging_folder(settings, folder, table)):       # one at a time, to bound memory
-                added += _write_files(con, tbl, f"SELECT {names} FROM {_files_sql([str(path)])}")
-        except BaseException:                         # it is tried again later: don't leave a part of the table each time
-            for file in added:
-                with contextlib.suppress(Exception):  # the first error is the one to show
-                    tbl.io.delete(file.file_path)
-            raise
+    with formats.storable(table, "Iceberg"), connect_duckdb() as con, _new_files(tbl) as added:
+        for path in formats.parquet_files(staging_folder(settings, folder, table)):       # one at a time, to bound memory
+            added += _write_files(con, tbl, f"SELECT {names} FROM {_files_sql([str(path)])}")
     _commit(tbl, list(old.values()), added, logs.of(settings).position_text(position), {REPLACED: mark})
     return sum(f.record_count for f in added)
 
@@ -284,9 +316,10 @@ def _write_files(con, tbl, query: str) -> list:
         raise
 
 
-# Both functions below return (data files to take out of the table, data files to add, rows that are new).
+# Both functions below add the data files they write to `added`, and return (data files to take out of the table, rows that are new).
 
-def _rewrite_by_key(con, tbl, batch: TableBatch, layout: change_log.TableLayout, files: list[str], write_log) -> tuple:
+def _rewrite_by_key(con, tbl, batch: TableBatch, layout: change_log.TableLayout, files: list[str], write_log,
+                    added: list) -> tuple:
     """Replace every row whose primary key the batch touched by its final version."""
     key_at = layout.key_at
     _load(con, batch, layout.sql_types, layout.convert, key_at)
@@ -299,25 +332,24 @@ def _rewrite_by_key(con, tbl, batch: TableBatch, layout: change_log.TableLayout,
                                          f"JOIN keys k ON {on}").fetchall()]
     else:
         hit = []
-    write_log(_files_sql(hit) if hit else None)
+    write_log(hit, _files_sql(hit) if hit else None)
 
     n_rows = con.execute("SELECT COUNT(*) FROM new_rows").fetchall()[0][0]
-    added = _write_files(con, tbl, _new_rows_sql(con, _files_sql(hit) if hit and not batch.truncated else None, names,
-                                                 layout.sql_types, len(key_at), key_at))
+    added += _write_files(con, tbl, _new_rows_sql(con, _files_sql(hit) if hit and not batch.truncated else None, names,
+                                                  layout.sql_types, len(key_at), key_at))
     if sum(f.record_count for f in added) != n_rows:
         raise RuntimeError(f"{tbl.name()[-1]}: a large value Postgres left out of the WAL was not found in the copy")
     if not batch.truncated:
         cols = ", ".join(f"b.{n}" for n in names)
         for path in hit:                      # one file at a time, to bound memory
             added += _write_files(con, tbl, f"SELECT {cols} FROM {_files_sql([path])} b ANTI JOIN keys k ON {on}")
-    return hit, added, n_rows
+    return hit, n_rows
 
 
 def _rewrite_whole_rows(con, tbl, batch: TableBatch, layout: change_log.TableLayout, files: list[str],
-                        write_log, out_of_date: bool) -> tuple:
+                        write_log, out_of_date: bool, added: list) -> tuple:
     """For a table without a primary key: take out as many copies of each row as were removed, whichever they
     are, because identical rows are interchangeable. Then add the new ones."""
-    write_log(None)                           # Postgres sent the complete old rows
     _load_row_counts(con, batch, layout)
     names = [_quote(name) for name in layout.names]
     columns = range(len(names))
@@ -325,9 +357,10 @@ def _rewrite_whole_rows(con, tbl, batch: TableBatch, layout: change_log.TableLay
         hit = files
     else:
         hit = _find_removed_rows(con, tbl, layout, files, out_of_date)
+    write_log(hit, None)                      # Postgres sent the complete old rows
 
     new = ", ".join(f"CAST(r.v{i} AS {layout.sql_types[i]}) AS {names[i]}" for i in columns)
-    added = _write_files(con, tbl, f"SELECT {new} FROM row_counts r, UNNEST(range(r.copies)) WHERE r.copies > 0")
+    added += _write_files(con, tbl, f"SELECT {new} FROM row_counts r, UNNEST(range(r.copies)) WHERE r.copies > 0")
     n_rows = sum(f.record_count for f in added)
     if not batch.truncated:
         cols = ", ".join(f"b.{n}" for n in names)
@@ -335,7 +368,7 @@ def _rewrite_whole_rows(con, tbl, batch: TableBatch, layout: change_log.TableLay
             added += _write_files(con, tbl, f"SELECT {cols} FROM {_files_sql([path], row_numbers=True)} b "
                                             "ANTI JOIN removed_rows x ON x.path = "
                                             f"b.{FILE} AND x.place = b.file_row_number")
-    return hit, added, n_rows
+    return hit, n_rows
 
 
 def _load_row_counts(con, batch: TableBatch, layout: change_log.TableLayout) -> None:
@@ -422,8 +455,9 @@ def _new_rows_sql(con, base: str | None, names: list[str], sql_types: list[str],
             f"WHERE r.o0 IS NULL OR b.{FILE} IS NOT NULL")
 
 
-def tidy(settings: Settings, table: str, retention_s: float) -> int:
-    """Expire versions older than the retention and delete files nothing uses. Returns bytes freed."""
+def tidy(settings: Settings, table: str, retention_s: float, leftovers: bool = False) -> int:
+    """Expire versions older than the retention and delete files nothing uses. Returns bytes freed. `leftovers`: also look for such
+    files if no version is that old, because runs that failed or were killed can leave some."""
     from ..doctor.maintenance import _remove_orphans
 
     tbl = get_catalog(settings).load_table((settings.namespace, table))
@@ -431,6 +465,9 @@ def tidy(settings: Settings, table: str, retention_s: float) -> int:
     cutoff = (time.time() - retention_s) * 1000
     old = [s.snapshot_id for s in tbl.metadata.snapshots
            if s.timestamp_ms <= cutoff and s.snapshot_id not in in_use]
+    if leftovers:                                 # before anything is written, which may need the room
+        left = _remove_orphans(tbl)[1]
+        return left + tidy(settings, table, retention_s)
     if not old:
         return 0
     tbl.maintenance.expire_snapshots().by_ids(old).commit()
