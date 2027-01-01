@@ -7,6 +7,7 @@ Peeking doesn't move the slot: that is a separate step, done once the changes ar
 import json
 import os
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -58,10 +59,37 @@ def converter(type_name: str, oid: int):
 
 # ---------------------------------------------------------------- connection and tables
 
+class _Connection(psycopg.Connection):
+    """A connection that counts as lost if the server says nothing for `silence_s` seconds. libpq has no such limit after the login."""
+    silence_s: float | None = None
+
+    def wait(self, gen, *args, **kwargs):
+        """Wait for an answer, as psycopg does for every statement."""
+        return super().wait(gen if self.silence_s is None else self._not_silent(gen), *args, **kwargs)
+
+    def _not_silent(self, gen):
+        """The same steps as `gen`. psycopg also goes on, with nothing, when the server hasn't said anything for a moment."""
+        heard = time.monotonic()
+        try:
+            wanted = next(gen)
+            while True:
+                ready = yield wanted
+                if ready:
+                    heard = time.monotonic()
+                elif time.monotonic() - heard > self.silence_s:
+                    self.close()
+                    raise psycopg.OperationalError(f"the server said nothing for {self.silence_s:g} s")
+                wanted = gen.send(ready)
+        except StopIteration as done:
+            return done.value
+
+
 @contextmanager
-def connect(settings):
-    """An autocommit connection whose value formats are the ones CONVERTERS expects."""
-    with psycopg.connect(settings.dsn, autocommit=True) as conn:
+def connect(settings, silence_s: float | None = None):
+    """An autocommit connection whose value formats are the ones CONVERTERS expects. Until the login, libpq's connect_timeout is the limit
+    for a server that says nothing, and after it `silence_s`."""
+    with _Connection.connect(settings.dsn, autocommit=True) as conn:
+        conn.silence_s = silence_s
         for name, value in (("timezone", "UTC"), ("datestyle", "ISO, YMD"), ("bytea_output", "hex"),
                             ("extra_float_digits", "1"), ("statement_timeout", "0")):
             conn.execute("SELECT set_config(%s, %s, false)", (name, value))

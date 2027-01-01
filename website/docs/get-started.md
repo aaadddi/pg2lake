@@ -46,6 +46,8 @@ The base package includes DuckDB, PyIceberg and every format except Lance. Extra
 
 ## Use your own database
 
+For Amazon, see [Amazon RDS and Aurora](amazon-rds.html).
+
 Exports are read-only, but they scan the whole table. For a busy primary, use a replica.
 
 Put the connection in a [settings file](commands.html#settings-file):

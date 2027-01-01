@@ -81,9 +81,8 @@ def _ask(conn) -> tuple[int | None, tuple[float, float] | None, str]:
     except pymysql.err.MySQLError as error:
         if error.args[0] not in _NOT_ALLOWED:
             raise
-    user, host = replication._rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
     return sessions, last, ("this login may not read MySQL's statistics. An administrator can run "
-                            f"GRANT SELECT ON performance_schema.* TO '{user}'@'{host}';")
+                            f"GRANT SELECT ON performance_schema.* TO {replication._account(conn)};")
 
 
 def _gap(conn) -> str:

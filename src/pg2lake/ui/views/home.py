@@ -30,6 +30,7 @@ from ...connection.config import (
 from ...copies import catalog, lakehouse
 from ...formatting import plain
 from ...sources import logs
+from ..parts import connection_test
 from ..parts.utils import table_with_button
 from . import recovery
 
@@ -297,7 +298,8 @@ def _pick_type() -> None:
 
 
 def _details(kind: str) -> None:
-    """Second step: the address and password. Saved only if the database answers."""
+    """Second step: the address and password. "Test connection" shows what works and what is missing, and saves nothing. "Connect" saves
+    it, if the database answers."""
     label = sources.LABELS[kind]
     st.subheader(f"{ICONS[kind]} Connect to {label}")
     with st.form("connect"):
@@ -311,8 +313,17 @@ def _details(kind: str) -> None:
                                  help="Kept in this browser session only. Leave empty if it's in the URL.")
         schema = st.text_input(SCHEMA_LABEL[kind], "public" if kind == "postgres" else "",
                                help=None if kind == "postgres" else "Leave empty if it's in the URL.")
-        connect = st.form_submit_button("Connect", type="primary")
+        with st.container(horizontal=True):
+            connect = st.form_submit_button("Connect", type="primary")
+            test = st.form_submit_button("Test connection", icon=":material/network_check:")
     st.button("Back", icon=":material/arrow_back:", on_click=_show, args=("type",))
+    if test:
+        try:
+            settings = _typed(kind, url, password, schema)
+        except Exception as e:
+            st.error(str(e).replace(password, "•••") if password else str(e))
+            return
+        connection_test.run(settings, password)
     if not connect:
         return
     try:
@@ -343,8 +354,8 @@ def _password(settings: Settings) -> str:
     return parts.get("password")
 
 
-def _connect(kind: str, url: str, password: str, schema: str) -> Settings:
-    """Settings for a database that answers and has tables, or an error saying what to change."""
+def _typed(kind: str, url: str, password: str, schema: str) -> Settings:
+    """Settings for what was typed, or an error saying what to change. The database isn't asked."""
     if not url.strip():
         raise ValueError(f"Enter a URL, e.g. {URL_PLACEHOLDER[kind]}")
     schema = schema.strip() or sources.get(kind).schema_in(url) or ("public" if kind == "postgres" else "")
@@ -355,12 +366,18 @@ def _connect(kind: str, url: str, password: str, schema: str) -> Settings:
     start = _start()
     if start and kind == start.kind and source_id(new) == source_id(start):      # started with it: keep its folders
         new = replace(start, dsn=dsn)
+    return new
+
+
+def _connect(kind: str, url: str, password: str, schema: str) -> Settings:
+    """Settings for a database that answers and has tables, or an error saying what to change."""
+    new = _typed(kind, url, password, schema)
     try:
         tables = sources.list_tables(new)
         found = [] if tables else sources.list_schemas(new)
     except Exception as e:
-        raise ConnectionError(redact(str(e), dsn, kind)) from None
+        raise ConnectionError(redact(str(e), new.dsn, kind)) from None
     if not tables:
-        raise ValueError(f"Connected, but {SCHEMA_LABEL[kind].lower()} {schema!r} has no tables. "
+        raise ValueError(f"Connected, but {SCHEMA_LABEL[kind].lower()} {new.schema!r} has no tables. "
                          f"{SCHEMA_LABEL[kind]}s with tables: {', '.join(found) or 'none'}")
     return new

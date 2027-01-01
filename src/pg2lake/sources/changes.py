@@ -95,7 +95,8 @@ GROUPS = NETWORK, LOGIN, SERVER, TABLES, REPLICATION = "Network", "Login", "Serv
 class Check:
     """One requirement: is it met, and if not, what to do. `warning` is what the user should know although it is met.
     `freed_by_removal`: removing a replication from this source can be enough to meet it. `group`: one of GROUPS, or "" if the
-    source doesn't sort its checks yet. `skipped`: it couldn't be checked, because something before it failed."""
+    source doesn't sort its checks yet. `skipped`: it couldn't be checked, because something before it failed. `sql`: what an
+    administrator can run to meet it, where the source's setup_sql collects it from here."""
     name: str
     ok: bool
     detail: str
@@ -103,6 +104,7 @@ class Check:
     freed_by_removal: bool = False
     group: str = ""
     skipped: bool = False
+    sql: str = ""
 
 
 def not_checked(failed: str) -> list[Check]:
@@ -165,6 +167,7 @@ class LogTexts:
     about       what it is, and how pg2lake uses it
     copying     what happens during the first copy
     creates     what setting up does to the source, and what to know about it
+    since       what the number of log since the last run includes besides changes to the replicated tables
     kept        the name of the number that says how much log is kept for the replications, and
     kept_help   what that number means
     stopped     what happens to new changes while the schedule is stopped
@@ -178,6 +181,7 @@ class LogTexts:
     about: str
     copying: str
     creates: str
+    since: str
     kept: str
     kept_help: str
     stopped: str
@@ -186,6 +190,10 @@ class LogTexts:
     sends: str
     sends_rows: str
     unlogged: str = ""
+
+
+class LoginRefused(ValueError):
+    """The source doesn't accept this login. Trying again could lock the account, so it isn't one of a log module's CONNECTION_ERRORS."""
 
 
 class LogBroken(Exception):

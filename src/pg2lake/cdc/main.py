@@ -41,7 +41,7 @@ from ..doctor.health import parse_size
 from ..formatting import duration_label, local_time
 from ..sources import LABELS, logs
 from ..sources import list_tables as source_tables
-from ..sources.changes import Check, LogBroken, LogStatus, LogWaits, ReadElsewhere
+from ..sources.changes import Check, LogBroken, LoginRefused, LogStatus, LogWaits, ReadElsewhere
 from ..storage import s3
 from . import change_log, history, iceberg, move_record, out_of_date, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
@@ -122,10 +122,8 @@ class CDC:
         with ExitStack() as held:
             try:
                 conn = held.enter_context(self.source.connect(self.settings))
-            except self.source.CONNECTION_ERRORS as error:
-                if found := self.source.connection_failed(self.settings, error):
-                    return found
-                raise
+            except (*self.source.CONNECTION_ERRORS, LoginRefused) as error:
+                return self.source.connection_failed(self.settings, error)
             tables = source_tables(self.settings) if tables is None else tables
             return self.source.check(conn, self.settings.schema, tables, publication)
 
