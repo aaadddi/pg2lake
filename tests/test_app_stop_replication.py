@@ -145,6 +145,18 @@ def test_why_it_doesnt_run():
     assert says() == "Not running. Last capture 3 h ago."
 
 
+def test_ending_one_of_a_newer_version_leaves_its_schedule_running(monkeypatch):
+    """This version can't remove it, and couldn't start it again either."""
+    c, _ = interrupted("shop")
+    newer = state.Pipeline({"t": []}, {}, {})
+    newer.unknown = ("of_a_newer_version",)
+    monkeypatch.setattr(state, "load", lambda warehouse: newer)
+    monkeypatch.setattr(state, "runner_active", lambda warehouse: True)
+    monkeypatch.setattr(replication_stop.background, "stop", lambda settings: pytest.fail("the schedule was stopped"))
+    with pytest.raises(state.Newer):
+        replication_stop._end(c.settings(), False)
+
+
 # ---------------------------------------------------------------- one replication, without a database
 
 def popup_page(settings):
