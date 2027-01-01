@@ -335,9 +335,8 @@ def _check_hidden(conn) -> Check:
     """Does somebody make changes that the log doesn't have?"""
     name, found = "changes hidden from the log", hidden_changes(conn)
     if found is None:
-        user, host = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
         why = ("can't be checked. An administrator can turn logging off for a session (sql_log_bin = 0), and its changes would be "
-               f"missing in the copy. To let pg2lake look for that, run GRANT SELECT ON performance_schema.* TO '{user}'@'{host}';")
+               f"missing in the copy. To let pg2lake look for that, run GRANT SELECT ON performance_schema.* TO {_account(conn)};")
         return Check(name, True, "can't be checked", warning=why)
     off, last = found
     if not off and last is None:
@@ -358,7 +357,7 @@ def _check_rights(conn, schema: str, show: dict) -> list[Check]:
     grants = [row[0] for row in _rows(conn, "SHOW GRANTS")]           # with those of the roles that are turned on
     name = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)[0]
     out = []
-    for right, where in (("REPLICATION SLAVE", "*.*"), ("REPLICATION CLIENT", "*.*"), ("LOCK TABLES", f"`{schema}`.*")):
+    for right, where in (("REPLICATION SLAVE", "*.*"), ("REPLICATION CLIENT", "*.*"), ("LOCK TABLES", f"{_quote(schema)}.*")):
         ok = _granted(grants, right, None if where == "*.*" else schema, exact_names=show.get("partial_revokes") == "ON")
         command = f"GRANT {right} ON {where} TO {account};"
         out.append(Check(right, ok, f"{name} has this right" if ok else

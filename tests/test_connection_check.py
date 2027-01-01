@@ -69,13 +69,17 @@ def test_a_server_that_accepts_and_then_says_nothing(monkeypatch):
     assert time.monotonic() - began < 10 and not report.can_copy
 
 
-def test_an_account_with_a_quote_in_its_name():
-    """The GRANT for it must be valid."""
+def test_an_account_with_a_quote_in_its_name(monkeypatch):
+    """Every GRANT for it must be valid."""
     pytest.importorskip("pymysql")
     from pg2lake.sources.mysql import replication
     from test_mysql_setup import FakeConnection
 
     assert replication._account(FakeConnection(("SELECT CURRENT_USER()", [("o'br\\ien@%",)]))) == r"'o''br\\ien'@'%'"
+    conn = FakeConnection(("SELECT CURRENT_USER()", [("o'brien@%",)]), ("SHOW GRANTS", []))
+    monkeypatch.setattr(replication, "hidden_changes", lambda conn: None)
+    assert "TO 'o''brien'@'%';" in replication._check_hidden(conn).warning
+    assert [c.sql for c in replication._check_rights(conn, "a`b", {})][-1] == "GRANT LOCK TABLES ON `a``b`.* TO 'o''brien'@'%';"
 
 
 # The address of Amazon RDS with an internet gateway has several computers behind it, and libpq tries all of them.

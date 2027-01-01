@@ -235,7 +235,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `tests/test_cdc_ready_made.py`.
 - Test connection (2026-12-31, issue 105): `sources/connection_check.py` runs a log module's `check` for all tables the user can read (`visible_tables`:
   `information_schema` hides the others in Postgres). MySQL's checks have the same groups now, and `Check.sql` is what its `setup_sql` collects. Missing
-  rights for replication only warn there. A refused login is `changes.LoginRefused`, not one of `CONNECTION_ERRORS`. Tests: `tests/test_connection_check.py`.
+  rights for replication only warn there. In MySQL a refused login is `changes.LoginRefused`, not one of
+  `CONNECTION_ERRORS`; in Postgres it is a `psycopg.OperationalError`, which is one. Tests: `tests/test_connection_check.py`.
 - Amazon RDS (2027-01-01): `_Found.on_rds` chooses the advice, because RDS refuses `ALTER SYSTEM`; `setup_sql` then leaves it out. `Report.empty`: no tables
   is not an error. Guide for users: `website/docs/amazon-rds.md`, whose last section says what was really tried: keep it true.
 - Table ids (2026-12-31): `Pipeline.published` is saved for pg2lake's own publications too, because log messages and copies go by name and two
