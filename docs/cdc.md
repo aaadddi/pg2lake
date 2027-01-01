@@ -403,9 +403,11 @@ runs during the first copy, which has to be made again if a table was swapped me
 which still shows the tables that the publication was made for, in the plan's order. So they go on without a new copy, unless something
 above has happened. If one of the tables inherits from another, the order says too little, so they always need a new copy.
 
-Two things can't be found, but `verify` shows them: a swap whose changes an older version already applied, and that was put back since;
+Two things can't be found: a swap whose changes an older version already applied, and that was put back since;
 and, from Postgres 18 on, changes made while the publication was gone, if someone dropped it and made it again with the same tables in
 the same order. Up to Postgres 17, Postgres itself refuses to read its log then, so replication stops (tested with 17 and 18).
+`verify` compares the rows as they are now, so it shows those that still differ. A row that was changed and changed back looks right,
+although the change log lacks both changes.
 
 A major upgrade of Postgres with `pg_upgrade` that keeps the slots (from version 17 on) probably gives the publication new ids, and
 then a new copy is needed. Not tested.
