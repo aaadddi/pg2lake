@@ -401,8 +401,11 @@ runs during the first copy, which has to be made again if a table was swapped me
 
 **Replications from before 2026-12-31** have no saved ids for pg2lake's own publication. Their next run finds them in Postgres's catalog,
 which still shows the tables that the publication was made for, in the plan's order. So they go on without a new copy, unless something
-above has happened. One thing can't be found: a swap whose changes an older version already applied, and that was put back since.
-`verify` shows that.
+above has happened. If one of the tables inherits from another, the order says too little, so they always need a new copy.
+
+Two things can't be found, but `verify` shows them: a swap whose changes an older version already applied, and that was put back since;
+and, from Postgres 18 on, changes made while the publication was gone, if someone dropped it and made it again with the same tables in
+the same order. Up to Postgres 17, Postgres itself refuses to read its log then, so replication stops (tested with 17 and 18).
 
 A major upgrade of Postgres with `pg_upgrade` that keeps the slots (from version 17 on) probably gives the publication new ids, and
 then a new copy is needed. Not tested.

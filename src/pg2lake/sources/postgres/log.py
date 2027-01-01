@@ -174,10 +174,15 @@ def _check_publication(conn, schema: str, p) -> None:
 
 def _find_ids(conn, p, now: replication.Publication) -> None:
     """Fill in `published` for a plan from before it was saved for pg2lake's own publications. That named the tables in the order of
-    the plan, and Postgres's catalog still shows which ones it named and in what order: so names that moved since are noticed."""
+    the plan, and Postgres's catalog still shows which ones it named and in what order: so names that moved since are noticed.
+    Not if one inherits from another: Postgres puts it right after that one, wherever the plan has it, so a swap can look like no swap."""
     if gone := _gone(p, now):
         raise LogBroken(gone)
     present = [now.tables[t][0] for t in p.tables]
+    if below := replication.inheriting(conn, present):
+        names = ", ".join(t for t in p.tables if now.tables[t][0] in below)
+        raise LogBroken(f"This replication is from an older version of pg2lake, which didn't save the ids of its tables. {names} inherits from "
+                        "another replicated table, so it can't be found out whether names were swapped since the first copy")
     # Without tables that inherit from ours, which Postgres adds by itself.
     first = [table_id for table_id in replication.first_tables(conn, p.publication) if table_id in present]
     if first != present:

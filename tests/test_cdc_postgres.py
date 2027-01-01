@@ -471,6 +471,7 @@ def forget_ids(src):
 ], ids=["swapped for a while", "swapped, insert", "swapped", "replaced", "replaced and published", "taken out"])
 @pytest.mark.parametrize("old_plan", [False, True], ids=["ids", "no ids"])
 def test_a_table_that_is_no_longer_the_one_copied(src, create, statements, message, message_old, old_plan):
+    """Replication stops with the reason, applies nothing, and stays stopped."""
     two_alike(src, create)
     if old_plan:
         forget_ids(src)
@@ -485,6 +486,7 @@ def test_a_table_that_is_no_longer_the_one_copied(src, create, statements, messa
 
 
 def test_a_new_copy_after_a_swap(src):
+    """Copying again takes the tables as they are named now, and replication goes on from there."""
     two_alike(src)
     src.sql(*SWAP, TO_U)
     with pytest.raises(NeedsNewCopy):
@@ -496,6 +498,7 @@ def test_a_new_copy_after_a_swap(src):
 
 @pytest.mark.parametrize("old_plan", [False, True], ids=["ids", "no ids"])
 def test_names_that_are_back_before_a_change_go_on(src, old_plan):
+    """A swap or replacement that was undone before any row changed doesn't stop anything."""
     two_alike(src)
     if old_plan:
         forget_ids(src)
@@ -504,6 +507,7 @@ def test_names_that_are_back_before_a_change_go_on(src, old_plan):
 
 
 def test_a_plan_without_ids_goes_on_and_gets_them(src):
+    """An older plan gets the same ids that a new one saves, without a new copy."""
     two_alike(src)
     saved = state.load(src.lake.settings.warehouse).published
     forget_ids(src)
@@ -527,6 +531,24 @@ def test_a_plan_without_ids_and_more_tables_in_the_publication(src):
     src.sql("INSERT INTO more VALUES (1)")             # ignoring it could hide a mistake
     with pytest.raises(NeedsNewCopy, match="more is not one of the replicated tables"):
         src.cdc.run_once()
+
+
+@pytest.mark.parametrize("order", [["t", "u", "child"], ["t", "child", "u"]], ids=["child last", "child second"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["unchanged", "swapped"])
+def test_a_plan_without_ids_and_a_table_that_inherits(src, order, swapped):
+    """Postgres's catalog has the same order for both plans, so a swap can't be told from none: it stops, until there is a new copy."""
+    src.sql(SIMPLE, FILL, "CREATE TABLE child (PRIMARY KEY (id)) INHERITS (t)", "CREATE TABLE u (LIKE t INCLUDING ALL)",
+            TO_U, "INSERT INTO child VALUES (5001, 'c', 1)")
+    src.cdc.init(order)
+    src.check(*order)                                  # with ids it is no problem
+    forget_ids(src)
+    if swapped:
+        src.sql("ALTER TABLE u RENAME TO between", "ALTER TABLE child RENAME TO u", "ALTER TABLE between RENAME TO child")
+    with pytest.raises(NeedsNewCopy, match="inherits from another replicated table"):
+        src.cdc.run_once()
+    src.cdc.start_over()
+    src.sql("INSERT INTO t VALUES (6001, 'y', 1)")      # not into the one that inherits: its rows would count as t's too
+    src.check(*order)
 
 
 @pytest.mark.parametrize("when", ["before the snapshot", "after the first check"])
