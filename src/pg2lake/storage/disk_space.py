@@ -5,6 +5,7 @@ writes new metadata first. An error can still come from a full disk, as other pr
 """
 
 import errno
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -63,7 +64,8 @@ def _is_full(error: BaseException, folder: Path) -> bool:
         # Without room for its journal, SQLite says that it can't open the database.
         return code == sqlite3.SQLITE_FULL or (code == sqlite3.SQLITE_CANTOPEN and short(folder))
     # DuckDB also passes on what a database server says about its own disk, but never as a file it couldn't write.
-    return isinstance(error, duckdb.IOException) and "Could not write" in str(error) and "No space left" in str(error)
+    return (isinstance(error, duckdb.IOException) and "Could not write" in str(error)
+            and any(os.strerror(code) in str(error) for code in FULL))
 
 
 def _existing(folder: Path) -> Path:

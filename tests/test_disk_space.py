@@ -1,5 +1,6 @@
 """Recognising a full disk, whoever says so, and keeping some of it free (storage/disk_space.py)."""
 
+import errno
 import os
 import sqlite3
 
@@ -34,13 +35,14 @@ def caused(error: Exception, cause: Exception) -> Exception:
     return error
 
 
-WROTE = 'IO Error: Could not write file "/x/a.parquet": No space left on device'
+WROTE = 'IO Error: Could not write file "/x/a.parquet": '
 
 
 @pytest.mark.parametrize("error", [
     OSError(28, "Error writing bytes to file"), full_sqlite(), caused(OperationalError("UPDATE", {}, None), full_sqlite()),
-    duckdb.IOException(WROTE), caused(RuntimeError("x"), OSError(28, "No space left on device")), NoRoom("no room")],
-    ids=["a file", "SQLite", "the catalog", "DuckDB", "a cause", "our own check"])
+    duckdb.IOException(WROTE + os.strerror(errno.ENOSPC)), duckdb.IOException(WROTE + os.strerror(errno.EDQUOT)),
+    caused(RuntimeError("x"), OSError(28, "No space left on device")), NoRoom("no room")],
+    ids=["a file", "SQLite", "the catalog", "DuckDB", "a quota", "a cause", "our own check"])
 def test_a_full_disk_is_recognised(error, tmp_path):
     """In the words of every library that writes."""
     assert disk_space.explain(error, tmp_path)
@@ -48,9 +50,10 @@ def test_a_full_disk_is_recognised(error, tmp_path):
 
 @pytest.mark.parametrize("error", [
     OSError(13, "Permission denied"), ValueError("The disk is full"), sqlite3.OperationalError("no such table: t"),
+    duckdb.IOException(WROTE + os.strerror(errno.EIO)),
     psycopg.errors.DiskFull('could not extend file "base/1": No space left on device'),
     duckdb.IOException('IO Error: Failed to execute query: ERROR: could not extend file "base/1": No space left on device')],
-    ids=["rights", "a text", "SQLite", "Postgres's disk", "Postgres's disk, through DuckDB"])
+    ids=["rights", "a text", "SQLite", "a broken disk", "Postgres's disk", "Postgres's disk, through DuckDB"])
 def test_other_errors_are_not_taken_for_it(error, tmp_path):
     """Above all not the disk of the database server, which pg2lake can't help with."""
     assert disk_space.explain(error, tmp_path) is None

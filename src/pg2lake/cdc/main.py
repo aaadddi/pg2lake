@@ -590,6 +590,7 @@ class CDC:
         finally:
             iceberg.clear_staging(s, tables, root, unfinished=False)
         return transactions, copied, rules
+
     def _confirm(self, conn, p: state.Pipeline, position: int) -> None:
         """Everything before `position` is applied: note it here, and only then let the source, or us, delete that part of the log. In
         this order a crash can't leave the source ahead of us, so if it is, another copy of this folder has read on."""
@@ -657,10 +658,11 @@ class CDC:
         """Before anything is read or written: delete what the settings no longer keep. Without this, a full disk would stay full, as
         every run would fail before its _clean_up(). Tables in S3 take no room here."""
         folder = saved_folder(self.settings, p.folder)
-        needed_room = (p.last_error or {}).get("no_room", False)          # more than what is free, although that may not look short
+        # Either can need more than what is free, although that may not look short.
+        failed = (p.last_error or {}).get("no_room", False) or any(mark["failed_at"] for mark in p.out_of_date.values())
         if not is_s3(folder) and not state.being_read(self.settings.warehouse):
             for table in p.tables:
-                iceberg.tidy(self.settings, table, p.retention_s, leftovers=needed_room or disk_space.short(folder))
+                iceberg.tidy(self.settings, table, p.retention_s, leftovers=failed or disk_space.short(folder))
         self._forget_old_changes(p)
 
     def _clean_up(self, p: state.Pipeline, changed: list[str]) -> None:

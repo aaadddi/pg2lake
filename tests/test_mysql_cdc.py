@@ -32,9 +32,10 @@ from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replication
 from pg2lake.cdc.main import NotReady, S3Unavailable  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
 from pg2lake.connection.config import build_dsn, make_settings, to_environment  # noqa: E402
+from pg2lake.copies.lakehouse import get_catalog  # noqa: E402
 from pg2lake.sources.changes import LogBroken, LogWaits  # noqa: E402
 from pg2lake.sources.mysql import binlog, cascades, collector, log, messages, spool, statements  # noqa: E402
-from pg2lake.storage import disk_space  # noqa: E402
+from pg2lake.storage import disk_space, iceberg_files  # noqa: E402
 from pg2lake.verify.rowcheck import MATCHED, RowCheck  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -819,7 +820,7 @@ def test_replaced_files_hold_up_the_saving(db, monkeypatch):
 
 @needs_mysql
 def test_no_room_to_copy_again(db, monkeypatch):
-    """Only the table that has to be copied again waits. The others go on."""
+    """Only the table that has to be copied again waits. The others go on. The next run first deletes what a killed run left."""
     db.cdc.init(TABLES)
     plan = state.load(db.settings.warehouse)
     plan.out_of_date["items"] = {"since": time.time(), "why": "a test says so", "failed_at": 0, "error": ""}
@@ -829,7 +830,13 @@ def test_no_room_to_copy_again(db, monkeypatch):
     db.cdc.run_once()
     plan = state.load(db.settings.warehouse)
     assert "enough room" in plan.out_of_date["items"]["error"] and plan.last_error is None and (1, 1) in copied(db.settings, "orders")
+    table = get_catalog(db.settings).load_table((db.settings.namespace, "items"))
+    left = Path(iceberg_files.plain(table.location())) / "data" / "killed.parquet"
+    left.write_bytes(b"x")
+    db.cdc.run_once()
+    assert not left.exists() and state.load(db.settings.warehouse).out_of_date
     monkeypatch.undo()
+    plan = state.load(db.settings.warehouse)
     plan.out_of_date["items"]["failed_at"] = 0
     state.save(db.settings.warehouse, plan)
     db.cdc.run_once()
