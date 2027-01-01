@@ -33,6 +33,7 @@ stay at the top.
 | `connection/duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
 | `connection/connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
 | `sources/` | One folder per database kind, dispatched by `Settings.kind`; the files beside them are shared. `postgres/source.py`: psycopg connections, read-only, with a statement timeout. `mysql/source.py`: introspection through DuckDB's `mysql` extension. |
+| `sources/connection_check.py`, `sources/network.py` | Tests a connection before it is saved, with the checks of replication for every table the user can read. `ui/parts/connection_test.py` shows the result in New connection. |
 | `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
 | `sources/mysql/query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
 | `sources/mysql/row_values.py`, `json_binary.py` | Rows from MySQL's binlog as the values the first copy has. The extra `mysql` installs `mysql-replication`, which connects and splits the log; JSON, times, sets and text are read by our own code, because the library changes some of them. |
@@ -42,6 +43,7 @@ stay at the top.
 | `sources/mysql/collector.py` | Saves the changes of the replicated tables as soon as MySQL logs them, because MySQL deletes its log by age. Finds every gap, connects again by itself, keeps to a disk limit, and says what the user should know. `cdc run` keeps one going all the time, also after applying failed; other commands start one if none is running |
 | `sources/mysql/spool.py` | The files the log is saved in until it is applied (`warehouse/cdc-spool/`), and where to go on after a crash |
 | `sources/mysql/cascades.py` | Which foreign keys change child tables without a trace in MySQL's log, and which logged changes set them off |
+| `sources/mysql/hidden.py` | Sessions that turn MySQL's logging off (`sql_log_bin = 0`): the check at setup, and the look every second while replication runs, or every 5 minutes for a login that may have only few connections |
 | `sources/mysql/messages.py` | The saved log as the messages of `sources/changes.py` |
 | `sources/mysql/statements.py` | What an SQL statement in the log does to the replicated tables: nothing, `TRUNCATE`, or something that stops replication |
 | `storage/folders.py` | Checks for folders a user chooses. |

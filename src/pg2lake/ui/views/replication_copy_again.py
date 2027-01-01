@@ -94,6 +94,7 @@ def _start_again(settings: Settings, error: Exception) -> None:
 def _copy(settings: Settings) -> str:
     """Stop the schedule, copy, and start it. Returns why it didn't start, or "". Draws nothing, so that Streamlit can't end it halfway
     when the page is closed."""
+    state.refuse_newer(state.load(settings.warehouse))         # before the schedule is stopped: we couldn't start it again
     active = state.runner_active(settings.warehouse)
     was_running = active and not state.stop_requested(settings.warehouse)          # else the user has stopped it, and it is ending
     if active and not background.stop(settings):

@@ -5,6 +5,8 @@ shared:
 
   logs.py       picks a kind's log module, for replication, and says what each has to provide
   changes.py    the changes as every log module gives them, and what is known about the source and its log
+  connection_check.py   tests a connection before it is saved, for the interface
+  network.py    can a server be reached at all?
   query.py      a query on a source and on its copies, for the Tables page
   column.py     one column of a table, for display
 

@@ -270,12 +270,10 @@ In Python: `lake.cdc().init(["orders", "customers"], publication="pg2lake")`. Th
   the SQL to remove the rest.
 - **It has to send inserts, updates, deletes and truncates.** Row filters and column lists are refused: the copy could never match.
   So is `publish_via_partition_root`, with which changes to a partition can be missing without a trace.
-- **Other tables in it are ignored.** Tables are recognised by Postgres's id, so a renamed or replaced one is noticed.
+- **Other tables in it are ignored.** In pg2lake's own publication, a change to a table that isn't replicated stops it.
 - **`REPLICA IDENTITY FULL` must be set before a table without a key is published.** Otherwise Postgres refuses the application's
   updates. The SQL that `cdc check` prints does both in one transaction, or neither.
-- **If the publication changes, replication may stop** and need a new first snapshot: when a table was taken out, even if it was added
-  again, and when options or the owner were changed. Changes may have been lost in between, and the log doesn't show it. That also stops it after a
-  harmless edit of the options. Adding a table doesn't.
+- **If the publication changes, replication may stop**, as with [pg2lake's own](#tables-that-change-names).
 - **Name the tables** instead of using `FOR ALL TABLES` or a whole schema. With those, a table that is made `UNLOGGED` or moved to another
   schema for a while loses changes without a trace; `cdc check` warns about it, and `verify` finds the difference. A partition has to be
   named itself: one that is only published through its partitioned table is refused.
@@ -324,7 +322,7 @@ every `--every`. The first copy does that too, while it runs.
   always stay free. When it is full, saving waits until changes were applied. Nothing that wasn't applied is deleted. A transaction can
   exceed the limit by some MB before that is noticed.
 - **`cdc status`** shows the space used and the warnings: MySQL can't be reached, little room, a log that may be deleted soon, changed settings, and
-  sessions with logging turned off (`sql_log_bin`).
+  [sessions with logging turned off](#changes-that-mysql-doesnt-log).
 - **Lost changes stop replication.** The copy stays readable as it was. pg2lake never copies the tables again by itself after that, because it loads the
   database: [copy them again](#copying-the-tables-again) when it suits you.
 - **What else stops it:** `ALTER TABLE` that changes columns or the primary key ([#68](https://github.com/aaadddi/pg2lake/issues/68)), `RENAME`, `DROP`, writes in statement format, a
@@ -332,6 +330,34 @@ every `--every`. The first copy does that too, while it runs.
 - **The saved changes are rows of your tables, not encrypted.** Only your own account can read the files.
 
 Problems for each version of MySQL are in [the report](https://github.com/aaadddi/pg2lake/issues/71).
+
+### Changes that MySQL doesn't log
+
+An administrator can turn logging off for their own session with `SET sql_log_bin = 0`. What they change then is in the tables, but not in the
+log, so the copy doesn't get it. pg2lake can't repair that, but it looks for such sessions and warns:
+
+| It looks at | How often | What it sees |
+|---|---|---|
+| open sessions | every second; `--watch-sessions-every 10s` changes that, with `init` or `set` | who has logging turned off now, however they did it |
+| MySQL's statistics of statements | when it connects, then every 5 minutes | that a session did it, also if it is closed by now |
+
+- **The warning** is in `cdc run`, `cdc status` and on the Replication page. It comes when such a session is first seen and when it is gone, for new ones at most
+  every 5 minutes. Replication goes on. `pg2lake verify` shows whether the copy misses anything; if so, [copy the tables again](#copying-the-tables-again).
+- **pg2lake also says when it can't see enough**: the statistics are turned off or full, keep too little of each statement, or its login may not read them. The warning has the command
+  that helps. A setting changed with `UPDATE performance_schema...` is back to its old value after a restart of MySQL, unless it is also changed in MySQL's configuration.
+- **It also says when looking fails** for more than a minute, with the reason. It keeps trying, and replication goes on.
+- **Connections:** if the login may have fewer than 8 at once (`MAX_USER_CONNECTIONS`), pg2lake doesn't keep one open for this. It then looks for open sessions only every
+  5 minutes, on a connection that it opens for a moment anyway, and says so. Measured on MySQL 8.0 and 8.4 for one replication: the first copy needed up to 5
+  connections, a running replication 3, and `verify` during it 6.
+- **The times** in the warning are by this computer's clock, also if MySQL's differs.
+- **What it can miss:** a session that is open for less than the interval, if it ran the `SET` in a stored procedure or a prepared statement, because
+  the statistics don't show those. And all that happened while nothing ran here, if MySQL was restarted or its statistics were emptied since. Only `verify` finds everything.
+- **The load:** one more connection, and one small query each time. On MySQL 8.4 it took 0.3 ms with a few sessions, 7 ms with 300 and 12 ms with 500.
+
+### After an update of pg2lake
+
+Restart `cdc run` and the interface. One that is still running the older version can show a replication whose settings a newer version saved, but it
+refuses to run or change it, because it would lose what it doesn't know. The same holds if you go back to an older version. (Versions before this rule fail with an error instead.)
 
 ### Tables changed by foreign keys
 
@@ -398,6 +424,34 @@ after a crash two tables can be at different positions until the next run.
 
 A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
 invalidated slot all stop replication with the reason. The copy stays at its last good position.
+
+#### Tables that change names
+
+Two replicated tables with the same columns can swap names, which is a common way to put a rebuilt table live. The log and the copies go by
+name, so pg2lake also saves Postgres's own id of each table and of its place in the publication. It compares both with Postgres's catalog
+before each run and after each round. Every table description in the log has the table's id too, and that is compared as well.
+Replication stops and needs a [new copy](#copying-the-tables-again) if:
+
+- a table has the name of another one now, even if no row changed since;
+- a row was changed while its table had another name, even if the names are back;
+- a table was taken out of the publication, even if it was added again, or the publication's options or owner were changed. Changes may
+  have been lost in between, and the log doesn't show it. That also stops it after a harmless edit of the options.
+
+Names that were changed and put back before any row changed are fine, and so is adding a table to the publication. The same check
+runs during the first copy, which has to be made again if a table was swapped meanwhile.
+
+**Replications from before 2026-12-31** have no saved ids for pg2lake's own publication. Their next run finds them in Postgres's catalog,
+which still shows the tables that the publication was made for, in the plan's order. So they go on without a new copy, unless something
+above has happened. If one of the tables inherits from another, the order says too little, so they always need a new copy.
+
+Two things can't be found: a swap whose changes an older version already applied, and that was put back since;
+and, from Postgres 18 on, changes made while the publication was gone, if someone dropped it and made it again with the same tables in
+the same order. Up to Postgres 17, Postgres itself refuses to read its log then, so replication stops (tested with 17 and 18).
+`verify` compares the rows as they are now: it counts those that still differ and shows examples. A row that was changed and changed back looks right,
+although the change log lacks both changes.
+
+A major upgrade of Postgres with `pg_upgrade` that keeps the slots (from version 17 on) probably gives the publication new ids, and
+then a new copy is needed. Not tested.
 
 **A changed primary key** stops it too. The copy finds rows by the key the table had at setup, and Postgres sends only the key
 of a deleted row, so a delete logged under another key couldn't be applied. It is checked twice: in Postgres before each
@@ -473,6 +527,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
   errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
+  Also tables that swap names, are replaced or taken out of the publication, with and without saved ids.
 - `tests/test_cdc_ready_made.py`: an administrator's publication, used by a user with only `SELECT` and `REPLICATION`: every way it can
   change, other tables in it, and the SQL that `cdc check` prints, run as printed.
 - `tests/test_cdc_verify.py`, `tests/test_mysql_verify.py`: `verify` on tables that are changing, after crashes, and when it can't finish in time.

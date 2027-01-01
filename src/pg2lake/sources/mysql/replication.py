@@ -8,17 +8,21 @@ import re
 import ssl
 import zlib
 from contextlib import contextmanager
+from dataclasses import replace
 
 import pymysql
 
-from ..changes import Check, Table
-from . import cascades, row_values, source
+from ..changes import LOGIN, NETWORK, REPLICATION, SERVER, TABLES, Check, LoginRefused, Table, not_checked
+from ..network import shown, why_unreachable
+from . import cascades, hidden, row_values, source
 
 DAY_S = 86400
 # What can go wrong on each version of MySQL, with what was tested. Warnings about the version link to it.
 REPORT = "https://github.com/aaadddi/pg2lake/issues/71"
 REFUSE_RETENTION_S, WARN_RETENTION_S = 1 * DAY_S, 7 * DAY_S
 CONNECTION_ERRORS = (pymysql.err.OperationalError, pymysql.err.InterfaceError)
+# Errors that stay until a person does something. Trying a wrong password again and again can lock the account.
+ONLY_A_PERSON = {1044, 1045, 1049, 1129, 1130, 1142, 1227, 1251, 1524, 1698, 1820, 1862, 3118, 3159, 3955}
 
 # Setting -> the value it must have, and why
 _LOG_SETTINGS = {
@@ -81,8 +85,83 @@ def _rows(conn, sql: str, *args) -> list[tuple]:
 # ---------------------------------------------------------------- the server
 
 def check(conn, schema: str, tables: list[str]) -> list[Check]:
-    """Everything CDC needs, each with what to do about it. Reads only."""
+    """Everything CDC needs, in the groups of changes.GROUPS, each with what to do about it. Reads only."""
     show = dict(_rows(conn, "SHOW GLOBAL VARIABLES"))
+    out = [Check("network", True, _address(conn), group=NETWORK), Check("login", True, _login(conn), group=LOGIN),
+           Check("server", True, _server(show), group=SERVER)]
+    if tables:
+        out.append(_check_reading(conn, schema, tables))
+    return out + [replace(c, group=REPLICATION) for c in _check_replication(conn, schema, tables, show)]
+
+
+def _address(conn) -> str:
+    """Where the connection goes."""
+    return "connected on this computer" if conn.unix_socket else f"{shown(conn.host, conn.port)} answers"
+
+
+def _login(conn) -> str:
+    """Who is connected, and is the connection encrypted?"""
+    cipher = _rows(conn, "SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+    return f"signed in as {_rows(conn, 'SELECT USER()')[0][0].rsplit('@', 1)[0]}" + (
+        "" if conn.unix_socket else ", encrypted" if cipher and cipher[0][1] else ", not encrypted")
+
+
+def _server(show: dict) -> str:
+    """Its name and version. Older versions and MariaDB can be copied too, only not replicated."""
+    return f"{'MariaDB' if _is_mariadb(show) else 'MySQL'} {show['version']}"
+
+
+def _check_reading(conn, schema: str, tables: list[str]) -> Check:
+    """May this user read the tables? Enough for copying them once. MySQL doesn't show tables on which a user has no right at all."""
+    refused = [t for t in tables if _why_unreadable(conn, schema, t)]
+    return Check("read tables", not refused, f"can't read {', '.join(refused)}" if refused else "this user may read them", group=TABLES,
+                 sql="\n".join(f"GRANT SELECT ON {_quote(schema)}.{_quote(t)} TO {_account(conn)};" for t in refused))
+
+
+def _why_unreadable(conn, schema: str, table: str) -> str:
+    """What MySQL says when this user reads a whole table, "" if it may. It can have the right for only some columns."""
+    try:
+        _rows(conn, f"SELECT * FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
+    except pymysql.err.MySQLError as error:
+        return str(error.args[-1])
+    return ""
+
+
+def visible_tables(conn, schema: str) -> dict[str, bool]:
+    """{table: may this user read it?}. MySQL doesn't tell about tables on which a user has no right at all."""
+    tables = [name for name, in _rows(conn, "SELECT table_name FROM information_schema.tables WHERE table_schema = %s "
+                                            "AND table_type = 'BASE TABLE' ORDER BY 1", schema)]
+    return {t: not _why_unreadable(conn, schema, t) for t in tables}
+
+
+def connection_failed(settings, error: Exception) -> list[Check]:
+    """Is it the network or the login? Only called after connecting failed."""
+    parts = source._parse(settings.dsn)
+    why = " ".join(source.redact(str(error.args[-1] if error.args else error), settings.dsn).split())
+    if "socket" in parts:
+        address, unreachable = "MySQL", "" if _from_server(error) else why
+    else:
+        port = parts.get("port", source.DEFAULT_PORT)
+        address = shown(parts["host"], port)
+        unreachable = "" if _from_server(error) else why_unreachable(parts["host"], port, "MySQL")
+    if unreachable:
+        return [Check("network", False, f"{address}: {unreachable}", group=NETWORK), *not_checked(NETWORK)]
+    return [Check("network", True, f"{address} answers", group=NETWORK), Check("login", False, why, group=LOGIN), *not_checked(LOGIN)]
+
+
+def _from_server(error: Exception) -> bool:
+    """Did the server send this error? The numbers from 2000 to 2999 are for those that a client finds itself."""
+    code = error.args[0] if error.args else None
+    return isinstance(error, LoginRefused) or isinstance(code, int) and code >= 1000 and not 2000 <= code < 3000
+
+
+def setup_sql(conn, schema: str, tables: list[str]) -> list[str]:
+    """What an administrator can run to add what is missing. Settings that SQL can't change aren't in it: the checks explain those."""
+    return [c.sql for c in check(conn, schema, tables) if not c.ok and c.sql]
+
+
+def _check_replication(conn, schema: str, tables: list[str], show: dict) -> list[Check]:
+    """The log, the right to read it, and the tables."""
     version = _check_version(show)
     if not version.ok:
         return [version]
@@ -92,7 +171,7 @@ def check(conn, schema: str, tables: list[str]) -> list[Check]:
     out += _check_rights(conn, schema, show)
     if out[1].ok:
         out += _check_what_is_logged(conn, schema, show)
-        out += [_check_retention(conn, show, on_rds), _check_hidden(conn)]
+        out += [_check_retention(conn, show, on_rds), hidden.check(conn)]
     logged = _logs_cascades(show)
     return out + [_check_table(conn, schema, t, logged, show["version"]) for t in tables]
 
@@ -118,9 +197,14 @@ def log_end(conn) -> tuple[str, int]:
     return _log_status(conn, _version(show))[0][:2]
 
 
+def _is_mariadb(show: dict) -> bool:
+    """Is it MariaDB, which says that it is MySQL in most places?"""
+    return "mariadb" in f"{show['version']} {show.get('version_comment', '')}".lower()
+
+
 def _check_version(show: dict) -> Check:
     """MySQL 8.0 or later. MariaDB's log is different."""
-    if "mariadb" in f"{show['version']} {show.get('version_comment', '')}".lower():
+    if _is_mariadb(show):
         return Check("MySQL version", False, f"this is MariaDB {show['version']}, which can't be replicated yet. See {REPORT}")
     return Check("MySQL version", _version(show) >= (8,), f"{show['version']} (8.0 or later is needed)" + (
         "" if _version(show) >= (8,) else f". See {REPORT}"))
@@ -130,7 +214,12 @@ def _how_to_set(name: str, value: str, on_rds: bool) -> str:
     """What an administrator does to change a setting."""
     if on_rds:
         return f"Set {name} to {value or 'an empty value'} in the parameter group"
-    return f"Run SET PERSIST {name} = '{value}';"
+    return f"Run {_set_sql(name, value)}"
+
+
+def _set_sql(name: str, value: str) -> str:
+    """The command that changes a setting, also for after a restart."""
+    return f"SET PERSIST {name} = '{value}';"
 
 
 def _check_log_on(show: dict, on_rds: bool) -> Check:
@@ -147,7 +236,8 @@ def _check_setting(show: dict, name: str, on_rds: bool) -> Check:
     needed, why = _LOG_SETTINGS[name]
     ok = show[name].upper() == needed
     return Check(name, ok, (show[name] or "empty") + (
-        "" if ok else f"; needs {needed or 'to be empty'}, {why}. {_how_to_set(name, needed, on_rds)}"))
+        "" if ok else f"; needs {needed or 'to be empty'}, {why}. {_how_to_set(name, needed, on_rds)}"),
+                 sql="" if on_rds else _set_sql(name, needed))
 
 
 def _check_what_is_logged(conn, schema: str, show: dict) -> list[Check]:
@@ -188,7 +278,7 @@ def _check_retention(conn, show: dict, on_rds: bool) -> Check:
     advice = (f"If pg2lake can't read it for that long, changes are lost. To keep it for 7 days, an administrator can run "
               f"{command} It takes more disk space on the server{_log_size(conn)}. See {REPORT}")
     if kept < REFUSE_RETENTION_S:
-        return Check("log retention", False, f"{is_kept}; at least 24 hours are needed. {advice}")
+        return Check("log retention", False, f"{is_kept}; at least 24 hours are needed. {advice}", sql=command)
     return Check("log retention", True, is_kept, warning=f"{is_kept}. {advice}" if kept < WARN_RETENTION_S else "")
 
 
@@ -222,60 +312,26 @@ def _log_size(conn) -> str:
     return f": the log takes {size / 1e9:.1f} GB now" if size >= 1e8 else f": the log takes {size / 1e6:.0f} MB now"
 
 
-# ---------------------------------------------------------------- changes that aren't logged
-
-def hidden_changes(conn) -> tuple[int, float | None] | None:
-    """(sessions that have logging turned off now, when a session last changed that: seconds since 1970). None if this user
-    may not ask, or the server doesn't count.
-
-    An administrator can turn the binlog off for their own session, with SET sql_log_bin = 0. What is changed then is in the
-    tables, but not in the log. MySQL's statistics only show that it happened, not to which tables, and they start again
-    with the server."""
-    try:
-        if not _rows(conn, "SELECT @@performance_schema")[0][0]:
-            return None
-        off = _rows(conn, "SELECT COUNT(*) FROM performance_schema.variables_by_thread "
-                          "WHERE variable_name = 'sql_log_bin' AND variable_value = 'OFF'")[0][0]
-        last = _rows(conn, "SELECT UNIX_TIMESTAMP(MAX(last_seen)) FROM performance_schema.events_statements_summary_by_digest "
-                           "WHERE LOWER(digest_text) LIKE 'set %sql_log_bin%' AND count_star > sum_errors")[0][0]
-    except pymysql.err.MySQLError:
-        return None
-    return off, None if last is None else float(last)
-
-
-def _check_hidden(conn) -> Check:
-    """Does somebody make changes that the log doesn't have?"""
-    name, found = "changes hidden from the log", hidden_changes(conn)
-    if found is None:
-        user, host = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
-        why = ("can't be checked. An administrator can turn logging off for a session (sql_log_bin = 0), and its changes would be "
-               f"missing in the copy. To let pg2lake look for that, run GRANT SELECT ON performance_schema.* TO '{user}'@'{host}';")
-        return Check(name, True, "can't be checked", warning=why)
-    off, last = found
-    if not off and last is None:
-        return Check(name, True, "none since MySQL started")
-    now = f"{off} open session{'' if off == 1 else 's'} have logging turned off now" if off != 1 else (
-        "1 open session has logging turned off now")
-    return Check(name, True, now if off else "logging was turned off or on for a session before", warning=(
-        (now if off else "Someone has turned logging off or on for a session since MySQL started")
-        + " (sql_log_bin). Changes made with logging off don't reach the copy. If that happens after the first copy, copy "
-          "the tables again"))
-
-
 # ---------------------------------------------------------------- rights
 
 def _check_rights(conn, schema: str, show: dict) -> list[Check]:
     """May this user follow the log, and lock the tables for the moment the first copy starts from?"""
-    user = _rows(conn, "SELECT CURRENT_USER()")[0][0]
+    account = _account(conn)
     grants = [row[0] for row in _rows(conn, "SHOW GRANTS")]           # with those of the roles that are turned on
-    name, host = user.rsplit("@", 1)
-    account = f"'{name}'@'{host}'"
+    name = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)[0]
     out = []
-    for right, where in (("REPLICATION SLAVE", "*.*"), ("REPLICATION CLIENT", "*.*"), ("LOCK TABLES", f"`{schema}`.*")):
+    for right, where in (("REPLICATION SLAVE", "*.*"), ("REPLICATION CLIENT", "*.*"), ("LOCK TABLES", f"{_quote(schema)}.*")):
         ok = _granted(grants, right, None if where == "*.*" else schema, exact_names=show.get("partial_revokes") == "ON")
+        command = f"GRANT {right} ON {where} TO {account};"
         out.append(Check(right, ok, f"{name} has this right" if ok else
-                         f"{name} doesn't have this right. An administrator can run GRANT {right} ON {where} TO {account};"))
+                         f"{name} doesn't have this right. An administrator can run {command}", sql=command))
     return out
+
+
+def _account(conn) -> str:
+    """This user as MySQL's GRANT takes it."""
+    name, host = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
+    return "@".join("'" + part.replace("\\", "\\\\").replace("'", "''") + "'" for part in (name, host))
 
 
 def _granted(grants: list[str], right: str, schema: str | None, exact_names: bool) -> bool:
@@ -341,11 +397,8 @@ def _check_table(conn, schema: str, table: str, logged: bool, version: str) -> C
     """Can this table be replicated, and is there something the user should know about it?"""
     found = describe_table(conn, schema, table)
     problems = list(found.problems)
-    if found.columns:
-        try:
-            _rows(conn, f"SELECT 1 FROM {_quote(schema)}.{_quote(table)} LIMIT 0")
-        except pymysql.err.MySQLError as error:
-            problems.append(f"can't be read: {error.args[-1]}")
+    if found.columns and (why := _why_unreadable(conn, schema, table)):
+        problems.append(f"can't be read: {why}")
     if problems:
         return Check(f"table {table}", False, "; ".join(problems))
     how = ("key: " + ", ".join(found.columns[i][0] for i in found.keys) if found.keys else

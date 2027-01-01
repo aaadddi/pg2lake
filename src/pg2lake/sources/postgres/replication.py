@@ -7,6 +7,7 @@ Peeking doesn't move the slot: that is a separate step, done once the changes ar
 import json
 import os
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -58,10 +59,37 @@ def converter(type_name: str, oid: int):
 
 # ---------------------------------------------------------------- connection and tables
 
+class _Connection(psycopg.Connection):
+    """A connection that counts as lost if the server says nothing for `silence_s` seconds. libpq has no such limit after the login."""
+    silence_s: float | None = None
+
+    def wait(self, gen, *args, **kwargs):
+        """Wait for an answer, as psycopg does for every statement."""
+        return super().wait(gen if self.silence_s is None else self._not_silent(gen), *args, **kwargs)
+
+    def _not_silent(self, gen):
+        """The same steps as `gen`. psycopg also goes on, with nothing, when the server hasn't said anything for a moment."""
+        heard = time.monotonic()
+        try:
+            wanted = next(gen)
+            while True:
+                ready = yield wanted
+                if ready:
+                    heard = time.monotonic()
+                elif time.monotonic() - heard > self.silence_s:
+                    self.close()
+                    raise psycopg.OperationalError(f"the server said nothing for {self.silence_s:g} s")
+                wanted = gen.send(ready)
+        except StopIteration as done:
+            return done.value
+
+
 @contextmanager
-def connect(settings):
-    """An autocommit connection whose value formats are the ones CONVERTERS expects."""
-    with psycopg.connect(settings.dsn, autocommit=True) as conn:
+def connect(settings, silence_s: float | None = None):
+    """An autocommit connection whose value formats are the ones CONVERTERS expects. Until the login, libpq's connect_timeout is the limit
+    for a server that says nothing, and after it `silence_s`."""
+    with _Connection.connect(settings.dsn, autocommit=True) as conn:
+        conn.silence_s = silence_s
         for name, value in (("timezone", "UTC"), ("datestyle", "ISO, YMD"), ("bytea_output", "hex"),
                             ("extra_float_digits", "1"), ("statement_timeout", "0")):
             conn.execute("SELECT set_config(%s, %s, false)", (name, value))
@@ -249,10 +277,18 @@ def slot_status(conn, slot: str) -> dict | None:
                     "wal_status": row[2] or "reserved", "active": row[3]}
 
 
-def published(conn, publication: str, schema: str) -> set[str]:
-    """The tables of this schema that the publication holds."""
-    return {r[0] for r in conn.execute("SELECT tablename FROM pg_publication_tables WHERE pubname = %s "
-                                       "AND schemaname = %s", (publication, schema))}
+def first_tables(conn, publication: str) -> list[int]:
+    """The ids of the tables that CREATE PUBLICATION named and that weren't taken out since, in its order. Empty if the publication
+    itself was changed since. `xmin` is the transaction that wrote a row, and that statement writes all of them in one."""
+    return [r[0] for r in conn.execute("SELECT r.prrelid::int8 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid "
+                                       "WHERE p.pubname = %s AND r.xmin = p.xmin ORDER BY r.oid", (publication,))]
+
+
+def inheriting(conn, tables: list[int]) -> set[int]:
+    """Those of these tables, by id, that inherit from another one of them, also through tables in between."""
+    return {r[0] for r in conn.execute("WITH RECURSIVE below(id) AS (SELECT inhrelid FROM pg_inherits WHERE inhparent = ANY(%s::oid[]) "
+                                       "UNION SELECT i.inhrelid FROM pg_inherits i JOIN below b ON i.inhparent = b.id) "
+                                       "SELECT id::int8 FROM below WHERE id = ANY(%s::oid[])", (tables, tables))}
 
 
 @dataclass(frozen=True)

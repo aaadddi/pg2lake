@@ -17,6 +17,7 @@ from test_mysql_first_copy import TABLES, copied, database, needs_mysql, rows_of
 
 from pg2lake.cdc import CDC, CDCError, iceberg, state  # noqa: E402
 from pg2lake.connection.config import make_settings  # noqa: E402
+from pg2lake.sources.mysql import hidden  # noqa: E402
 from pg2lake.sources.mysql import replication as checks  # noqa: E402
 from pg2lake.sources.mysql.source import _parse  # noqa: E402
 
@@ -76,7 +77,7 @@ def test_setup_run_and_stop(db, press):
     click(at, "Take the first snapshot")
     p = state.load(s.warehouse)
     assert not at.error and (p.tables, p.log_limit) == (["orders"], 40 * MB)
-    assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Waiting in the log"]      # as for Postgres
+    assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Log since last run"]      # as for Postgres
 
     db.execute("INSERT INTO orders VALUES (7, 7)")
     click(at, "Show the changes waiting")
@@ -119,7 +120,7 @@ def test_a_limit_that_is_nearly_used_up(db):
         db.execute("INSERT INTO big VALUES (1, REPEAT('x', 1300000))")
         until(lambda: CDC(s).status()["saved_bytes"] > 1_300_000)
         until(lambda: any("More than 50%" in w.value for w in at.run().warning))
-        assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Waiting in the log"]
+        assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Log since last run"]
     finally:
         db.cdc.stop(), saving.join()
 
@@ -363,6 +364,54 @@ def test_a_new_copy_that_was_killed(db, monkeypatch):
     click(at, "Copy now")
     assert not at.error and at.metric[0].value == "Running" and state.load(s.warehouse).log_limit == 30 * MB
     assert copied(s, "orders") == rows_of(db, "orders")
+
+
+@needs_mysql
+def test_how_often_to_look_for_hidden_changes(db, monkeypatch):
+    """The setting is on the page, and a warning about statistics that can't be used is shown there."""
+    db.cdc.init(["orders"], watch_sessions_s=10)
+    at = app(db.settings)
+    at.session_state["page_view"] = "main"
+    at.run()
+    chosen = next(s for s in at.selectbox if s.label == "Look for sessions without logging every")
+    assert chosen.value == 10
+    chosen.select(300.0)
+    click(at, "Save")
+    assert state.load(db.settings.warehouse).watch_sessions_s == 300
+    monkeypatch.setattr(hidden, "_gap", lambda conn: "they are turned off")       # really: test_mysql_hidden.py
+    db.cdc.run_once()
+    at.run()
+    assert any("may go unnoticed" in w.value for w in at.warning)
+
+
+@needs_mysql
+def test_a_page_that_is_older_than_the_saved_plan(db, monkeypatch):
+    """pg2lake was updated while the page is open: it still shows the replication, and says what to do when something is changed. The schedule
+    of the newer version isn't stopped for a change that is then refused."""
+    db.cdc.init(["orders"])
+    with state._connect(db.settings.warehouse) as con:
+        con.execute("UPDATE cdc SET body = json_set(body, '$.of_a_newer_version', 1)")
+    at = app(db.settings)
+    at.session_state["page_view"] = "main"
+    at.run()
+    assert not at.exception and not at.error and "Saving changes" in str([t.value for t in at.dataframe])
+    click(at, "Save")
+    assert not at.exception and any("newer version of pg2lake" in e.value for e in at.error)
+    from pg2lake.cdc import background
+    from pg2lake.ui.views.replication_copy_again import _copy
+
+    stopped = []
+    with monkeypatch.context() as running:
+        running.setattr(state, "runner_active", lambda warehouse: True)
+        running.setattr(background, "stop", lambda settings: stopped.append(settings) or True)
+        next(c for c in at.checkbox if c.label.startswith("I understand that starting")).check().run()
+        click(at, "Stop replicating")
+        assert any("newer version of pg2lake" in e.value for e in at.error)
+        with pytest.raises(state.Newer):
+            _copy(db.settings)
+    assert not stopped
+    with state._connect(db.settings.warehouse) as con:                    # so that the test can clean up
+        con.execute("UPDATE cdc SET body = json_remove(body, '$.of_a_newer_version')")
 
 
 @needs_mysql

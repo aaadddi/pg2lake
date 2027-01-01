@@ -26,6 +26,7 @@ OUT = HERE / "_site"
 # The order of the documentation menu: group title -> page names (docs/<name>.md).
 MENU = {
     "Introduction": ["index", "get-started"],
+    "Connect": ["amazon-rds"],
     "Guides": ["copy-tables", "check-copies", "keep-up-to-date", "doctor", "compare"],
     "Reference": ["commands", "python", "interface", "safety-and-limits"],
 }

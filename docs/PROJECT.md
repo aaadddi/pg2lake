@@ -313,12 +313,15 @@ These need a server, and are skipped without one:
 | `test_mysql_values.py` (values read from MySQL's binlog against the first copy: every type, JSON, refused types) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_setup.py` (what MySQL needs before replication; the commands shown are run and must repair it) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_first_copy.py` (the first copy plus the binlog after it is what MySQL has, while others write; both isolation levels) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
+| `test_connection_check.py` (testing a connection, and its button: rights added one by one with the SQL that is shown, wrong password, row-level security) | `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_MYSQL`, for the parts with a server |
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
 | `test_cdc_new_files.py` (a write that fails leaves no data files, also none that were written at the same time) | Nothing |
 | `test_mysql_collector.py` (saving MySQL's log: killed and cut off at random, silent connections, a deleted, reset or shortened log, a full disk, large transactions) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
 | `test_mysql_verify.py` (`verify` on tables replicated from MySQL, while an application writes) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
 | `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
+| `test_mysql_hidden.py` (sessions that turn MySQL's logging off are seen and told once, and so are statistics that are off, full or cut off, and looking that fails; also while the saved log is full, and during a large transaction) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
+| `test_cdc_newer_plan.py` (a plan saved by a newer version is shown, never changed) | nothing |
 | `test_app_mysql_replication.py` (the Replication page for MySQL: setup, settings, warnings, copying again after a confirmation) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
 | `test_app_mysql_history.py` (Snapshots, History and Changes for MySQL: a change's proof, tables copied again) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
 | `test_start_over.py` (copying all tables of a replication again, also after a failure) | `PG2LAKE_TEST_CDC_PG` |
@@ -402,6 +405,7 @@ names looked the same). The note now also holds the connection's id.
 | K37 | When a replication moves to another folder, the rows of earlier snapshots stay behind, also those of manual ones |
 | K38 | Every replication reads Postgres's whole log by itself, so several of the same tables cost that many reads |
 | K40 | Replication with a ready-made publication for all tables or a whole schema: a table that is made `UNLOGGED` or moved to another schema for a while loses changes without a trace. A publication that names the tables avoids it, and `cdc check` says so: [cdc.md](cdc.md#a-publication-that-an-administrator-made). Reproduced on 2026-12-31 |
+| K41 | Replications from before 2026-12-31 on Postgres 18 or later: if someone deleted pg2lake's publication and made it again with the same tables in the same order, before the first run with a newer version, changes made in between are missing without a trace. `verify` counts the rows that still differ and shows examples, but can't notice changes that were undone since, which the change log lacks: [cdc.md](cdc.md#tables-that-change-names). Reproduced on 2027-01-01 |
 | K28 | The change log more than doubled the memory for a 1,000,000-row transaction (1.3 → 2.9 GB) |
 | K29 | **High priority.** The schedule doesn't start by itself after a restart of the computer. The home page lists what was interrupted and goes on with it, but only once pg2lake is opened; until then the database may delete changes. Starting at boot: [#90](https://github.com/aaadddi/pg2lake/issues/90) |
 | K22 | `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are superseded experiments that could be deleted |

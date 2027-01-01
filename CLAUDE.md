@@ -231,11 +231,30 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   connection `Present.con`, so `RowCheck` opens the copies there, and nothing may use `con.cursor()` on it (another session shows live data: a real bug the
   tests found). The table is locked for ~1 ms: without a lock nearly every position was wrong. `Moment.unlogged` turns a difference into `outdated`.
   Tests: `tests/test_mysql_verify.py`.
-- Ready-made publications (2026-12-31, issue 101): `init(publication=)`. `Pipeline.published` isn't empty then: ids from Postgres's catalog, compared
-  before and after every reading (`log._check_ready_made`), because a table taken out and put back leaves no trace in the log. pg2lake then never creates,
+- Sessions that hide changes (2026-12-31, issue 98): `sources/mysql/hidden.py`. `Watch` has its own thread and connection in the collector: open sessions every
+  `Pipeline.watch_sessions_s` (1 s), statistics every 5 minutes. `hidden_at` is the key of the warning, so it must not move while a session stays open.
+  `Performance_schema_digest_lost` never goes down: full statistics = the row without a digest. Never load-test MySQL with thousands of connections on
+  the shared Docker: it ran out of memory and killed servers. Give such a server its own `--memory`.
+  Its thread may never end by an error (`_note` tells it instead). A login with fewer than `CONNECTIONS` gets no connection of its own for this: the
+  collector asks along on its own (`look_along`). Never mix MySQL's clock with ours: `hidden_seen` is MySQL's, all other times are ours.
+  Watcher and collector can look at the same time: looks are numbered, and an older answer never replaces a newer one. Within a transaction only
+  `_tell` saves the status (never `tick`, which makes half a transaction safe). Tests that need the statistics use `own_statistics` (a lock on the server).
+- Plans of a newer version (2026-12-31): `state.load` leaves out unknown fields (`Pipeline.unknown`), `state.lock` and `state.save` raise `Newer`. So a new
+  field needs a default, and everything that changes a replication must hold `state.lock`. `-k NAME` also matches file names: select one test with `file::test`.
+- Ready-made publications (2026-12-31, issue 101): `init(publication=)`. `Pipeline.ready_made`. `Pipeline.published` has ids from Postgres's catalog, compared
+  before and after every reading (`log._check_publication`), because a table taken out and put back leaves no trace in the log. pg2lake then never creates,
   changes or drops anything but the slot. `sources/postgres/checks.py`: checks in `changes.GROUPS`, and `setup_sql` for the administrator (`FULL` before
-  publishing, in one transaction). MySQL's checks have no groups yet. The choice in the interface and the guide for users come next. Tests:
+  publishing, in one transaction). The choice in the interface and the guide for users come next. Tests:
   `tests/test_cdc_ready_made.py`.
+- Test connection (2026-12-31, issue 105): `sources/connection_check.py` runs a log module's `check` for all tables the user can read (`visible_tables`:
+  `information_schema` hides the others in Postgres). MySQL's checks have the same groups now, and `Check.sql` is what its `setup_sql` collects. Missing
+  rights for replication only warn there. In MySQL a refused login is `changes.LoginRefused`, not one of
+  `CONNECTION_ERRORS`; in Postgres it is a `psycopg.OperationalError`, which is one. Tests: `tests/test_connection_check.py`.
+- Amazon RDS (2027-01-01): `_Found.on_rds` chooses the advice, because RDS refuses `ALTER SYSTEM`; `setup_sql` then leaves it out. `Report.empty`: no tables
+  is not an error. Guide for users: `website/docs/amazon-rds.md`, whose last section says what was really tried: keep it true.
+- Table ids (2026-12-31): `Pipeline.published` is saved for pg2lake's own publications too, because log messages and copies go by name and two
+  tables can swap names. Older plans have none: `log._find_ids` takes them from the publication's entries, which are in the plan's order and
+  written by the transaction that made the publication (`xmin`). Tests: the last part of `tests/test_cdc_postgres.py`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

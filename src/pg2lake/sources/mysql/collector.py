@@ -17,13 +17,13 @@ import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 import pymysql
 
 from ...formatting import human, local_time
-from . import binlog, cascades, replication, row_values, spool, statements
+from . import binlog, cascades, hidden, replication, row_values, spool, statements
 
 FOLDER = "cdc-spool"
 STATUS_FILE, LOCK_FILE, STOP_FILE = "status.json", "lock", "stop"
@@ -36,12 +36,11 @@ SAVE_S = 1                                   # how often what was read is made s
 ROOM_BYTES = 8 << 20                         # within a transaction, look at the disk again after this much
 LONGEST_WAIT_S = 60                          # between two tries to connect
 TROUBLE_S = 300                              # a lost connection is worth a warning after this long
+BLIND_S = 60                                 # not being able to look for sessions without logging is, after this long
 LOOK_S = 300                                 # how often the settings of the log are read again
 FULL_POLL_S = 5
 REFUSALS = 3                                 # MySQL may refuse the log for a passing reason, but not again and again
 
-# Errors that stay until a person does something. Trying a wrong password again and again can lock the account.
-ONLY_A_PERSON = {1044, 1045, 1049, 1129, 1130, 1142, 1227, 1251, 1524, 1698, 1820, 1862, 3118, 3159, 3955}
 _REFUSED = 1236
 
 CONNECTING, COLLECTING, FULL, STOPPED = "connecting", "collecting", "full", "stopped"
@@ -71,7 +70,11 @@ class Status:
     bytes, limit    what the saved log takes, and may take
     grown           bytes saved in the last hour
     retention_s     MySQL's setting for how long it keeps its log; None if it keeps it, or that isn't known
-    hidden_at       when a session last turned logging off or on, after the first copy
+    hidden_at       when a session last turned logging off or on, after the first copy (hidden.py). By this computer's clock
+    hidden_seen     the last time that was taken from MySQL's statistics, by MySQL's clock
+    hidden_sessions how many have it turned off now
+    hidden_blind    why such sessions may go unnoticed, and what to do about it
+    hidden_failing  since when looking for them fails, with the last reason in hidden_error; None if it works
     settings        what is wrong with MySQL's settings of the log
     rules           which foreign keys it follows (cascades.version)
     """
@@ -87,6 +90,11 @@ class Status:
     grown: int = 0
     retention_s: float | None = None
     hidden_at: float | None = None
+    hidden_seen: float | None = None
+    hidden_sessions: int = 0
+    hidden_blind: str = ""
+    hidden_failing: float | None = None
+    hidden_error: str = ""
     settings: str = ""
     rules: str = ""
 
@@ -97,9 +105,11 @@ def folder(warehouse: Path) -> Path:
 
 
 def status(warehouse: Path) -> Status | None:
-    """What a collector, in any process, said last. None if there never was one."""
+    """What a collector, in any process, said last. None if there never was one. It can be a newer version of pg2lake than this one:
+    what only that one knows is left out."""
     try:
-        return Status(**json.loads((folder(warehouse) / STATUS_FILE).read_text()))
+        saved = json.loads((folder(warehouse) / STATUS_FILE).read_text())
+        return Status(**{f.name: saved[f.name] for f in fields(Status) if f.name in saved})
     except (FileNotFoundError, ValueError):
         return None
 
@@ -127,8 +137,14 @@ def warnings(s: Status, now: float) -> dict[str, str]:
         out[soon] = f"Changes may be lost {soon}: nothing was saved for {replication._duration(behind)}. {kept}."
     if s.hidden_at:
         out[f"hidden {s.hidden_at:.0f}"] = (
-            f"Someone turned logging off or on for a session in MySQL, last at {local_time(s.hidden_at)} (sql_log_bin). Changes "
-            "made with logging off aren't in the log, so the copies may miss them. Then copy the tables again.")
+            (f"{hidden.count_text(s.hidden_sessions)} in MySQL, seen since {local_time(s.hidden_at)}" if s.hidden_sessions else
+             f"Someone turned logging off or on for a session in MySQL, last at {local_time(s.hidden_at)}")
+            + f" (sql_log_bin). {hidden.SAY}. `pg2lake verify` shows whether the copies miss any. Then copy the tables again.")
+    if s.hidden_blind:
+        out["hidden blind"] = f"Sessions that turn logging off (sql_log_bin = 0) may go unnoticed. {hidden.SAY}. The reason: {s.hidden_blind}"
+    if s.hidden_failing and s.state in (COLLECTING, FULL) and now - s.hidden_failing > BLIND_S:
+        out["hidden failing"] = (f"Since {local_time(s.hidden_failing)}, pg2lake can't look as it should for sessions that turn logging off "
+                                 f"(sql_log_bin = 0), so they may go unnoticed. {hidden.SAY}. It keeps trying. The reason: {s.hidden_error}")
     if s.settings:
         out["settings"] = f"MySQL's settings changed: {s.settings}"
     return out
@@ -200,6 +216,7 @@ class Collector:
         self.settings, self.plan, self.limit, self._own_limit = settings, plan, limit or plan.log_limit, limit is not None
         self.tables = set(plan.tables if watched is None else watched)
         self.folder = folder(settings.warehouse)
+        self.watch_s, self._hidden = plan.watch_sessions_s, None
         self._watch(plan.cascades)
         self.error: Exception | None = None
         self._stop, self._begun, self._thread = threading.Event(), threading.Event(), None
@@ -257,13 +274,20 @@ class Collector:
             now = time.time()
             self.status = Status(CONNECTING, now, now, self.plan.position, self.limit,
                                  current_at=before.current_at if before else self.plan.created_at,
-                                 hidden_at=before.hidden_at if before else None, bytes=spool.size(self.folder))
-            self._grown, self._told, self._looked = deque(), 0.0, 0.0
+                                 # Not in the future, after the clock was put back: nothing new would be told until then
+                                 hidden_at=min(before.hidden_at, now) if before and before.hidden_at else None,
+                                 hidden_seen=before.hidden_seen if before else None, bytes=spool.size(self.folder))
+            self._grown, self._told, self._published, self._looked = deque(), 0.0, 0.0, 0.0
             self._spool, self._tries, self._refused = None, 0, 0
             self._say(CONNECTING, "")
             self._begun.set()
+            self._hidden = hidden.Watch(self.settings, self.status, self.plan.created_at, self.watch_s)
             try:
-                self._collect()
+                try:
+                    self._hidden.start()
+                    self._collect()
+                finally:
+                    self._hidden.close()
                 self._say(STOPPED, "")
             except Exception as error:
                 self.error = error
@@ -300,7 +324,7 @@ class Collector:
     def _check_error(self, error: Exception) -> None:
         """End it if trying again is no use."""
         code, text = error.args[0] if error.args else None, str(error.args[-1]) if error.args else ""
-        if code in ONLY_A_PERSON:
+        if code in replication.ONLY_A_PERSON:
             raise NeedsHelp(f"MySQL doesn't let pg2lake in: {text}") from error
         if code == _REFUSED and "same server" not in text:             # that one means our own old connection
             self._refused += 1
@@ -345,6 +369,7 @@ class Collector:
         self._say(FULL, why)
         while not self._stop.is_set() and self._room() < max(min(self.limit, KEEP_FREE) / 10, 1.5 * needed):
             self._stop.wait(FULL_POLL_S)
+            self._look_again()                       # that can take long, and nothing else looks if the login may have few connections
             self._say(FULL, why, since=self.status.since)
 
     def _new_file_when_full(self) -> None:
@@ -366,6 +391,7 @@ class Collector:
         with replication.connect(self.settings, SILENCE_S) as conn:
             check_log(conn, self.plan, self._spool.resume)
             self._look(conn)
+            self._hidden.look_along(conn)            # here as well, so that a short run has looked once
             file, offset = binlog.split(self._spool.resume)
             reader = _Reader(self, self._spool, file, offset)
             who = self._identity()
@@ -375,6 +401,7 @@ class Collector:
                     if self.status.state != COLLECTING:
                         self._say(COLLECTING, "")
                     reader.take(event)
+                    self._tell()
                     if self._stop.is_set():
                         break
             finally:
@@ -406,11 +433,6 @@ class Collector:
         wrong = [c for name in replication._LOG_SETTINGS if name in show
                  if not (c := replication._check_setting(show, name, on_rds)).ok]
         self.status.settings = "; ".join(f"{c.name} is {c.detail}" for c in wrong)
-        off, last = replication.hidden_changes(conn) or (0, None)
-        if off:
-            last = time.time()
-        if last and last > self.plan.created_at:
-            self.status.hidden_at = max(last, self.status.hidden_at or 0)
 
     # ---- called by the reader
 
@@ -425,13 +447,31 @@ class Collector:
         self._say(COLLECTING, "", since=self.status.since)
         if self._room() <= 0:
             raise _Full(0, self._why_full())
-        if now - self._looked > LOOK_S:
-            self._looked = now
-            try:
-                with replication.connect(self.settings, SILENCE_S) as conn:
-                    self._look(conn)
-            except pymysql.err.MySQLError:           # the next time, then
-                pass
+        self._look_again()
+
+    def _look_again(self) -> None:
+        """If it is time, _look and look for hidden changes, on a connection only for that."""
+        if time.monotonic() - self._looked <= LOOK_S:
+            return
+        self._looked = time.monotonic()
+        try:
+            with replication.connect(self.settings, SILENCE_S) as conn:
+                self._look(conn)
+                self._hidden.look_along(conn)
+        except (pymysql.err.MySQLError, OSError) as error:         # the next time, then
+            self._hidden.missed(error)
+
+    def _tell(self) -> None:
+        """Within a transaction, which can take long: go on looking for hidden changes, and tell about once a second what is known. Nothing
+        is made safe and no other tables are followed before it is complete: that is for tick()."""
+        if time.monotonic() - self._published >= SAVE_S:
+            from ...cdc import state
+
+            if plan := state.load(self.settings.warehouse):
+                self._look_every(plan.watch_sessions_s)
+            self._look_again()
+            s = self.status
+            self._publish(s.state, s.message, s.since, s.lost)
 
     def check_room(self, written: int) -> None:
         """Within a large transaction. `written` are its bytes so far."""
@@ -446,13 +486,25 @@ class Collector:
             self._stop.set()
         if plan := state.load(self.settings.warehouse):
             self.limit = self.limit if self._own_limit else plan.log_limit
+            self._look_every(plan.watch_sessions_s)
             if plan.cascades != self.finder.rules:
                 self._watch(plan.cascades)
 
+    def _look_every(self, seconds: float) -> None:
+        """How often to look for sessions without logging, from now on."""
+        self.watch_s = seconds
+        if self._hidden:
+            self._hidden.every_s = seconds
+
     def _say(self, state: str, message: str, since: float | None = None, lost: bool = False) -> None:
-        """Save the status, replacing the file at once so that nobody reads half of it."""
+        """Take over what was changed outside, and save the status."""
         self._follow()
-        self._told, now = time.monotonic(), time.time()
+        self._told = time.monotonic()
+        self._publish(state, message, since, lost)
+
+    def _publish(self, state: str, message: str, since: float | None, lost: bool) -> None:
+        """Save the status, replacing the file at once so that nobody reads half of it."""
+        self._published, now = time.monotonic(), time.time()
         s = self.status
         size = spool.size(self.folder)
         self._grown.append((now, max(0, size - s.bytes)))
@@ -462,9 +514,9 @@ class Collector:
         s.bytes, s.limit, s.grown = size, self.limit, sum(n for _, n in self._grown)
         s.position = self._spool.saved if self._spool else s.position
         s.rules = cascades.version(self.finder.rules)
-        path = self.folder / STATUS_FILE
+        path, body = self.folder / STATUS_FILE, self._hidden.copy_of_status() if self._hidden else asdict(s)
         try:
-            path.with_suffix(".new").write_text(json.dumps(asdict(s)))
+            path.with_suffix(".new").write_text(json.dumps(body))
             os.replace(path.with_suffix(".new"), path)
         except OSError:                              # a full disk: it is said again soon
             pass

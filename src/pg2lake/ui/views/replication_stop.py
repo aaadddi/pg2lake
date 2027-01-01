@@ -103,6 +103,7 @@ def end_form(settings: Settings, label: str, key: str) -> None:
 
 def _end(settings: Settings, force: bool) -> None:
     """Stop the schedule and remove the replication. Draws nothing, so that Streamlit can't end it halfway."""
+    state.refuse_newer(state.load(settings.warehouse))         # before the schedule is stopped: we couldn't start it again
     if state.runner_active(settings.warehouse) and not background.stop(settings):
         raise CDCError("The schedule is still finishing its current capture, and stops after it. Try again then.")
     CDC(settings).drop(force)

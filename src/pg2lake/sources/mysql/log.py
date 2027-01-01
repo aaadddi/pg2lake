@@ -13,18 +13,20 @@ import duckdb
 import pymysql
 
 from ...connection.duck import connect_with_source
-from ..changes import Check, Delete, Insert, LogBroken, LogStatus, LogTexts, LogWaits, Present, TooSlow, Truncate, Update
+from ..changes import Check, Delete, Insert, LogBroken, LoginRefused, LogStatus, LogTexts, LogWaits, Present, TooSlow, Truncate, Update
 from . import binlog, cascades, collector, messages, replication, row_values, spool
 from .binlog import position, position_number, position_text
-from .replication import CONNECTION_ERRORS, describe_table
+from .replication import CONNECTION_ERRORS, connection_failed, describe_table, visible_tables
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "describe_table", "position_number", "position_text"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "describe_table", "position_number", "position_text", "visible_tables"]
 
 # While LOCK TABLES waits for one table, because of a long transaction, writes to those it has locked already must wait. So it gives up
 # soon. With a single table nobody has to wait for that (tested, MySQL 8.0 to 9.6).
 LOCK_WAIT_S = 5
 SAVES_LOG = True
 LOGS_ALL_CHANGES = False                     # not those that foreign keys make, before 9.6
+SHOWS_ALL_TABLES = False                     # not those on which this user has no right at all
+CAN_HIDE_CHANGES = True                      # with SET sql_log_bin = 0: see hidden.py
 READY_MADE_PUBLICATION = False
 TEXTS = LogTexts(
     log="binlog",
@@ -34,6 +36,7 @@ TEXTS = LogTexts(
     creates="This locks the tables against writes for a moment, for at most a few seconds, and then copies them. Nothing is created in "
             "MySQL. Afterwards the schedule must keep running: MySQL deletes its log after a time, and changes that it deletes while "
             "nothing runs here are lost.",
+    since="It includes the changes to other tables and databases.",
     kept="Changes saved here",
     kept_help="Disk space on this computer for changes that aren't applied yet. This is the replication with the most.",
     stopped="MySQL deletes its log after a time, and changes that it deletes before you start it again are lost.",
@@ -61,14 +64,14 @@ class _TableChanging(_TableBusy):
 
 
 @contextmanager
-def connect(settings):
+def connect(settings, silence_s: float | None = None):
     """A connection. A wrong password is an error that isn't tried again, because that could lock the account."""
     with ExitStack() as held:
         try:
-            conn = held.enter_context(replication.connect(settings))
+            conn = held.enter_context(replication.connect(settings, silence_s))
         except pymysql.err.OperationalError as error:
-            if error.args[0] in collector.ONLY_A_PERSON:
-                raise collector.NeedsHelp(f"MySQL doesn't let pg2lake in: {error.args[-1]}") from None
+            if error.args[0] in replication.ONLY_A_PERSON:
+                raise LoginRefused(f"MySQL doesn't let pg2lake in: {error.args[-1]}") from None
             raise
         yield conn
 
@@ -78,14 +81,9 @@ def check(conn, schema: str, tables: list[str], publication: str = "") -> list[C
     return replication.check(conn, schema, tables)
 
 
-def connection_failed(settings, error: Exception) -> list[Check]:
-    """Not sorted into groups for MySQL yet: the error says it."""
-    return []
-
-
 def setup_sql(conn, schema: str, tables: list[str], publication: str = "") -> tuple[list[str], str]:
-    """Not collected for MySQL yet: each check has its own command."""
-    return [], ""
+    """The commands of the checks that aren't met."""
+    return replication.setup_sql(conn, schema, tables), ""
 
 
 def undo_sql(settings, p) -> list[str]:

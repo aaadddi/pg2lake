@@ -179,12 +179,12 @@ def _live(settings: Settings, broken: str, was_running: bool) -> None:
         "Schedule": "Running" if running else "Not running",
         "Last checked": time_ago(pipeline.last_run["at"]) if pipeline.last_run else "—",
         "Last snapshot": time_ago(latest.captured_at) if latest else "—",
-        "Waiting in the log": human(now["behind_bytes"]) if now else "—",
+        "Log since last run": human(now["behind_bytes"]) if now else "—",
     }, {
         "Schedule": f"A snapshot every {duration_label(pipeline.every_s)}",
         "Last checked": f"When {_source(settings)}'s log was last read, whether or not anything had changed",
         "Last snapshot": local_time(latest.captured_at) if latest else None,
-        "Waiting in the log": "Log written since it was last applied, for the whole database, so it includes other tables",
+        "Log since last run": f"How much {_source(settings)} has written to its log since then. {logs.of(settings).TEXTS.since}",
     })
     if now and now["read_elsewhere"]:
         st.error("Another copy of this project has gone on with this replication, on another computer or before a backup was put back. "
@@ -261,9 +261,9 @@ def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
 
 
 def _log_settings(settings: Settings, pipeline: state.Pipeline) -> dict:
-    """The settings that only some sources have, as chosen: `copy_again_s`, and `limit` as text if it was changed."""
+    """The settings that only some sources have, as chosen: `copy_again_s`, `watch_sessions_s`, and `limit` as text if it was changed."""
     source, out = logs.of(settings), {}
-    first, second, _ = st.columns(3)
+    first, second, third = st.columns(3)
     if source.SAVES_LOG:
         now = human(pipeline.log_limit)
         typed = first.text_input(replication_setup.LOG_LIMIT, now, key="cdc_set_log_limit", help=replication_setup.LOG_LIMIT_HELP)
@@ -273,6 +273,10 @@ def _log_settings(settings: Settings, pipeline: state.Pipeline) -> dict:
         with second:
             out["copy_again_s"] = duration_select(replication_setup.COPY_AGAIN_EVERY, list(replication_setup.COPY_AGAIN),
                                                   pipeline.copy_again_s, "cdc_set_copy_again", source.TEXTS.unlogged)
+    if source.CAN_HIDE_CHANGES:
+        with third:
+            out["watch_sessions_s"] = duration_select(replication_setup.WATCH_SESSIONS_EVERY, replication_setup.WATCH_SESSIONS,
+                                                      pipeline.watch_sessions_s, "cdc_set_watch_sessions", replication_setup.WATCH_SESSIONS_HELP)
     return out
 
 
@@ -311,7 +315,7 @@ def _log_positions(settings: Settings) -> None:
     st.dataframe(pd.DataFrame([
         (f"{_source(settings)} has written up to", now["server_position"]),
         ("pg2lake has applied up to", now["position"]),
-        ("Waiting to be applied", human(now["behind_bytes"])),
+        ("Log since last run", human(now["behind_bytes"])),
         *kept,
     ], columns=["", "value"]), hide_index=True, width="stretch")
 
@@ -353,7 +357,7 @@ def _stop_replicating(settings: Settings) -> None:
                        "or a role for something that runs all the time.")
     with st.expander("Stop replicating"):
         removes = ("Removes the replication slot. The publication stays, because pg2lake didn't make it."
-                   if state.load(settings.warehouse).published else logs.of(settings).TEXTS.removes)
+                   if state.load(settings.warehouse).ready_made else logs.of(settings).TEXTS.removes)
         st.caption(f"{removes} The Iceberg tables, snapshots and change "
                    "log stay, no longer updated. Other replications go on.")
         replication_stop.end_form(settings, "Stop replicating", "page")

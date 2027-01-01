@@ -32,7 +32,12 @@ def shorten(text: str, length: int = 60) -> str:
 
 def plain(text: str) -> str:
     """Text from the database, with the characters escaped that Markdown would act on."""
-    return "".join("\\" + c if c in "\\`*_{}[]()<>#+-.!|~$:" else c for c in shorten(text, 80))
+    return escaped(shorten(text, 80))
+
+
+def escaped(text: str) -> str:
+    """The same for a text that must stay complete, such as an explanation."""
+    return "".join("\\" + c if c in "\\`*_{}[]()<>#+-.!|~$:" else c for c in text)
 
 
 def local_time(moment: datetime | float) -> str:

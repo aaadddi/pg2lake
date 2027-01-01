@@ -6,15 +6,20 @@ state.Pipeline, and positions are whole numbers that only go up:
     SAVES_LOG                                  whether the log is saved on this computer until it is applied, because the source
                                                deletes it by age. Then Pipeline.log_limit says how much disk that may take
     LOGS_ALL_CHANGES                           whether every changed row is in the log. If not, messages can be changes.OutOfDate
+    SHOWS_ALL_TABLES                           whether visible_tables() also has the tables on which this user has no right at all
+    CAN_HIDE_CHANGES                           whether a session can keep its changes out of the log. Then Pipeline.watch_sessions_s says
+                                               how often to look for one
     TEXTS                                      a changes.LogTexts, for the interface
     CONNECTION_ERRORS                          exceptions that mean the source can't be reached now: a schedule tries again
     READY_MADE_PUBLICATION                     whether init can use a publication that an administrator made
-    connect(settings)                          context: a connection to the source
+    connect(settings, silence_s=None)          context: a connection to the source. It counts as lost if the source says nothing for silence_s seconds
+                                               when it should, at least while connecting
     check(conn, schema, tables, publication)   everything replication needs, as [Check]. Reads only. `publication`: a ready-made one, or ""
-    connection_failed(settings, error)         how far connecting got, as [Check]; [] if it isn't known better than the error says
+    connection_failed(settings, error)         how far connecting got, as [Check], after one of CONNECTION_ERRORS or changes.LoginRefused
     setup_sql(conn, schema, tables, publication)         ([what an administrator can run to add what is missing], the publication to use
                                                then, or ""). Reads only
     describe_table(conn, schema, table)        the Table. Reads only
+    visible_tables(conn, schema)               {table: may this user read it?}, as far as the source tells. Reads only
     plan(conn, schema, p, name, others)        write in `p` what prepare() will create and change. `others` are the plans of the
                                                connection's other replications. Changes nothing, so `p` can be saved first
     prepare(conn, schema, p)                   create and change it
@@ -31,7 +36,8 @@ state.Pipeline, and positions are whole numbers that only go up:
     collecting(settings, p, wait_s=2)          context: meanwhile the log is saved here, if this source needs that. Gives what does it,
                                                with `alive`, `error` and stop(), or None if another process does it or it isn't
                                                needed. `wait_s`: how long to wait for another process to end
-    check_log(settings, conn, p)               LogBroken if changes were lost, ReadElsewhere if something else has read them
+    check_log(settings, conn, p)               LogBroken if changes were lost, ReadElsewhere if something else has read them. Fills in
+                                               what the plan of an older version lacks; a run saves `p` afterwards
     check_restart(settings, conn, p)           the same after a time in which nothing ran here, before anything is started
     check_table(conn, schema, p, table)        LogBroken if changes to this table can no longer be matched
     readable(settings, p, until, deadline=None)          wait until the log can be read up to `until`, or a part of it: up to where. Waits
