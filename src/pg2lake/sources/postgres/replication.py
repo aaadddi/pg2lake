@@ -59,8 +59,9 @@ def converter(type_name: str, oid: int):
 # ---------------------------------------------------------------- connection and tables
 
 @contextmanager
-def connect(settings):
-    """An autocommit connection whose value formats are the ones CONVERTERS expects."""
+def connect(settings, silence_s: float | None = None):
+    """An autocommit connection whose value formats are the ones CONVERTERS expects. `silence_s` isn't needed: libpq's connect_timeout
+    covers everything until the login."""
     with psycopg.connect(settings.dsn, autocommit=True) as conn:
         for name, value in (("timezone", "UTC"), ("datestyle", "ISO, YMD"), ("bytea_output", "hex"),
                             ("extra_float_digits", "1"), ("statement_timeout", "0")):

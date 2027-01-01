@@ -264,6 +264,21 @@ def list_tables(settings) -> list[str]:
         return [r[0] for r in rows]
 
 
+def unreadable(settings, tables: list[str]) -> list[str]:
+    """Those that this user may not read. MySQL also lists tables on which a user has another right, such as INSERT."""
+    out, schema = [], settings.schema.replace("`", "``")
+    with connect(settings) as con:
+        for t in tables:
+            query = f"SELECT 1 FROM `{schema}`.`{t.replace('`', '``')}` LIMIT 0"
+            try:
+                con.execute("SELECT * FROM mysql_query('src', ?)", [query]).fetchall()
+            except duckdb.Error as error:
+                if "denied" not in str(error):
+                    raise
+                out.append(t)
+    return out
+
+
 def columns(settings, table: str) -> list[tuple[str, str]]:
     """[(column_name, data_type), ...] in table order."""
     with connect(settings) as con:

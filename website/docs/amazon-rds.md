@@ -24,6 +24,8 @@ Aurora's express configuration uses [Aurora's default parameter group](https://d
 
 ## 1. Allow the connection
 
+**Aurora with express configuration:** skip this step. By default, it isn't in a VPC and has no security group. It is reached through an internet access gateway, and [IAM decides who gets in](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html). You need a [login token](#login-tokens-iam).
+
 If pg2lake runs inside the same VPC as the database, such as on EC2, you only need the inbound rule. Use that computer's security group as the source.
 
 From your own computer, outside AWS:
@@ -64,7 +66,7 @@ GRANT USAGE ON SCHEMA public TO pg2lake;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO pg2lake;
 ```
 
-This is enough to copy tables. Run the last line again after adding tables.
+This is enough to copy tables. Run the last line again after adding tables. With Aurora's express configuration, this user also needs [the right to sign in with a token](#a-token-for-another-user).
 
 To replicate with this user, give it the right to read the log. Then publish the tables yourself, as their owner:
 
@@ -112,11 +114,13 @@ With the master user, leave out `--publication`. pg2lake then makes the publicat
 
 ### Check Amazon's certificate
 
-`sslmode=require` encrypts the connection, but doesn't check that the server is Amazon's. To check that too, download [Amazon's certificates](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem) and end the URL with:
+`sslmode=require` encrypts the connection, but doesn't check that the server is Amazon's. To check that too, for RDS and for Aurora with full configuration, download [Amazon's certificates](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem) and end the URL with:
 
 ```text
 ?sslmode=verify-full&sslrootcert=/path/to/global-bundle.pem
 ```
+
+The gateway of Aurora's express configuration uses other certificates, [AWS's general root certificates](https://docs.aws.amazon.com/acm/latest/userguide/acm-concepts.html), so this file may not work there. We haven't tried it.
 
 ## Login tokens (IAM)
 
@@ -127,6 +131,31 @@ aws rds generate-db-auth-token --hostname ENDPOINT --port 5432 --username postgr
 ```
 
 A token is valid for [15 minutes](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html). pg2lake can't renew it, so tokens work for copying tables, but not for replication that keeps running. Use a password for that.
+
+### A token for another user
+
+The user from step 3 needs two things before it can sign in with a token:
+
+1. The role `rds_iam`. Afterwards it [can't sign in with its password any more](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.html), so only do this if you want tokens:
+
+    ```sql
+    GRANT rds_iam TO pg2lake;
+    ```
+
+2. An [IAM policy](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.IAMPolicy.html) for whoever creates the token. It allows `rds-db:connect` on this user. `RESOURCE-ID` is the database's resource ID on the **Configuration** tab, not its name:
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Action": "rds-db:connect",
+        "Resource": "arn:aws:rds-db:REGION:ACCOUNT-ID:dbuser:RESOURCE-ID/pg2lake"
+      }]
+    }
+    ```
+
+Then create the token with `--username pg2lake`, and use `pg2lake` in the URL.
 
 ## Problems and solutions
 
@@ -153,4 +182,4 @@ On 31 December 2026, from a laptop outside AWS, with the master user:
 - **RDS for PostgreSQL 18**, `db.t4g.micro`: the first copy of two tables to S3, then an insert, an update and a delete, which all arrived.
 - **Aurora PostgreSQL 17**, express configuration: copying two tables with a login token.
 
-Not tested on Amazon yet: a separate user with a publication, Aurora with full configuration, checking Amazon's certificate, and what happens to a replication after a failover or a major version upgrade.
+Not tested on Amazon yet: a separate user with a publication or a token, Aurora with full configuration, checking Amazon's certificate, and what happens to a replication after a failover or a major version upgrade.

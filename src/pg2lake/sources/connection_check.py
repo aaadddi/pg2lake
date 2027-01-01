@@ -12,6 +12,7 @@ from . import logs
 from .changes import GROUPS, LOGIN, NETWORK, REPLICATION, TABLES, Check, LoginRefused
 
 CONNECT_S = 10
+SILENCE_S = 30               # for a server that accepts the connection and then says nothing
 
 
 @dataclass
@@ -59,7 +60,7 @@ def check_connection(settings) -> Report:
         return _only_copying(settings, str(error))
     with ExitStack() as held:
         try:
-            conn = held.enter_context(source.connect(settings))
+            conn = held.enter_context(source.connect(settings, SILENCE_S))
         except (*source.CONNECTION_ERRORS, LoginRefused) as error:
             return Report(source.connection_failed(settings, error))
         return _look(settings, source, conn)
@@ -92,7 +93,11 @@ def _no_tables(settings, certain: bool) -> Check:
 
 def _only_copying(settings, why: str) -> Report:
     """Test without the package that replication needs."""
-    tables = sources.list_tables(settings)           # its error says what is wrong
+    seen = sources.list_tables(settings)             # its error says what is wrong
+    unreadable = sources.get(settings.kind).unreadable(settings, seen)
+    tables = [t for t in seen if t not in unreadable]
+    reading = (_no_tables(settings, False) if not seen else Check("read tables", True, "", group=TABLES) if tables else
+               Check("read tables", False, f"can't read {', '.join(unreadable)}", group=TABLES))
     return Report([Check("network", True, "the server answers", group=NETWORK), Check("login", True, "signed in", group=LOGIN),
-                   Check("read tables", True, "", group=TABLES) if tables else _no_tables(settings, False),
-                   Check("replication", False, why, group=REPLICATION, skipped=True)], len(tables), empty=not tables)
+                   reading, Check("replication", False, why, group=REPLICATION, skipped=True)],
+                  len(tables or seen), unreadable=unreadable if tables else [], empty=not seen)

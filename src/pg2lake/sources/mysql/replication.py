@@ -369,7 +369,7 @@ def _check_rights(conn, schema: str, show: dict) -> list[Check]:
 def _account(conn) -> str:
     """This user as MySQL's GRANT takes it."""
     name, host = _rows(conn, "SELECT CURRENT_USER()")[0][0].rsplit("@", 1)
-    return f"'{name}'@'{host}'"
+    return "@".join("'" + part.replace("\\", "\\\\").replace("'", "''") + "'" for part in (name, host))
 
 
 def _granted(grants: list[str], right: str, schema: str | None, exact_names: bool) -> bool:

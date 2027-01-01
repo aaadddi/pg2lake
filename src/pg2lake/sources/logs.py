@@ -10,7 +10,8 @@ state.Pipeline, and positions are whole numbers that only go up:
     TEXTS                                      a changes.LogTexts, for the interface
     CONNECTION_ERRORS                          exceptions that mean the source can't be reached now: a schedule tries again
     READY_MADE_PUBLICATION                     whether init can use a publication that an administrator made
-    connect(settings)                          context: a connection to the source
+    connect(settings, silence_s=None)          context: a connection to the source. It counts as lost if the source says nothing for silence_s seconds
+                                               when it should, at least while connecting
     check(conn, schema, tables, publication)   everything replication needs, as [Check]. Reads only. `publication`: a ready-made one, or ""
     connection_failed(settings, error)         how far connecting got, as [Check], after one of CONNECTION_ERRORS or changes.LoginRefused
     setup_sql(conn, schema, tables, publication)         ([what an administrator can run to add what is missing], the publication to use

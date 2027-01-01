@@ -62,11 +62,11 @@ class _TableChanging(_TableBusy):
 
 
 @contextmanager
-def connect(settings):
+def connect(settings, silence_s: float | None = None):
     """A connection. A wrong password is an error that isn't tried again, because that could lock the account."""
     with ExitStack() as held:
         try:
-            conn = held.enter_context(replication.connect(settings))
+            conn = held.enter_context(replication.connect(settings, silence_s))
         except pymysql.err.OperationalError as error:
             if error.args[0] in collector.ONLY_A_PERSON:
                 raise LoginRefused(f"MySQL doesn't let pg2lake in: {error.args[-1]}") from None

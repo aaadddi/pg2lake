@@ -4,6 +4,8 @@ The tests with a server need the ones of test_cdc_postgres.py and test_mysql_set
 """
 
 import os
+import socket
+import time
 import uuid
 
 import psycopg
@@ -49,9 +51,31 @@ def test_without_the_package_for_replication(monkeypatch):
 
     monkeypatch.setattr(logs, "of", missing)
     monkeypatch.setattr("pg2lake.sources.list_tables", lambda settings: ["a", "b"])
+    monkeypatch.setattr("pg2lake.sources.mysql.source.unreadable", lambda settings, tables: [])
     report = check_connection(make_settings("mysql://me@db/x", PW, "x", kind="mysql"))
     assert report.can_copy and not report.can_replicate and report.tables == 2
     assert "pip install" in report.of(REPLICATION)[0].detail
+
+
+def test_a_server_that_accepts_and_then_says_nothing(monkeypatch):
+    """MySQL speaks first. A server that doesn't must not hold up the page for ever."""
+    pytest.importorskip("pymysql")
+    from pg2lake.sources import connection_check
+
+    monkeypatch.setattr(connection_check, "SILENCE_S", 1)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        began = time.monotonic()
+        report = check_connection(make_settings(f"mysql://me@127.0.0.1:{silent.getsockname()[1]}/x", PW, "x", kind="mysql"))
+    assert time.monotonic() - began < 10 and not report.can_copy
+
+
+def test_an_account_with_a_quote_in_its_name():
+    """The GRANT for it must be valid."""
+    pytest.importorskip("pymysql")
+    from pg2lake.sources.mysql import replication
+    from test_mysql_setup import FakeConnection
+
+    assert replication._account(FakeConnection(("SELECT CURRENT_USER()", [("o'br\\ien@%",)]))) == r"'o''br\\ien'@'%'"
 
 
 # The address of Amazon RDS with an internet gateway has several computers behind it, and libpq tries all of them.
@@ -229,6 +253,23 @@ def test_mysql_step_by_step(mysql):
         run(sql)
     ready = check_connection(settings)
     assert ready.can_replicate and ready.sql == [] and ready.refused == {}
+
+
+@needs_mysql
+def test_mysql_reading_without_the_package_for_replication(mysql, monkeypatch):
+    """A table that is listed because of another right isn't ready to be copied."""
+    def missing(settings):
+        """The package isn't there."""
+        raise ImportError("needs the package pymysql")
+
+    run, settings, name = mysql
+    monkeypatch.setattr(logs, "of", missing)
+    run(f"GRANT INSERT ON {name}.* TO {name}")
+    none = check_connection(settings)
+    assert not none.can_copy and none.of(TABLES)[0].detail == "can't read a, b" and not none.empty
+    run(f"GRANT SELECT ON {name}.a TO {name}")
+    part = check_connection(settings)
+    assert part.can_copy and part.tables == 1 and part.unreadable == ["b"]
 
 
 @needs_mysql
