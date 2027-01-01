@@ -20,6 +20,7 @@ from ..parts.charts import series_colors
 from ..parts.s3_login import s3_trouble
 from ..parts.state import State
 from ..parts.utils import figures, ms, table_with_more
+from .table_query import as_frame
 
 
 def render(state: State) -> None:
@@ -172,7 +173,7 @@ def render(state: State) -> None:
             show = st.selectbox("Show result from", [r.label for r in res if r.ran])
             picked = next(r for r in res if r.label == show)
             if not picked.result.error:
-                st.dataframe(pd.DataFrame(picked.result.rows, columns=picked.result.columns),
+                st.dataframe(as_frame(picked.result.columns, picked.result.rows),
                              width="stretch", height=300, hide_index=True)
 
         with st.expander("How fair is this comparison?"):

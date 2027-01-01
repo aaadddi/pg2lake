@@ -106,6 +106,7 @@ def connect(settings, read_only: bool = True, timeout_s: int = 120):
         with conn.cursor() as cur:
             cur.execute(f"SET statement_timeout = {int(timeout_s * 1000)}")
             cur.execute("SET TIME ZONE 'UTC'")   # like every other engine here (duck.connect)
+            cur.execute("SET datestyle TO 'ISO'")    # how dates are written. How a query's own dates are read stays as it is
             # Unqualified table names mean the configured schema, as they do in every copy.
             cur.execute("SELECT set_config('search_path', quote_ident(%s) || ', public', false)",
                         (settings.schema,))

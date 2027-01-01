@@ -384,7 +384,7 @@ A copy that does have such a column must be converted again.
 
 | # | Problem | Evidence |
 |---|---|---|
-| K8 | Iceberg can't store infinite dates and timestamps, nor Avro infinite dates: the command stops and says so (since 2026-12-27). Infinite timestamps come out wrong in ORC, which `verify` reports | Reproduced |
+| K8 | Avro can't store infinite dates, and an ORC copy with a timestamp outside about 1677 to 2262 can't be read. Both formats are to be removed (#114). Iceberg, Delta, replication, `verify` and query results keep infinite dates exactly (fixed 2027-01-02); ClickHouse and Spark don't know them | Reproduced |
 | K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
 | K11 | Vortex holds a whole file's rows in memory, uncompressed | From code |
 | K13 | A killed conversion leaves its `.writing-<pid>` folder behind for good | Reproduced |

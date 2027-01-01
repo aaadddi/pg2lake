@@ -58,6 +58,7 @@ stay at the top.
 | `copies/formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
 | `copies/catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
 | `copies/lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
+| `copies/date_limits.py` | Lets Iceberg and Delta hold infinite dates, and years outside 1 to 9999. |
 | `copies/tableformats.py` | Register the Parquet copy as Iceberg or Delta; `status()` decides whether a registered table is still safe to query. |
 | `copies/destination.py` | Where converted copies go: the chosen folder, on this computer or in S3, or `out/`. |
 | `copies/details.py` | One table's copies for the Tables page: where they are, first rows, download. |
@@ -66,6 +67,7 @@ stay at the top.
 | `verify/checks.py`, `ui/views/verify.py` | Saved results of `verify`; and the Verify page, which shows them and checks again. |
 | `query/engines.py` | Query engines: DuckDB, ClickHouse, Spark. See [engines.md](engines.md). |
 | `query/compare.py` | Running on Postgres and DuckDB, timing, result comparison, totals per column. See [verification.md](verification.md). |
+| `query/infinite.py` | Tells infinite dates from 9999-12-31 in DuckDB's results. |
 | `query/runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
 | `query/presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `doctor/health.py` | Iceberg table health score from metadata only ([doctor.md](doctor.md)). |

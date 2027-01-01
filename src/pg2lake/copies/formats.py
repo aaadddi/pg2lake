@@ -107,12 +107,13 @@ def parse_formats(text: str) -> list[str]:
 
 @contextmanager
 def storable(table: str, label: str):
-    """Some formats can't hold dates outside years 1 to 9999; say so instead of "date value out of range"."""
+    """Say which table has a date that can't be stored, instead of only "date value out of range". Avro can't hold infinite dates and
+    those outside the years 1 to 9999, and DuckDB no timestamps after the year 294247."""
     try:
         yield
     except (OverflowError, duckdb.ConversionException) as e:
-        raise ValueError(f"{table} holds a value {label} can't store, such as a date that is infinite or before "
-                         f"year 1 ({str(e).splitlines()[0]})") from None
+        raise ValueError(f"{table} holds a value {label} can't store, such as a date that is out of "
+                         f"its range ({str(e).splitlines()[0]})") from None
 
 
 def write(
