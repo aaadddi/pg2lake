@@ -134,6 +134,18 @@ def test_every_date_is_asked_about_when_the_query_runs_again():
     assert found.error is None and found.rows[0][1] == "infinity"
 
 
+@pytest.mark.parametrize("column_type", TYPES)
+def test_arrays(column_type):
+    """Also in arrays of arrays, of a fixed size, and with NULLs."""
+    con = connect()
+    found = run_lakehouse(con, f"""SELECT [v, NULL, '9999-12-31'::{column_type}] AS a, [[v], NULL, []] AS b, [v]::{column_type}[1] AS c,
+                                   NULL::{column_type}[] AS d, [1] AS e FROM (SELECT '-infinity'::{column_type} AS v)""", runs=1)
+    assert found.error is None, found.error
+    a, b, c, d, e = found.rows[0]
+    assert a[:2] == ["-infinity", None] and str(a[2]).startswith("9999-12-31")
+    assert b == [["-infinity"], None, []] and list(c) == ["-infinity"] and d is None and e == [1]
+
+
 def test_long_results_with_infinity(monkeypatch):
     monkeypatch.setattr("pg2lake.query.compare.MAX_ROWS", 10)
     con = duckdb.connect()
@@ -194,7 +206,8 @@ def test_the_same_query_everywhere(lake, column_type):
     table = f"t_{column_type}"
     lake.convert([table])
     lake.register([table])
-    for sql in (f"SELECT * FROM {table} ORDER BY id", f"SELECT MIN(v), MAX(v) FROM {table}", f"SELECT id FROM {table} WHERE v > '9999-12-31'"):
+    for sql in (f"SELECT * FROM {table} ORDER BY id", f"SELECT MIN(v), MAX(v) FROM {table}", f"SELECT id FROM {table} WHERE v > '9999-12-31'",
+                f"SELECT ARRAY_AGG(v ORDER BY id) FROM {table}"):
         found = lake.query(sql, runs=1)
         assert len(found) == 4 and not [r for r in found if r["match"] not in ("yes", "reference")], (sql, found)
         places = source_query.run_places(lake.settings, DuckDBEngine(lake.settings), sql, ["source", "parquet"], runs=1)

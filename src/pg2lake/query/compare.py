@@ -189,6 +189,8 @@ def _norm(v):
         return v.isoformat()
     if isinstance(v, dt.date):
         return v.isoformat()
+    if isinstance(v, (list, tuple)):
+        return str([_norm(one) for one in v])
     return str(v)
 
 
