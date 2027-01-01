@@ -125,6 +125,15 @@ def test_results_tell_infinity_from_the_last_day(column_type):
     assert con.execute("SELECT 1").fetchall() == [(1,)]
 
 
+def test_every_date_is_asked_about_when_the_query_runs_again():
+    """`b` is an ordinary date the first time, and infinite the second time."""
+    con = connect()
+    con.execute("CREATE SEQUENCE runs")
+    found = run_lakehouse(con, """SELECT DATE '0001-01-01' AS a, CASE WHEN nextval('runs') > 1 THEN DATE 'infinity' ELSE DATE '2024-01-02' END
+                                  AS b, TIMESTAMP_NS '2024-01-02' AS c, [DATE '2024-01-02'] AS d""", runs=1)
+    assert found.error is None and found.rows[0][1] == "infinity"
+
+
 def test_long_results_with_infinity(monkeypatch):
     monkeypatch.setattr("pg2lake.query.compare.MAX_ROWS", 10)
     con = duckdb.connect()
@@ -201,3 +210,12 @@ def test_the_preview_shows_them(lake):
     copy = next(c for c in details.list_copies(lake.settings, "t_date", duck) if c.format == "parquet")
     shown = details.preview(duck, copy).to_pydict()
     assert shown["v"][:2] == ["infinity", "-infinity"] and shown["id"][:2] == [0, 1]
+
+
+@needs_postgres
+def test_another_way_to_write_dates(lake, monkeypatch):
+    """The server's DateStyle must not make a correct copy look different."""
+    lake, _ = lake
+    monkeypatch.setenv("PGOPTIONS", "-c datestyle=German,DMY")
+    lake.convert(["t_date"])
+    assert {r["match"] for r in lake.query("SELECT * FROM t_date", runs=1)} == {"reference", "yes"}

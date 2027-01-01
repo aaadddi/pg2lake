@@ -19,9 +19,11 @@ def _may_be_infinite(value) -> bool:
 def exact(con, sql: str, rows: list[tuple], limit: int) -> list[tuple]:
     """The rows of `sql`, which has just run on `con`, with "infinity" and "-infinity" as text. The query only runs again, with a
     question about these columns added, if there is a value that could be infinite."""
-    columns = sorted({i for row in rows for i, value in enumerate(row) if _may_be_infinite(value)})
-    if not columns:
+    if not any(_may_be_infinite(value) for row in rows for value in row):
         return rows
+    # All of them: a query with random() can give other values the second time.
+    types = [str(column[1]) for column in con.description]
+    columns = [i for i, name in enumerate(types) if name.startswith(("DATE", "TIMESTAMP")) and not name.endswith("]")]
     width = len(rows[0])
     names = ", ".join(f"c{i}" for i in range(width))
     infinite = ", ".join(f"CASE WHEN isinf(c{i}) THEN CAST(c{i} AS VARCHAR) END" for i in columns)
