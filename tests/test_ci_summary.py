@@ -1,0 +1,90 @@
+"""scripts/ci_summary.py: the summary of real pytest runs, as GitHub shows it on the page of a run."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPTS = str(Path(__file__).parents[1] / "scripts")
+sys.path.insert(0, SCRIPTS)
+import ci_summary as script  # noqa: E402
+
+sys.path.remove(SCRIPTS)
+
+EXAMPLES = '''
+import time
+import pytest
+
+@pytest.fixture
+def broken():
+    raise OSError("no server")
+
+@pytest.fixture
+def slow():
+    time.sleep(0.3)
+
+def test_slow(slow): pass
+def test_fine(): pass
+def test_error(broken): pass
+@pytest.mark.parametrize("v", ["a|b"])
+def test_wrong(v): assert v == "<b>", "first line\\n\\n\\n# not a heading"
+@pytest.mark.skip(reason="needs | a server")
+def test_skipped(): pass
+'''
+
+
+def run(folder, code):
+    """Run pytest on some code, as the workflow does, and give the JUnit file."""
+    (folder / "test_examples.py").write_text(code)
+    environment = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-o", "junit_family=xunit1", "--junitxml=results.xml", "test_examples.py"],
+                   cwd=folder, capture_output=True, timeout=60, env=environment)
+    return folder / "results.xml"
+
+
+def test_every_outcome(tmp_path, capsys):
+    """The numbers, both kinds of failures, the slowest test first, and the reason of a skipped one."""
+    results = script.read(run(tmp_path, EXAMPLES))
+    assert {r.name: r.outcome for r in results} == {"test_slow": "passed", "test_fine": "passed", "test_error": "error",
+                                                    "test_wrong[a|b]": "failed", "test_skipped": "skipped"}
+    assert script.main([str(tmp_path / "results.xml"), "--title", "examples"]) == 0
+    text = capsys.readouterr().out
+    assert text.startswith("### examples\n") and "| 2 | 1 | 1 | 1 |" in text
+    assert "OSError: no server" in text and "needs &#124; a server" in text
+    slowest = text[text.index("Slowest tests"):]
+    assert slowest.index("test_slow") < slowest.index("test_fine")        # the time of its fixture counts
+    assert "| 4 | <code>test_examples.py</code> |" in text               # skipped tests take no time
+
+
+def test_a_message_cannot_break_the_page(tmp_path):
+    """Signs of HTML and Markdown in a failure stay text, and no empty line ends the block it is in."""
+    text = script.summary("examples", script.read(run(tmp_path, EXAMPLES)))
+    assert "<b>" not in text and "&lt;b&gt;" in text and "a&#124;b" in text
+    for block in text.split("<pre>")[1:]:
+        assert all(line.strip() for line in block.split("</pre>")[0].splitlines())
+
+
+def test_a_file_that_cannot_be_imported(tmp_path):
+    """It has no tests, but it is a failure with the name of the file."""
+    (result,) = script.read(run(tmp_path, "import nothing_like_this"))
+    assert result.outcome == "error" and "test_examples" in result.file and "nothing_like_this" in result.text
+
+
+def test_many_long_failures():
+    """The end of a long text is kept, and not all failures are shown: GitHub refuses a summary above 1 MiB."""
+    result = script.Result("tests/test_a.py", "test_b", 1, "failed", "m" * 10**6, "<" * 10**6 + "the error")
+    text = script.summary("examples", [result] * 500)
+    assert len(text.encode()) < 2**20 and "the error</pre>" in text and "And 480 more" in text
+
+
+def test_no_results(tmp_path, capsys):
+    """pytest was killed: there is no file, or half of one."""
+    (tmp_path / "half.xml").write_text("<testsuites><testsuite>")
+    for name in ("missing.xml", "half.xml"):
+        assert script.main([str(tmp_path / name)]) == 0
+        assert "pytest didn't finish" in capsys.readouterr().out
+
+
+def test_durations():
+    """Never 60.0 s, or 60 seconds after the minutes."""
+    assert [script.duration(s) for s in (0, 59.94, 59.96, 119.7, 245)] == ["0.0 s", "59.9 s", "1 min 00 s", "2 min 00 s", "4 min 05 s"]
