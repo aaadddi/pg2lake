@@ -53,8 +53,9 @@ lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres 
   UTC, and zero dates (`0000-00-00`) become NULL.
 - **Unsigned integers (MySQL) become the next larger signed type**, because ORC, Avro and Iceberg have no unsigned ones.
 - **Types every format can't store become text**, the same way in every copy, and the conversion says so: uuid, enum,
-  time and interval become text; arrays become JSON text. A `numeric` with no precision becomes a double (about 15
-  digits), which is the one change that can lose digits: declare a precision (`numeric(20, 4)`) to keep it exact.
+  time and interval become text; arrays become JSON text, and JSON columns keep their text. A `numeric` with no
+  precision becomes a double (about 15 digits), which is the one change that can lose digits: declare a precision
+  (`numeric(20, 4)`) to keep it exact.
 - **`verify` compares every row, in all columns,** and reports how many differ, with an example row from each side.
   A replicated table can be checked while the application writes: both sides are read at the same moment.
 
