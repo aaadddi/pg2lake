@@ -364,7 +364,9 @@ def _stop_replicating(settings: Settings) -> None:
             st.caption("It needs an S3 login that stays valid. One from `aws login` ends after some hours: use an access key "
                        "or a role for something that runs all the time.")
     with st.expander("Stop replicating"):
-        st.caption(f"{logs.of(settings).TEXTS.removes} The Iceberg tables, snapshots and change "
+        removes = ("Removes the replication slot. The publication stays, because pg2lake didn't make it."
+                   if state.load(settings.warehouse).published else logs.of(settings).TEXTS.removes)
+        st.caption(f"{removes} The Iceberg tables, snapshots and change "
                    "log stay, no longer updated. Other replications go on.")
         sure, force = st.checkbox("I understand that starting again needs a new first snapshot"), False
         used_elsewhere = f"used_elsewhere_{settings.warehouse}"
