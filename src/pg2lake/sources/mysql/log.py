@@ -16,9 +16,10 @@ from ...connection.duck import connect_with_source
 from ..changes import Check, Delete, Insert, LogBroken, LoginRefused, LogStatus, LogTexts, LogWaits, Present, TooSlow, Truncate, Update
 from . import binlog, cascades, collector, messages, replication, row_values, spool
 from .binlog import position, position_number, position_text
-from .replication import CONNECTION_ERRORS, connection_failed, describe_table, visible_tables
+from .replication import CONNECTION_ERRORS, connection_failed, describe_table, schemas, visible_tables
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "describe_table", "position_number", "position_text", "visible_tables"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "describe_table", "position_number", "position_text", "schemas",
+           "visible_tables"]
 
 # While LOCK TABLES waits for one table, because of a long transaction, writes to those it has locked already must wait. So it gives up
 # soon. With a single table nobody has to wait for that (tested, MySQL 8.0 to 9.6).

@@ -52,8 +52,7 @@ class Report:
 
 def check_connection(settings) -> Report:
     """Test the connection of these settings. Raises only what isn't about the network, the login or rights, such as a wrong option."""
-    if settings.kind == "postgres" and "connect_timeout" not in settings.dsn:
-        settings = replace(settings, dsn=f"{settings.dsn} connect_timeout={CONNECT_S}")
+    settings = sources.impatient(settings, CONNECT_S)
     try:
         source = logs.of(settings)
     except ImportError as error:                     # the package for replication isn't installed; copying works without it
@@ -71,23 +70,25 @@ def _look(settings, source, conn) -> Report:
     can't read any."""
     schema, seen = settings.schema, source.visible_tables(conn, settings.schema)
     if not seen:                                     # the server can be ready for replication all the same
-        checks = [*(c for c in source.check(conn, schema, []) if c.group != TABLES), _no_tables(settings, source.SHOWS_ALL_TABLES)]
+        checks = [*(c for c in source.check(conn, schema, []) if c.group != TABLES), _no_tables(schema, source.schemas(conn), source.SHOWS_ALL_TABLES)]
         return Report(sorted(checks, key=lambda c: GROUPS.index(c.group)), sql=source.setup_sql(conn, schema, [])[0], empty=True)
     tables = [t for t, may_read in seen.items() if may_read] or list(seen)
     unreadable = [t for t in seen if t not in tables]
     report = Report(source.check(conn, schema, tables), len(tables), *source.setup_sql(conn, schema, tables), unreadable)
     if report.publication:                           # this user can't make one. Is it there, or part of the SQL?
-        with_it = source.check(conn, schema, tables, report.publication)
-        if any(c.name == "publication" and c.ok for c in with_it):
-            return replace(report, checks=with_it)
+        with_it = replace(report, checks=source.check(conn, schema, tables, report.publication))
+        # It doesn't need the tables that can't be replicated anyway.
+        fit = [t for t in tables if t not in with_it.refused]
+        found = next((c for c in source.check(conn, schema, fit, report.publication) if c.name == "publication"), None)
+        if found and found.ok:
+            return replace(with_it, checks=[found if c.name == "publication" else c for c in with_it.checks])
     return replace(report, publication="")
 
 
-def _no_tables(settings, certain: bool) -> Check:
-    """There is nothing to copy: an empty database, or the wrong name? If the source hides tables from users without rights, that can
-    be why, so it isn't `certain`."""
-    others = sources.list_schemas(settings)
-    return Check("read tables", False, f"there are no tables in {settings.schema}" + ("" if certain else ", or none that this user may see")
+def _no_tables(schema: str, others: list[str], certain: bool) -> Check:
+    """There is nothing to copy: an empty database, or the wrong name? `others` have tables. If the source hides tables from users without
+    rights, that can be why, so it isn't `certain`."""
+    return Check("read tables", False, f"there are no tables in {schema}" + ("" if certain else ", or none that this user may see")
                  + (f". There are tables in: {', '.join(others)}" if others else ""), group=TABLES)
 
 
@@ -96,7 +97,7 @@ def _only_copying(settings, why: str) -> Report:
     seen = sources.list_tables(settings)             # its error says what is wrong
     unreadable = sources.get(settings.kind).unreadable(settings, seen)
     tables = [t for t in seen if t not in unreadable]
-    reading = (_no_tables(settings, False) if not seen else Check("read tables", True, "", group=TABLES) if tables else
+    reading = (_no_tables(settings.schema, sources.list_schemas(settings), False) if not seen else Check("read tables", True, "", group=TABLES) if tables else
                Check("read tables", False, f"can't read {', '.join(unreadable)}", group=TABLES))
     return Report([Check("network", True, "the server answers", group=NETWORK), Check("login", True, "signed in", group=LOGIN),
                    reading, Check("replication", False, why, group=REPLICATION, skipped=True)],

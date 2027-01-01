@@ -16,8 +16,10 @@ from .checks import check, connection_failed, setup_sql, visible_tables
 from .pgoutput import decode as decode_message
 from .pgoutput import lsn_to_int, lsn_to_str
 from .replication import connect, converter, current_position, describe_table
+from .source import schemas
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "converter", "current_position", "describe_table", "setup_sql", "visible_tables"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "converter", "current_position", "describe_table", "schemas", "setup_sql",
+           "visible_tables"]
 
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it

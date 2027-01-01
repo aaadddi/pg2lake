@@ -20,6 +20,7 @@ state.Pipeline, and positions are whole numbers that only go up:
                                                then, or ""). Reads only
     describe_table(conn, schema, table)        the Table. Reads only
     visible_tables(conn, schema)               {table: may this user read it?}, as far as the source tells. Reads only
+    schemas(conn)                              [those with tables that this user can see], without the source's own. Reads only
     plan(conn, schema, p, name, others)        write in `p` what prepare() will create and change. `others` are the plans of the
                                                connection's other replications. Changes nothing, so `p` can be saved first
     prepare(conn, schema, p)                   create and change it

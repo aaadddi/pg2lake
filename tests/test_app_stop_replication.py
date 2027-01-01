@@ -273,6 +273,18 @@ def test_stop_pause_start_and_end_with_a_real_schedule(src):  # noqa: F811
 
 
 @live
+def test_one_that_is_set_up_again_was_never_paused(src):  # noqa: F811
+    """The request that stopped the one before it isn't meant for it."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"])
+    state.request_stop(src.cdc.settings.warehouse)
+    assert replication_stop.how_long(src.cdc.settings).startswith("Paused")
+    src.cdc.drop()
+    src.cdc.init(["t"], replace=True)
+    assert replication_stop.how_long(src.cdc.settings) == "The schedule was never started."
+
+
+@live
 def test_ending_from_the_home_page_opens_the_question(src, folder):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])

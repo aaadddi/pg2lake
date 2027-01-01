@@ -105,9 +105,7 @@ def _held(settings: Settings) -> dict[str, int]:
 
 def _impatient(settings: Settings) -> Settings:
     """The same settings, for a question that gives up before the page does."""
-    if settings.kind == "postgres" and "connect_timeout" not in settings.dsn:
-        return replace(settings, dsn=f"{settings.dsn} connect_timeout={PROBE_SECONDS - 1}")
-    return settings
+    return sources.impatient(settings, PROBE_SECONDS - 1)
 
 
 def _probe_all(items: dict[str, Settings]) -> dict[str, tuple[bool, str]]:

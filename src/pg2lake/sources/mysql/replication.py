@@ -134,6 +134,12 @@ def visible_tables(conn, schema: str) -> dict[str, bool]:
     return {t: not _why_unreadable(conn, schema, t) for t in tables}
 
 
+def schemas(conn) -> list[str]:
+    """Databases with at least one table that this user can see, without MySQL's own."""
+    return [name for name, in _rows(conn, "SELECT DISTINCT table_schema FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
+                                          "AND table_schema NOT IN %s ORDER BY 1", source.SYSTEM_SCHEMAS)]
+
+
 def connection_failed(settings, error: Exception) -> list[Check]:
     """Is it the network or the login? Only called after connecting failed."""
     parts = source._parse(settings.dsn)
