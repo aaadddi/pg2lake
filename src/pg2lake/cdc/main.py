@@ -182,7 +182,7 @@ class CDC:
             p = state.load(s.warehouse)                # only now: finishing a move changes its folder and interval
             return self._init(p.tables, p.format, p.destination, p.folder, p.every_s, p.retention_s, p.history_s, self._file_size(p), True,
                               p.log_limit if self.source.SAVES_LOG else None,
-                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, p.publication if p.published else "", again=conn)
+                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, p.publication if p.ready_made else "", again=conn)
 
     def _file_size(self, p: state.Pipeline) -> str | None:
         """The target file size of the tables, else the one they were set up with. None, for the default, if neither is known."""
@@ -908,7 +908,7 @@ class CDC:
             now, _ = self.source.current_position(conn)
             behind = self.source.behind(conn, p, now)
         text = self.source.position_text
-        return {"name": self.name, "slot": p.slot, "publication": p.publication, "ready_made": bool(p.published), "format": p.format, "destination": p.destination,
+        return {"name": self.name, "slot": p.slot, "publication": p.publication, "ready_made": p.ready_made, "format": p.format, "destination": p.destination,
                 "folder": p.folder or str(self.settings.warehouse),
                 "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s, "copy_again_s": p.copy_again_s,
                 "out_of_date": sorted(p.out_of_date),

@@ -71,12 +71,13 @@ def plan(conn, schema: str, p, name: str, others: list) -> None:
 
 def prepare(conn, schema: str, p) -> None:
     """Turn on complete old rows where needed, then publish the tables. In this order: Postgres refuses updates to a
-    published table it can't identify rows in, which would break the application."""
-    if p.published:
+    published table it can't identify rows in, which would break the application. Notes the ids of what was published."""
+    if p.ready_made:
         return
     for table in p.identities:
         replication.set_replica_identity(conn, schema, table, "FULL")
     replication.create_publication(conn, p.publication, schema, p.tables)
+    p.published = replication.read_publication(conn, p.publication, schema, p.tables).saved()
 
 
 def undo(settings, conn, p) -> None:
@@ -84,7 +85,7 @@ def undo(settings, conn, p) -> None:
     Without a name, plan() never ran, so there is nothing to take back."""
     if not p.slot:
         return
-    replication.drop(conn, p.slot, "" if p.published else p.publication)
+    replication.drop(conn, p.slot, "" if p.ready_made else p.publication)
     for table, identity in p.identities.items():
         replication.restore_replica_identity(conn, settings.schema, table, identity)
 
@@ -96,15 +97,26 @@ def undo_sql(settings, p) -> list[str]:
 
 @contextmanager
 def first_snapshot(settings, conn, p):
-    """Create the slot. Its exported snapshot shows the database exactly at the slot's position."""
+    """Create the slot. Its exported snapshot shows the database exactly at the slot's position. The tables are read by name, so
+    those with these names must be the published ones, before and after."""
     with replication.create_slot(settings, p.slot) as (position, snapshot):
         _, clock = current_position(conn)
         con = connect_with_source(settings)
         try:
             adopt(con, snapshot)
+            _check_first_copy(conn, settings.schema, p)
             yield position, clock, con
+            _check_first_copy(conn, settings.schema, p)
         finally:
             con.close()
+
+
+def _check_first_copy(conn, schema: str, p) -> None:
+    """_check_publication while there is nothing yet that could be broken: the first copy has to be made again."""
+    try:
+        _check_publication(conn, schema, p)
+    except LogBroken as error:
+        raise ValueError(f"The tables or their publication were changed during the first copy: {error}. Try again") from None
 
 
 # ---------------------------------------------------------------- reading
@@ -136,23 +148,23 @@ def check_log(settings, conn, p) -> None:
     if now.lost:
         raise LogBroken(now.why_lost)
     _check_ours(conn, p)
-    if p.published:
-        _check_ready_made(conn, settings.schema, p)
-    elif gone := set(p.tables) - replication.published(conn, p.publication, settings.schema):
-        raise LogBroken(f"No longer published: {', '.join(sorted(gone))} (dropped, renamed, or removed "
-                        "from the publication)")
+    _check_publication(conn, settings.schema, p)
 
 
-def _check_ready_made(conn, schema: str, p) -> None:
-    """Has the administrator's publication sent every change since the first copy? A table that was taken out and added again, or an
-    option that was off for a while, leaves no trace in the log, but new ids in Postgres's catalog."""
-    now, saved = replication.read_publication(conn, p.publication, schema, p.tables), p.published
+def _check_publication(conn, schema: str, p) -> None:
+    """Are the tables still the ones that were copied, and has the publication sent every change to them since? Two tables that swapped
+    names, a table that was taken out and added again, or an option that was off for a while: none has to leave a trace in the log, but
+    Postgres's catalog has other ids then."""
+    now = replication.read_publication(conn, p.publication, schema, p.tables)
     if now is None:
         raise LogBroken(f"The publication {p.publication} is gone, so changes were lost")
+    if not p.published:
+        _find_ids(conn, p, now)
+    saved = p.published
     if [now.id, now.version] != saved["publication"]:
         raise LogBroken(f"The publication {p.publication} was changed or made anew, so changes may have been lost")
-    if gone := sorted(set(p.tables) - set(now.tables)):
-        raise LogBroken(f"No longer published: {', '.join(gone)} (dropped, renamed, or removed from the publication {p.publication})")
+    if gone := _gone(p, now):
+        raise LogBroken(gone)
     for table in p.tables:
         table_id, entries = now.tables[table]
         if table_id != saved["tables"][table]["id"]:
@@ -161,6 +173,26 @@ def _check_ready_made(conn, schema: str, p) -> None:
             raise LogBroken(f"{table} was taken out of the publication {p.publication} and added again, so changes may have been lost")
     if now.filtered:
         raise LogBroken(f"The publication {p.publication} now leaves out rows or columns of {', '.join(sorted(now.filtered))}")
+
+
+def _find_ids(conn, p, now: replication.Publication) -> None:
+    """Fill in `published` for a plan from before it was saved for pg2lake's own publications. That named the tables in the order of
+    the plan, and Postgres's catalog still shows which ones it named and in what order: so names that moved since are noticed."""
+    if gone := _gone(p, now):
+        raise LogBroken(gone)
+    present = [now.tables[t][0] for t in p.tables]
+    # Without tables that inherit from ours, which Postgres adds by itself.
+    first = [table_id for table_id in replication.first_tables(conn, p.publication) if table_id in present]
+    if first != present:
+        raise LogBroken(f"Since the first copy, names of the tables {', '.join(p.tables)} were swapped, or the publication {p.publication} was "
+                        "changed, so changes may have been lost")
+    p.published = now.saved()
+
+
+def _gone(p, now: replication.Publication) -> str:
+    """Which tables the publication no longer has under their names, as a reason to stop; "" if it has all."""
+    gone = sorted(set(p.tables) - set(now.tables))
+    return f"No longer published: {', '.join(gone)} (dropped, renamed, or removed from the publication {p.publication})" if gone else ""
 
 
 def check_restart(settings, conn, p) -> None:
@@ -193,30 +225,30 @@ def check_table(conn, schema: str, p, table: str) -> None:
 
 def read_round(settings, conn, p, until: int, limit: int | None = None):
     """Peek at the slot: reading doesn't move it, confirm() does. Whether another copy of the project moved it is checked
-    afterwards, because that could happen just before the reading. So is an administrator's publication."""
+    afterwards, because that could happen just before the reading. So are the tables and their publication."""
     size = () if limit is None else (limit,)
-    ours = {table["id"]: name for name, table in p.published["tables"].items()} if p.published else None
+    if not p.published:                                  # an older plan, of which no run has filled it in yet
+        _check_publication(conn, settings.schema, p)
+    ours = {table["id"]: name for name, table in p.published["tables"].items()}
     for lsn, raw in replication.read_round(conn, p.slot, p.publication, until, *size):
-        if (message := _about_ours(ours, settings.schema, decode_message(raw))) is not None:
+        if (message := _about_ours(ours, settings.schema, p.ready_made, decode_message(raw))) is not None:
             yield lsn, message, raw
     _check_ours(conn, p)
-    if p.published:
-        _check_ready_made(conn, settings.schema, p)
+    _check_publication(conn, settings.schema, p)
 
 
-def _about_ours(ours: dict[int, str] | None, schema: str, message):
-    """The message, or None if it is about tables that aren't replicated: an administrator's publication can have others too. `ours`:
-    Postgres's id -> table, None if pg2lake made the publication. A table that had another name for a while is an error, also if that is
-    the name of another replicated table: its rows would go to the wrong copy."""
-    if ours is None:
-        return message
+def _about_ours(ours: dict[int, str], schema: str, ready_made: bool, message):
+    """The message, or None if it is about tables that aren't replicated: an administrator's publication can have others too. In
+    pg2lake's own there should be none, so their messages are passed on, and end in an error. `ours`: Postgres's id -> table.
+    A table that had another name for a while is an error, also if that is the name of another replicated table: its rows would go to
+    the wrong copy."""
     if isinstance(message, Relation):
         name = ours.get(message.id)
         if name and (message.schema, message.table) != (schema, name):
             raise LogBroken(f"{name} was renamed to {message.schema}.{message.table}, at least for a while")
         if not name and message.schema == schema and message.table in ours.values():
             raise LogBroken(f"{message.table} was replaced for a while by another table with its name")
-        return message if name else None
+        return message if name or not ready_made else None
     if isinstance(message, (Insert, Update, Delete)) and message.relation not in ours:
         return None
     if isinstance(message, Truncate):
