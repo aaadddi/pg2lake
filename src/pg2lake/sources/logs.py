@@ -7,6 +7,8 @@ state.Pipeline, and positions are whole numbers that only go up:
                                                deletes it by age. Then Pipeline.log_limit says how much disk that may take
     LOGS_ALL_CHANGES                           whether every changed row is in the log. If not, messages can be changes.OutOfDate
     SHOWS_ALL_TABLES                           whether visible_tables() also has the tables on which this user has no right at all
+    CAN_HIDE_CHANGES                           whether a session can keep its changes out of the log. Then Pipeline.watch_sessions_s says
+                                               how often to look for one
     TEXTS                                      a changes.LogTexts, for the interface
     CONNECTION_ERRORS                          exceptions that mean the source can't be reached now: a schedule tries again
     READY_MADE_PUBLICATION                     whether init can use a publication that an administrator made

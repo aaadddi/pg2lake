@@ -248,7 +248,7 @@ MySQL binlog ──► collector (always connected) ──► spool on our disk 
   transaction again.
 - **The files hold rows of the user's tables, unencrypted.** Only the user's own account can read them. Statements about users and passwords aren't saved.
 - **`SET sql_log_bin = 0`**: MySQL's statistics show that it was used, when, and in which open sessions, but not which tables were changed. Reading them needs `SELECT`
-  on `performance_schema`. Checked at setup and every 5 minutes; without the right, the user is told that it can't be checked.
+  on `performance_schema`. Checked at setup and every 5 minutes, open sessions every second (`sources/mysql/hidden.py`); without the right, the user is told that it can't be checked.
 
 **Tested** on MySQL 8.4 and 9.6: four sessions writing while pg2lake was killed at random, its connection cut or silent, and the disk or limit full: the first copy plus
 the saved changes were always exactly MySQL's rows. MySQL itself killed twice and restarted once under load: 7,838 rows, the same 7,838 saved. A 4.4 GB transaction, cut

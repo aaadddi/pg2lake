@@ -202,6 +202,8 @@ failure there, except in the job that replicates to S3.
 | `test_config_file.py` | `pg2lake.toml`: what wins over what, its password never shown or used with another database, mistakes refused, the template complete |
 | `test_storage.py` | reported bytes and file counts equal the files on disk; shared Parquet files are marked; totals skip incomplete formats |
 | `test_byo_postgres.py` | a real Postgres with uuid, json, arrays, enums, time zones, an empty and a partitioned table, on DuckDB and ClickHouse (needs `PG2LAKE_TEST_PG`, else skipped) |
+| `test_mysql_hidden.py` | sessions that turn MySQL's logging off are seen while they are open, however they did it, and told once; statistics that are off or full, or that the login may not read, give a warning whose command helps; looking that fails is told and goes on; logins with few connections; clocks that differ |
+| `test_cdc_newer_plan.py` | a plan that a newer version saved can be shown, but not run, changed or removed, and nothing in it is lost |
 | `test_mysql_verify.py` | the same for tables replicated from MySQL; a change hidden with `sql_log_bin = 0` is found; tables that foreign keys changed; a damaged copy next to good ones |
 | `test_cdc_verify.py` | replicated tables: no false difference while an application writes and replication commits; a lost change is found; crashes, changed columns, open transactions, a lost snapshot |
 | `test_checks.py` | what is saved and what isn't (example rows, passwords), and which results still count |

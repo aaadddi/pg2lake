@@ -655,8 +655,9 @@ def test_random_rounds(db, tables):
 
 
 @needs_mysql
-def test_random_writes(db, tables=("g1", "g2", "g3", "g4")):
+def test_random_writes(db, monkeypatch, tables=("g1", "g2", "g3", "g4")):
     """Four sessions write to tables in a chain, while the copies are made again and again."""
+    monkeypatch.setattr(out_of_date, "RETRY_S", 1)         # on a slow computer, the tables can be too busy to be locked
     run_sql(db, *GRAPH, "INSERT INTO g1 SELECT v, v, 0 FROM orders WHERE v < 60")
     stop, errors = threading.Event(), []
     writers = [threading.Thread(target=write_at_random, args=(seed, stop, errors)) for seed in range(4)]

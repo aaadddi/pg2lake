@@ -233,7 +233,9 @@ NOW = 1_800_000_000
     ({"state": FULL, "message": "The disk is full", "bytes": 100}, ["The disk is full", "goes on by itself"]),
     ({"current_at": NOW - 4 * 86400}, ["may be lost soon", "4 days"]), ({"current_at": NOW - 6 * 86400}, ["very soon"]),
     ({"state": STOPPED, "message": "MySQL deleted its log", "lost": True}, ["MySQL deleted its log"]),
-    ({"hidden_at": NOW - 5}, ["sql_log_bin", "copy the tables again"]), ({"settings": "binlog_format is MIXED"}, ["binlog_format is MIXED"])])
+    ({"hidden_at": NOW - 5}, ["last at", "sql_log_bin", "copy the tables again"]),
+    ({"hidden_at": NOW - 5, "hidden_sessions": 2}, ["2 open sessions have logging turned off now", "seen since", "verify"]),
+    ({"hidden_blind": "they are full"}, ["may go unnoticed", "they are full"]), ({"settings": "binlog_format is MIXED"}, ["binlog_format is MIXED"])])
 def test_warnings(change, expected):
     """What is wrong, and nothing when all is well. No forecast of when it will be full."""
     s = collector.Status(COLLECTING, NOW - 9999, NOW, 1, 100, current_at=NOW - 1, retention_s=7 * 86400)

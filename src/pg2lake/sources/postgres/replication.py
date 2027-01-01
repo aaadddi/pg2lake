@@ -284,6 +284,13 @@ def first_tables(conn, publication: str) -> list[int]:
                                        "WHERE p.pubname = %s AND r.xmin = p.xmin ORDER BY r.oid", (publication,))]
 
 
+def inheriting(conn, tables: list[int]) -> set[int]:
+    """Those of these tables, by id, that inherit from another one of them, also through tables in between."""
+    return {r[0] for r in conn.execute("WITH RECURSIVE below(id) AS (SELECT inhrelid FROM pg_inherits WHERE inhparent = ANY(%s::oid[]) "
+                                       "UNION SELECT i.inhrelid FROM pg_inherits i JOIN below b ON i.inhparent = b.id) "
+                                       "SELECT id::int8 FROM below WHERE id = ANY(%s::oid[])", (tables, tables))}
+
+
 @dataclass(frozen=True)
 class Publication:
     """A publication, as far as it matters for some tables.
