@@ -11,7 +11,7 @@ pg2lake cdc run
 
 ## Requirements
 
-- Postgres 12 or later with `wal_level = logical` (needs a restart) and a free replication slot. Tested on 17.
+- Postgres 12 or later with `wal_level = logical` (needs a restart) and a free replication slot. Tested on 17, and on [Amazon RDS](amazon-rds.html) with 18.
 - A role with `REPLICATION` (`rds_replication` on RDS) that owns the tables and has `CREATE` on the database.
 - Ordinary logged tables. Partitioned tables, generated columns and active row-level security are refused.
 - Supported column types. `interval`, ranges, composite and geometric types, `money`, domains, and arrays other than integer, text and boolean are refused.
