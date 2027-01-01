@@ -128,6 +128,8 @@ and is hidden from queries.
 |---|---|
 | uuid, enum, time, interval, bit, 128-bit integers | text |
 | arrays, composite types | JSON text |
+| `json`, `jsonb`, MySQL `json` | the same text; DuckDB reads them as text |
+| a column DuckDB types as `JSON` (Amazon Redshift's `SUPER`, not tested there) | the same text |
 | Postgres `numeric` without a precision | double, about 15 digits. **Lossy, and flagged** |
 | Unsigned integers (MySQL) | the next larger signed type; 64-bit becomes `decimal(20,0)` |
 | MySQL `tinyint(1)` and `boolean` | a small integer, not true/false: the column can hold other values |
@@ -309,6 +311,7 @@ These need a server, and are skipped without one:
 |---|---|
 | `test_spark.py` | `docker compose up -d spark` |
 | `test_byo_postgres.py` (uuid, json, arrays, enums, time zones, partitioned tables, swapped values) | `PG2LAKE_TEST_PG` set to a disposable Postgres |
+| `test_json_columns.py` (JSON columns keep their text; one test needs no server) | `PG2LAKE_TEST_PG`, and `PG2LAKE_TEST_MYSQL` |
 | `test_mysql.py` (convert, register, verify, a changed row, passwords, TLS, unsigned integers) | `PG2LAKE_TEST_MYSQL` set to a disposable MySQL |
 | `test_mysql_values.py` (values read from MySQL's binlog against the first copy: every type, JSON, refused types) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_setup.py` (what MySQL needs before replication; the commands shown are run and must repair it) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
@@ -367,6 +370,10 @@ left an Iceberg table without data behind, and every later `pg2lake query` faile
 **Fixed on 2026-12-29:** K19 (a folder's note left out the kind of database, so Postgres and MySQL at the same address, port and
 names looked the same). The note now also holds the connection's id.
 
+**Fixed on 2027-01-02:** K9 (a column that DuckDB types as `JSON` couldn't be registered as Iceberg). It is now written as
+text. `json` and `jsonb` columns of Postgres, MySQL and MariaDB never arrived that way, so their copies were always right.
+A copy that does have such a column must be converted again.
+
 ### Fix first
 
 | # | Problem | Evidence | Suggested fix |
@@ -378,7 +385,6 @@ names looked the same). The note now also holds the connection's id.
 | # | Problem | Evidence |
 |---|---|---|
 | K8 | Iceberg can't store infinite dates and timestamps, nor Avro infinite dates: the command stops and says so (since 2026-12-27). Infinite timestamps come out wrong in ORC, which `verify` reports | Reproduced |
-| K9 | A Parquet column that DuckDB types as `JSON` can't be registered as Iceberg. Whether `json`/`jsonb` columns arrive that way needs a real Postgres to check | Reproduced with a DuckDB column |
 | K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
 | K11 | Vortex holds a whole file's rows in memory, uncompressed | From code |
 | K13 | A killed conversion leaves its `.writing-<pid>` folder behind for good | Reproduced |

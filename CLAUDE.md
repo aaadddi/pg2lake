@@ -324,6 +324,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   JSON; `numeric` without precision is DOUBLE in DuckDB. All sessions run in UTC. ClickHouse `LENGTH` counts bytes: use
   `CHAR_LENGTH`. Postgres `SUM(real)` is single precision. Quote every identifier. Test with `PG2LAKE_TEST_PG` set.
 - DuckDB's Postgres connection errors contain the whole DSN with password: `config.redact`. Never print `pg_dsn`.
+- PyIceberg and the Iceberg spec have no JSON type, so `portable_columns` writes DuckDB's `JSON` as text. Postgres's and MySQL's json columns
+  arrive as `VARCHAR`; Redshift's `SUPER` as `JSON`. Variant isn't an option yet: PyIceberg 0.12 can't write format version 3, and DuckDB's
+  conversion to it changes long numbers and turns JSON null into NULL. Tests: `tests/test_json_columns.py`.
 - `generate_iceberg.py` and `sql/pg_to_paraquet.sql` are early manual experiments, superseded by the CLI.
 
 ## Local setup
