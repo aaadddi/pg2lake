@@ -109,14 +109,18 @@ def test_a_slow_answer_is_not_silence_without_a_limit(postgres):
 
 def test_an_account_with_a_quote_in_its_name(monkeypatch):
     """Every GRANT for it must be valid."""
-    pytest.importorskip("pymysql")
-    from pg2lake.sources.mysql import replication
+    pymysql = pytest.importorskip("pymysql")
+    from pg2lake.sources.mysql import hidden, replication
     from test_mysql_setup import FakeConnection
 
+    def not_allowed(conn):
+        """This login may not read the statistics."""
+        raise pymysql.err.OperationalError(1142, "SELECT command denied")
+
     assert replication._account(FakeConnection(("SELECT CURRENT_USER()", [("o'br\\ien@%",)]))) == r"'o''br\\ien'@'%'"
-    conn = FakeConnection(("SELECT CURRENT_USER()", [("o'brien@%",)]), ("SHOW GRANTS", []))
-    monkeypatch.setattr(replication, "hidden_changes", lambda conn: None)
-    assert "TO 'o''brien'@'%';" in replication._check_hidden(conn).warning
+    conn = FakeConnection(("SELECT CURRENT_USER()", [("o'brien@%",)]), ("SHOW GRANTS", []), ("SELECT @@performance_schema", [(1,)]))
+    monkeypatch.setattr(hidden, "open_sessions", not_allowed)
+    assert "TO 'o''brien'@'%';" in hidden.check(conn).warning
     assert [c.sql for c in replication._check_rights(conn, "a`b", {})][-1] == "GRANT LOCK TABLES ON `a``b`.* TO 'o''brien'@'%';"
 
 
