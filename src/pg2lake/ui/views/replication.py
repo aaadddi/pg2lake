@@ -172,12 +172,12 @@ def _live(settings: Settings, broken: str) -> None:
         "Schedule": "Running" if running else "Not running",
         "Last checked": time_ago(pipeline.last_run["at"]) if pipeline.last_run else "—",
         "Last snapshot": time_ago(latest.captured_at) if latest else "—",
-        "Waiting in the log": human(now["behind_bytes"]) if now else "—",
+        "Log since last run": human(now["behind_bytes"]) if now else "—",
     }, {
         "Schedule": f"A snapshot every {duration_label(pipeline.every_s)}",
         "Last checked": f"When {_source(settings)}'s log was last read, whether or not anything had changed",
         "Last snapshot": local_time(latest.captured_at) if latest else None,
-        "Waiting in the log": "Log written since it was last applied, for the whole database, so it includes other tables",
+        "Log since last run": f"How much {_source(settings)} has written to its log since then. {logs.of(settings).TEXTS.since}",
     })
     if now and now["read_elsewhere"]:
         st.error("Another copy of this project has gone on with this replication, on another computer or before a backup was put back. "
@@ -319,7 +319,7 @@ def _log_positions(settings: Settings) -> None:
     st.dataframe(pd.DataFrame([
         (f"{_source(settings)} has written up to", now["server_position"]),
         ("pg2lake has applied up to", now["position"]),
-        ("Waiting to be applied", human(now["behind_bytes"])),
+        ("Log since last run", human(now["behind_bytes"])),
         *kept,
     ], columns=["", "value"]), hide_index=True, width="stretch")
 

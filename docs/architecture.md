@@ -33,6 +33,7 @@ stay at the top.
 | `connection/duck.py` | DuckDB connections with the source attached as `src`, and extension loading. |
 | `connection/connections.py` | The saved list of connections, `pg2lake-data/connections.json`, without passwords. |
 | `sources/` | One folder per database kind, dispatched by `Settings.kind`; the files beside them are shared. `postgres/source.py`: psycopg connections, read-only, with a statement timeout. `mysql/source.py`: introspection through DuckDB's `mysql` extension. |
+| `sources/connection_check.py`, `sources/network.py` | Tests a connection before it is saved, with the checks of replication for every table the user can read. `ui/parts/connection_test.py` shows the result in New connection. |
 | `sources/query.py` | Behind the Tables page: row counts, first rows, and one query on the source and on copies, compared. |
 | `sources/mysql/query.py` | A user's query on MySQL itself, and the same query in DuckDB's SQL. |
 | `sources/mysql/row_values.py`, `json_binary.py` | Rows from MySQL's binlog as the values the first copy has. The extra `mysql` installs `mysql-replication`, which connects and splits the log; JSON, times, sets and text are read by our own code, because the library changes some of them. |

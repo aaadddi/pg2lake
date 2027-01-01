@@ -231,8 +231,13 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Ready-made publications (2026-12-31, issue 101): `init(publication=)`. `Pipeline.published` isn't empty then: ids from Postgres's catalog, compared
   before and after every reading (`log._check_ready_made`), because a table taken out and put back leaves no trace in the log. pg2lake then never creates,
   changes or drops anything but the slot. `sources/postgres/checks.py`: checks in `changes.GROUPS`, and `setup_sql` for the administrator (`FULL` before
-  publishing, in one transaction). MySQL's checks have no groups yet. The choice in the interface and the guide for users come next. Tests:
+  publishing, in one transaction). The choice in the interface and the guide for users come next. Tests:
   `tests/test_cdc_ready_made.py`.
+- Test connection (2026-12-31, issue 105): `sources/connection_check.py` runs a log module's `check` for all tables the user can read (`visible_tables`:
+  `information_schema` hides the others in Postgres). MySQL's checks have the same groups now, and `Check.sql` is what its `setup_sql` collects. Missing
+  rights for replication only warn there. A refused login is `changes.LoginRefused`, not one of `CONNECTION_ERRORS`. Tests: `tests/test_connection_check.py`.
+- Amazon RDS (2027-01-01): `_Found.on_rds` chooses the advice, because RDS refuses `ALTER SYSTEM`; `setup_sql` then leaves it out. `Report.empty`: no tables
+  is not an error. Guide for users: `website/docs/amazon-rds.md`, whose last section says what was really tried: keep it true.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

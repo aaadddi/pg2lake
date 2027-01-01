@@ -3,7 +3,10 @@
 Start it with `pg2lake ui`.
 
 - **Connections** (the home page): your connections, whether each can be reached, and **New connection**, which asks for the
-  type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. The list is saved in
+  type (Postgres or MySQL) and then the URL, password and schema (or database) in a popup. **Test connection** shows what works
+  with that login: the network, the login, the server, reading the tables, and replication. It lists what is missing, with the SQL for an
+  administrator, and saves and changes nothing. Missing rights for replication are only a warning, because copying tables once doesn't
+  need them. An empty database isn't an error, and on Amazon RDS the parameter group is named instead of SQL that Amazon refuses. The list is saved in
   `pg2lake-data/connections.json` without passwords, so you type them again after refreshing the page. **Archive** hides a
   connection until you restore it; its copies stay, and its replication goes on.
 - **Interrupted replications** are listed above the connections after a restart of the computer or a crash. Choose which ones go

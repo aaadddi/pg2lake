@@ -76,7 +76,7 @@ def test_setup_run_and_stop(db, press):
     click(at, "Take the first snapshot")
     p = state.load(s.warehouse)
     assert not at.error and (p.tables, p.log_limit) == (["orders"], 40 * MB)
-    assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Waiting in the log"]      # as for Postgres
+    assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Log since last run"]      # as for Postgres
 
     db.execute("INSERT INTO orders VALUES (7, 7)")
     click(at, "Show the changes waiting")
@@ -119,7 +119,7 @@ def test_a_limit_that_is_nearly_used_up(db):
         db.execute("INSERT INTO big VALUES (1, REPEAT('x', 1300000))")
         until(lambda: CDC(s).status()["saved_bytes"] > 1_300_000)
         until(lambda: any("More than 50%" in w.value for w in at.run().warning))
-        assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Waiting in the log"]
+        assert labels(at) == ["Schedule", "Last checked", "Last snapshot", "Log since last run"]
     finally:
         db.cdc.stop(), saving.join()
 

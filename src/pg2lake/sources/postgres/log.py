@@ -12,16 +12,17 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from ...connection.duck import connect_with_source
 from ..changes import Delete, Insert, LogBroken, LogStatus, LogTexts, Present, ReadElsewhere, Relation, Truncate, Update
 from . import checks, replication
-from .checks import check, connection_failed, setup_sql
+from .checks import check, connection_failed, setup_sql, visible_tables
 from .pgoutput import decode as decode_message
 from .pgoutput import lsn_to_int, lsn_to_str
 from .replication import connect, converter, current_position, describe_table
 
-__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "converter", "current_position", "describe_table", "setup_sql"]
+__all__ = ["CONNECTION_ERRORS", "check", "connect", "connection_failed", "converter", "current_position", "describe_table", "setup_sql", "visible_tables"]
 
 CONNECTION_ERRORS = (psycopg.OperationalError,)
 SAVES_LOG = False                            # the slot makes Postgres keep it
 LOGS_ALL_CHANGES = True
+SHOWS_ALL_TABLES = True
 READY_MADE_PUBLICATION = True
 TEXTS = LogTexts(
     log="WAL",
@@ -30,6 +31,8 @@ TEXTS = LogTexts(
     creates="This creates a publication and a replication slot in your Postgres. From then on Postgres keeps its log until pg2lake reads "
             "it, which can fill its disk if replication is set up but never run. **Stop replicating** on the replication's page "
             "removes both.",
+    since="It includes other tables and Postgres's own entries. Postgres also changes to a new log file from time to time and then counts "
+          "the whole last one, even if it is nearly empty: 64 MB on Amazon RDS.",
     kept="Log kept by Postgres",
     kept_help="Postgres keeps its log until every replication has read it. This is what the one furthest behind needs.",
     stopped="Postgres keeps its log until you start it again.",
