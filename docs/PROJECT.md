@@ -377,7 +377,7 @@ names looked the same). The note now also holds the connection's id.
 
 | # | Problem | Evidence |
 |---|---|---|
-| K8 | Iceberg can't store infinite dates and timestamps, nor Avro infinite dates: the command stops and says so (since 2026-12-27). Infinite timestamps come out wrong in ORC, which `verify` reports | Reproduced |
+| K8 | Avro can't store infinite dates, and an ORC copy with a timestamp outside about 1677 to 2262 can't be read. Both formats are to be removed (#114). Iceberg, Delta, replication, `verify` and query results keep infinite dates exactly (fixed 2027-01-02); ClickHouse and Spark don't know them | Reproduced |
 | K9 | A Parquet column that DuckDB types as `JSON` can't be registered as Iceberg. Whether `json`/`jsonb` columns arrive that way needs a real Postgres to check | Reproduced with a DuckDB column |
 | K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
 | K11 | Vortex holds a whole file's rows in memory, uncompressed | From code |

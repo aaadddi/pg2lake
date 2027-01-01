@@ -156,6 +156,24 @@ registration.
 | min/max stats for text columns | yes | **no**: delta-rs records none, so string filters can't skip files |
 | read by | DuckDB `iceberg_scan` | DuckDB `delta_scan` |
 
+### Infinite dates, and years outside 1 to 9999
+
+Postgres has `infinity` and `-infinity`, and years from 4713 BC to far after 9999. Parquet stores these dates exactly, but PyIceberg
+and delta-rs also record the smallest and largest value of each column, and fail on them. So `copies/date_limits.py` leaves these
+two values out for a column that holds such a date: in Iceberg only for the files that have one, in Delta for the whole table.
+
+- **The cost:** queries that filter on that column read those files instead of skipping them. The results are the same.
+- **Partitions:** an Iceberg table can't be partitioned by such a column. `register` stops and names it.
+- **The latest timestamp** is in the year 294247, where DuckDB's range ends. Postgres goes to 294276; such a value stops the command.
+
+Only DuckDB reads `infinity` as infinity. Tested with a Parquet copy:
+
+| | Infinite date | Infinite timestamp |
+|---|---|---|
+| DuckDB | `infinity` | `infinity` |
+| ClickHouse | the query fails, so `verify` with ClickHouse fails too | shown as the year 9999; `verify` with ClickHouse fails |
+| Spark | 5881580-07-11 | the year 294247 |
+
 Re-converting the Parquet copy replaces its files, often under the **same names**, so an earlier
 registration's row counts and min/max would describe files that no longer exist (and file skipping
 could give wrong answers). `pg2lake catalog`, `verify`, the query runner and the UI check each

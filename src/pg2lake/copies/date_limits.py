@@ -43,9 +43,9 @@ def in_rows(data: pa.Table) -> set[str]:
 
 def in_file(metadata: pq.FileMetaData) -> set[str]:
     """The columns of a Parquet file that hold such a date, from its footer."""
-    found = set()
+    found, schema = set(), metadata.schema.to_arrow_schema()
     for group in range(metadata.num_row_groups):
-        for at, field in enumerate(metadata.schema.to_arrow_schema()):
+        for at, field in enumerate(schema):
             column = metadata.row_group(group).column(at)
             if _is_date(field.type) and column.is_stats_set:
                 ends = column.statistics

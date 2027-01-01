@@ -137,6 +137,9 @@ Every query's result is compared with Postgres's by `compare.compare`:
 - Values are normalized first. Integers and decimals become `Decimal`. Dates, and timestamps at
   midnight, become ISO dates, because Postgres `date_trunc` returns a timestamp where DuckDB
   returns a date.
+- Infinite dates, and those before year 1 or after 9999, are compared as text, because Python has no such dates. DuckDB's Python client
+  gives 9999-12-31 for `infinity`. If a result holds a value that could be one, the query runs once more, outside the measured
+  time, to ask DuckDB which it is (`query/infinite.py`).
 - Then values are compared (`compare._same`):
 
 | Values | Rule |
@@ -208,6 +211,7 @@ failure there, except in the job that replicates to S3.
 | `test_cdc_verify.py` | replicated tables: no false difference while an application writes and replication commits; a lost change is found; crashes, changed columns, open transactions, a lost snapshot |
 | `test_checks.py` | what is saved and what isn't (example rows, passwords), and which results still count |
 | `test_fingerprint.py` | a damaged copy and a source that changed are told apart, in every format, also when Postgres or MySQL changes during the copy |
+| `test_infinite_dates.py` | infinite dates, and years before 1 or after 9999, are exact in Parquet, Iceberg and Delta, also after `doctor --apply`; `verify` and queries tell `infinity` from 9999-12-31 |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
 | `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
 | `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |
