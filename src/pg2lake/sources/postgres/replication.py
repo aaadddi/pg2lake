@@ -249,10 +249,11 @@ def slot_status(conn, slot: str) -> dict | None:
                     "wal_status": row[2] or "reserved", "active": row[3]}
 
 
-def published(conn, publication: str, schema: str) -> set[str]:
-    """The tables of this schema that the publication holds."""
-    return {r[0] for r in conn.execute("SELECT tablename FROM pg_publication_tables WHERE pubname = %s "
-                                       "AND schemaname = %s", (publication, schema))}
+def first_tables(conn, publication: str) -> list[int]:
+    """The ids of the tables that CREATE PUBLICATION named and that weren't taken out since, in its order. Empty if the publication
+    itself was changed since. `xmin` is the transaction that wrote a row, and that statement writes all of them in one."""
+    return [r[0] for r in conn.execute("SELECT r.prrelid::int8 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid "
+                                       "WHERE p.pubname = %s AND r.xmin = p.xmin ORDER BY r.oid", (publication,))]
 
 
 @dataclass(frozen=True)

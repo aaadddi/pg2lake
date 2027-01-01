@@ -323,7 +323,7 @@ def _free_name(conn) -> str:
 
 def undo_sql(schema: str, p) -> list[str]:
     """What an administrator can run after a replication with a ready-made publication was removed, if nothing else uses that."""
-    if not p.published:
+    if not p.ready_made:
         return []
     return [f"DROP PUBLICATION {_quoted(p.publication)};",
             *(f"ALTER TABLE {_quoted(schema, t)} REPLICA IDENTITY DEFAULT;" for t in p.tables if not p.keys[t])]

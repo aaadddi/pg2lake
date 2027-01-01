@@ -31,7 +31,8 @@ class Pipeline:
     types       table -> [the source's type names], in the same order
     keys        table -> positions of the primary key columns; empty if complete rows are compared
     slot, publication           what was created in Postgres, except that
-    published   isn't empty if an administrator made the publication: its ids and those of the tables in it, to notice changes to it
+    published   the ids of the publication and of the tables in it at the first copy, to notice if either is changed or replaced. Empty in
+                plans from before 2026-12-31, until their next run fills it in
     server, log_name            for MySQL: the server and the name of its binlog files, which positions belong to
     any_case    for MySQL: are names that differ only in upper and lower case the same table there?
     identities  table -> the REPLICA IDENTITY to put back, for Postgres tables where setup turned on FULL
@@ -81,6 +82,11 @@ class Pipeline:
     created_at: float = field(default_factory=time.time)
     last_run: dict | None = None
     last_error: dict | None = None
+
+    @property
+    def ready_made(self) -> bool:
+        """Did an administrator make the publication? pg2lake gives its own the name of the slot."""
+        return self.publication != self.slot
 
     @property
     def tables(self) -> list[str]:
