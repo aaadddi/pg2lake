@@ -365,7 +365,7 @@ def _stop_replicating(settings: Settings) -> None:
                        "or a role for something that runs all the time.")
     with st.expander("Stop replicating"):
         removes = ("Removes the replication slot. The publication stays, because pg2lake didn't make it."
-                   if state.load(settings.warehouse).published else logs.of(settings).TEXTS.removes)
+                   if state.load(settings.warehouse).ready_made else logs.of(settings).TEXTS.removes)
         st.caption(f"{removes} The Iceberg tables, snapshots and change "
                    "log stay, no longer updated. Other replications go on.")
         sure, force = st.checkbox("I understand that starting again needs a new first snapshot"), False

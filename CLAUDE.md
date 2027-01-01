@@ -238,11 +238,14 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `_tell` saves the status (never `tick`, which makes half a transaction safe). Tests that need the statistics use `own_statistics` (a lock on the server).
 - Plans of a newer version (2026-12-31): `state.load` leaves out unknown fields (`Pipeline.unknown`), `state.lock` and `state.save` raise `Newer`. So a new
   field needs a default, and everything that changes a replication must hold `state.lock`. `-k NAME` also matches file names: select one test with `file::test`.
-- Ready-made publications (2026-12-31, issue 101): `init(publication=)`. `Pipeline.published` isn't empty then: ids from Postgres's catalog, compared
-  before and after every reading (`log._check_ready_made`), because a table taken out and put back leaves no trace in the log. pg2lake then never creates,
+- Ready-made publications (2026-12-31, issue 101): `init(publication=)`. `Pipeline.ready_made`. `Pipeline.published` has ids from Postgres's catalog, compared
+  before and after every reading (`log._check_publication`), because a table taken out and put back leaves no trace in the log. pg2lake then never creates,
   changes or drops anything but the slot. `sources/postgres/checks.py`: checks in `changes.GROUPS`, and `setup_sql` for the administrator (`FULL` before
   publishing, in one transaction). MySQL's checks have no groups yet. The choice in the interface and the guide for users come next. Tests:
   `tests/test_cdc_ready_made.py`.
+- Table ids (2026-12-31): `Pipeline.published` is saved for pg2lake's own publications too, because log messages and copies go by name and two
+  tables can swap names. Older plans have none: `log._find_ids` takes them from the publication's entries, which are in the plan's order and
+  written by the transaction that made the publication (`xmin`). Tests: the last part of `tests/test_cdc_postgres.py`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned
