@@ -425,8 +425,8 @@ after a crash two tables can be at different positions until the next run.
 Replication stops writing before less than **100 MB** is free, because deleting old versions needs a little room itself. Nothing is lost:
 Postgres keeps its log, and MySQL's is saved here as long as 5 GB are free.
 
-- **Every run cleans up first.** Versions past `--retention`, expired change-log files and, if room is short, files that failed runs
-  left are deleted before anything new is read or written.
+- **Every run cleans up first.** Versions past `--retention`, expired change-log files and, if room is short or the last run had too little, files
+  that failed runs left are deleted before anything new is read or written.
 - **`cdc run` keeps trying** at every interval and goes on by itself once there is room. Versions are never deleted before their
   retention has passed, so with the default that can take an hour. To get room sooner, free some space or run `cdc set --retention` with a
   shorter time. Manual snapshots stay in any case.

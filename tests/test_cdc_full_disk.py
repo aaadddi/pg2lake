@@ -5,11 +5,11 @@ Needs a Postgres, see test_cdc_postgres.py. The same for MySQL is in test_mysql_
 
 import errno
 import threading
+import time
 
 import pytest
 from small_disk import SmallDisk
 from test_cdc_postgres import FILL, S3, SIMPLE, pytestmark, src  # noqa: F401
-from test_mysql_collector import until
 
 from pg2lake.cdc import change_log, history, iceberg, state
 from pg2lake.cdc.main import DiskFull, NeedsNewCopy
@@ -17,6 +17,14 @@ from pg2lake.storage import disk_space
 
 local = pytest.mark.skipif(bool(S3), reason="the tables are in S3, so they can't fill this disk")
 NO_KEY = "CREATE TABLE t (id int, v text, n numeric(12, 2))"
+
+
+def until(condition, seconds=20):
+    """Wait for it. Not the one of MySQL's tests: those need its packages."""
+    ends = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < ends, "it didn't happen in time"
+        time.sleep(0.05)
 
 
 def files(src):  # noqa: F811
@@ -117,6 +125,25 @@ def test_leftovers_are_deleted_when_room_is_short(src, tmp_path, monkeypatch):  
     disk.leave(disk_space.KEEP_FREE - 1)
     src.cdc.run_once()                                # nothing to write, so it works
     assert not left.exists()
+    disk.size = 1 << 40
+    src.same("t")
+
+
+@local
+def test_leftovers_are_deleted_after_a_run_without_room(src, tmp_path, monkeypatch):  # noqa: F811
+    """More is free than what has to stay free, but not enough for the run. The next one deletes what a killed run left, and fits."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"])
+    left = next(iter(files(src))).with_name("killed.parquet")
+    left.write_bytes(b"x" * 5_000_000)
+    disk = SmallDisk(tmp_path, monkeypatch)
+    disk.leave(disk_space.KEEP_FREE + 50_000)
+    src.sql("UPDATE t SET n = n + 1")
+    with pytest.raises(DiskFull, match="are needed"):
+        src.cdc.run_once()
+    assert left.exists()
+    src.cdc.run_once()
+    assert not left.exists() and state.load(src.lake.settings.warehouse).last_error is None
     disk.size = 1 << 40
     src.same("t")
 

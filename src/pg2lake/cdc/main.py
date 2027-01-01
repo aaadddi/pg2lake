@@ -454,7 +454,8 @@ class CDC:
     def _saved_error(self, e: BaseException) -> dict:
         """An error for state.Pipeline.last_error, without the password."""
         text = {"message": str(e) or type(e).__name__} | ({"reason": e.reason} if isinstance(e, NeedsNewCopy) else {})
-        return {"at": time.time()} | {name: redact(value, self.settings.dsn, self.settings.kind) for name, value in text.items()}
+        known = {"at": time.time()} | ({"no_room": True} if isinstance(e, DiskFull) else {})
+        return known | {name: redact(value, self.settings.dsn, self.settings.kind) for name, value in text.items()}
 
     def note_broken(self, error: LogBroken, checked: state.Pipeline) -> None:
         """Save that the log can't be continued, found by someone else than a run, so that status() shows it. Not if the tables
@@ -656,9 +657,10 @@ class CDC:
         """Before anything is read or written: delete what the settings no longer keep. Without this, a full disk would stay full, as
         every run would fail before its _clean_up(). Tables in S3 take no room here."""
         folder = saved_folder(self.settings, p.folder)
+        needed_room = (p.last_error or {}).get("no_room", False)          # more than what is free, although that may not look short
         if not is_s3(folder) and not state.being_read(self.settings.warehouse):
             for table in p.tables:
-                iceberg.tidy(self.settings, table, p.retention_s, leftovers=disk_space.short(folder))
+                iceberg.tidy(self.settings, table, p.retention_s, leftovers=needed_room or disk_space.short(folder))
         self._forget_old_changes(p)
 
     def _clean_up(self, p: state.Pipeline, changed: list[str]) -> None:
