@@ -149,7 +149,7 @@ class CDC:
     def init(self, tables: list[str], format: str = "iceberg", destination: str = "", folder: str = "",
              every_s: float | None = None, retention_s: float = 3600, history_s: float = 30 * 86400,
              target_file_size: str | None = None, replace: bool = False, log_limit: int | None = None,
-             copy_again_s: float | None = None, watch_sessions_s: float | None = None, publication: str = "") -> dict[str, int]:
+             copy_again_s: float | None = None, publication: str = "", watch_sessions_s: float | None = None) -> dict[str, int]:
         """Prepare the source's log (in Postgres: a publication and a slot), then take the first snapshot at exactly
         one position in it. Returns rows per table. Undone completely if it fails.
 

@@ -4,6 +4,7 @@
 The tests with a server need a disposable MySQL, see test_mysql_first_copy.py. They change its statistics, and put them back.
 """
 
+import inspect
 import json
 import logging
 import threading
@@ -200,6 +201,7 @@ def test_the_setting(tmp_path):
             mysql.configure(watch_sessions_s=wrong)
     with pytest.raises(CDCError, match="can't hide its changes"):
         postgres.configure(watch_sessions_s=5)
+    assert list(inspect.signature(CDC.init).parameters)[-2:] == ["publication", "watch_sessions_s"]      # new options go last: callers may give them in order
 
 
 # ---------------------------------------------------------------- with a server
