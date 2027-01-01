@@ -471,12 +471,12 @@ class CDC:
         s, start = self.settings, time.perf_counter()
         with ExitStack() as held, self.source.connect(s) as conn:
             self._check_source(conn, p)
-            self._make_room(p)
-            held.enter_context(self.source.collecting(s, p))         # only now: without room it would only wait for some
             try:
                 applied = {t: iceberg.position(s, t) for t in p.tables}
             except iceberg.Released as e:
                 raise NeedsNewCopy(str(e), self._start_over()) from None
+            self._make_room(p)                               # only now: the tables are still ours
+            held.enter_context(self.source.collecting(s, p))         # only now: without room it would only wait for some
             recover(s, p.tables, applied)
             before = self.source.unlogged(s, conn, p)[0] if p.cascades else []
             now, captured_at = self.source.current_position(conn)

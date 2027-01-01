@@ -12,7 +12,7 @@ from test_cdc_postgres import FILL, S3, SIMPLE, pytestmark, src  # noqa: F401
 from test_mysql_collector import until
 
 from pg2lake.cdc import change_log, history, iceberg, state
-from pg2lake.cdc.main import DiskFull
+from pg2lake.cdc.main import DiskFull, NeedsNewCopy
 from pg2lake.storage import disk_space
 
 local = pytest.mark.skipif(bool(S3), reason="the tables are in S3, so they can't fill this disk")
@@ -119,6 +119,21 @@ def test_leftovers_are_deleted_when_room_is_short(src, tmp_path, monkeypatch):  
     assert not left.exists()
     disk.size = 1 << 40
     src.same("t")
+
+
+@local
+def test_a_table_that_is_no_longer_ours_is_left_alone(src):  # noqa: F811
+    """Something else took it over, so its old versions aren't ours to delete either."""
+    src.sql(SIMPLE, FILL)
+    src.cdc.init(["t"])
+    src.sql("UPDATE t SET n = n + 1")
+    src.cdc.run_once()
+    src.cdc.configure(retention_s=0)
+    iceberg.release(src.lake.settings, "t")
+    before = files(src)
+    with pytest.raises(NeedsNewCopy):
+        src.cdc.run_once()
+    assert files(src) == before and len(before) > 1
 
 
 def test_merging_the_change_log_can_wait(src, monkeypatch):  # noqa: F811
