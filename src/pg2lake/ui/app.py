@@ -39,6 +39,7 @@ from pg2lake.ui.views import (
     overview,
     query,
     replication,
+    replication_stop,
     snapshots,
     storage,
     verify,
@@ -194,7 +195,7 @@ nav = st.navigation({
 })
 utils.forget_view_of_other_page(nav.url_path)
 if st.session_state.pop("just_opened", False):
-    st.switch_page(overview_page)
+    st.switch_page(replication_page if replication_stop.asked() else overview_page)
 with st.sidebar:
     if state.source_error:
         st.error(f"{sources.LABELS[settings.kind]} can't be reached")

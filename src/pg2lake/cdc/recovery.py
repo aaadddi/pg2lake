@@ -3,11 +3,13 @@
 Nothing starts by itself, because no password is saved: the user chooses which ones to go on with (ui/views/recovery.py).
 
   interrupted   which there are. Asks no database, so it needs no password
+  paused        those that don't run either, because someone stopped them or an error did
   recover       check that the source still has every change since, then start the schedule again. If changes were lost it
                 starts nothing: a new first copy loads the database, so it is for the user to decide. A schedule that goes
                 on does copy a table again if a foreign key changed it without a trace in the log (out_of_date.py)
 """
 
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -16,15 +18,16 @@ from ..copies.catalog import is_s3
 from ..sources import LABELS, logs
 from ..sources.changes import LogBroken, ReadElsewhere
 from ..storage import s3
-from . import background, replications, state
+from . import background, move_record, replications, state
 from .main import CDC, CDCError
 
 RUNNING, LOST, FAILED = "running", "lost", "failed"
+LATELY_S = 86400
 
 
 @dataclass(frozen=True)
 class Interrupted:
-    """A replication that can go on. `settings` are those of its workspace; last_run is in seconds since 1970, or None."""
+    """A replication that doesn't run and can go on. `settings` are those of its workspace; last_run is in seconds since 1970, or None."""
     name: str
     settings: Settings
     tables: list[str]
@@ -46,10 +49,28 @@ class Outcome:
 
 def interrupted(settings: Settings) -> list[Interrupted]:
     """Those of one connection that nobody stopped, and that aren't running now."""
+    return [r for r in _not_running(settings) if state.interrupted(r.settings.warehouse)]
+
+
+def paused(settings: Settings) -> list[Interrupted]:
+    """Those of one connection that were stopped, ended with an error or never started. Not one that is being moved to another folder,
+    because the move starts it again, and not one that seems to be run in another way, such as `cdc run --once` from cron."""
+    return [r for r in _not_running(settings) if not state.interrupted(r.settings.warehouse)
+            and not move_record.active(r.settings.warehouse) and not _run_by_others(r)]
+
+
+def _run_by_others(r: Interrupted) -> bool:
+    """Did it capture something lately, although nobody stopped a schedule and no error ended one?"""
+    p = state.load(r.settings.warehouse)
+    return bool(r.last_run and time.time() - r.last_run < LATELY_S and not state.stop_requested(r.settings.warehouse) and not (p and p.last_error))
+
+
+def _not_running(settings: Settings) -> list[Interrupted]:
+    """Every replication of one connection that is set up and doesn't run."""
     found = []
     for name, s in replications.active(settings).items():
         p = state.load(s.warehouse)
-        if p and p.state == "replicating" and state.interrupted(s.warehouse):
+        if p and p.state == "replicating" and not state.runner_active(s.warehouse):
             found.append(Interrupted(name, s, p.tables, p.last_run["at"] if p.last_run else None))
     return found
 

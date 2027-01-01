@@ -36,6 +36,7 @@ TEXTS = LogTexts(
     kept="Changes saved here",
     kept_help="Disk space on this computer for changes that aren't applied yet. This is the replication with the most.",
     stopped="MySQL deletes its log after a time, and changes that it deletes before you start it again are lost.",
+    ends="The changes saved on this computer are deleted. Nothing changes in MySQL.",
     removes="Deletes the changes that are saved on this computer. Nothing changes in MySQL.",
     keep="Otherwise its schedule could no longer be stopped here.",
     sends="MySQL sends every changed row with all its old and new values. The old values shown in \"before\" come from the copy, so the "

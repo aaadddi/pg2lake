@@ -83,6 +83,8 @@ stay at the top.
 | `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
 | `ui/views/recovery.py` | On the home page: interrupted replications, their passwords, and what became of each. |
+| `ui/views/paused.py` | On the home page: the reminder of replications that don't run. |
+| `ui/views/replication_stop.py` | The question what happens to new changes when a schedule is stopped, ending a replication, and the reminder on its page. |
 | `ui/views/replication.py`, `replication_setup.py`, `replication_move.py` | Its Replication page: the list, and one replication's status, schedule and log; the setup steps; and moving to another folder. |
 | `ui/parts/source_box.py` | The "Source" box on Overview and Verify, which also switches to another connection. |
 | `ui/parts/copied_again.py` | Which tables were copied again as a whole, so that the lists of changes aren't complete for them. |

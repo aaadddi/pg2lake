@@ -201,6 +201,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Recovery after a restart (2026-12-30): `state.interrupted` = the `cdc-running` file is there, no stop was requested, nothing runs. SIGTERM is
   the system (`CDC.stop(by_system=True)`), SIGINT and the stop file are the user. `cdc/recovery.py` + `ui/views/recovery.py` (home page). Each log
   module has `check_restart`. Never copy tables again there. Starting at boot is #90, design first.
+- Stopped replications (2027-01-01): `ui/views/replication_stop.py` (popup Pause/End, reminder) and `paused.py` (home page). The user's decision: ask, never delete
+  a log by itself, because that ends the replication. `recovery.paused` = doesn't run and wasn't interrupted, without those that cron seems to run. What the source
+  does meanwhile: `TEXTS.stopped` and `TEXTS.ends`. Tests: `tests/test_app_stop_replication.py`.
 - Lessons from the review of 2026-12-30: a foreign key found missing is forgotten only one run later (it may have acted after the position that
   run goes up to). `spool.transactions` raises if the saved log ends before `until`: never confirm more than was read. How quotes in a
   statement are read depends on the session's `sql_mode` (`binlog.sql_mode`). Load the plan after taking the lock, not before.

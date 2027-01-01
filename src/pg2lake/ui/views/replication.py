@@ -16,9 +16,8 @@ import pandas as pd
 import streamlit as st
 
 from ... import sources
-from ...cdc import CDC, background, history, out_of_date, replications, state
+from ...cdc import CDC, history, out_of_date, replications, state
 from ...cdc.batch import LoggedChange
-from ...cdc.main import UsedElsewhere
 from ...connection import workspaces
 from ...connection.config import DEFAULT_KIND, Settings, redact
 from ...copies.catalog import is_s3
@@ -28,7 +27,7 @@ from ...query.runner import target_label
 from ...sources import logs
 from ..parts.s3_login import s3_trouble
 from ..parts.utils import PAGE_VIEW_KEY, duration_select, figures, show_error, table_with_button
-from . import replication_copy_again, replication_move, replication_setup
+from . import replication_copy_again, replication_move, replication_setup, replication_stop
 from .change_details import LABELS
 
 STATUS = {replications.RUNNING: "✓ running", replications.STOPPED: "Not running", replications.INTERRUPTED: "Interrupted",
@@ -53,6 +52,11 @@ def render(settings: Settings, tables: list[str]) -> None:
         replication_setup.render(settings, tables, _open)
         return
     found = replications.active(settings)
+    replication_stop.show_ended()
+    if replication_stop.asked() in found:                # also from the home page
+        _open(replication_stop.asked())
+    else:
+        replication_stop.close()
     opened = st.session_state.get(PAGE_VIEW_KEY)
     if opened in found:
         st.button("All replications", icon=":material/arrow_back:", on_click=_open, args=(None,))
@@ -100,6 +104,7 @@ def _one(settings: Settings, tables: list[str]) -> None:
     """One replication. `settings` are those of its workspace."""
     name = workspaces.name_of(settings)
     st.subheader(name)
+    replication_stop.popup(settings)
     pipeline = state.load(settings.warehouse)
     if pipeline.state == "replicating":
         _status(settings, pipeline)
@@ -124,14 +129,14 @@ def _status(settings: Settings, pipeline: state.Pipeline) -> None:
     st.caption(f"Iceberg copies of {counted(len(pipeline.tables), 'table')}, kept up to date from {_source(settings)}'s log, "
                f"in `{pipeline.folder or settings.warehouse}`.{copies}")
     broken = replication_copy_again.reason(pipeline, _now(settings)[0])
-    _live(settings, broken)
+    _live(settings, broken, state.runner_active(settings.warehouse))
     moving = replication_move.progress(settings, pipeline)
     if broken and moving is None:
         replication_copy_again.section(settings, pipeline, broken)
     if is_s3(pipeline.folder) and pipeline.last_error:
         s3_trouble(pipeline.last_error["message"], "replication_s3_login")
     if moving is None or moving.unfinished:         # after the switch, the move itself restarts the schedule
-        _start_or_stop(settings)
+        _start_or_stop(settings, pipeline)
     if problem := st.session_state.pop("cdc_problem", None):
         st.error(problem)
     if message := st.session_state.pop("cdc_message", None):
@@ -154,9 +159,9 @@ def _now(settings: Settings) -> tuple[dict | None, str]:
 
 
 @st.fragment(run_every=5)
-def _live(settings: Settings, broken: str) -> None:
-    """The numbers, asked again every 5 seconds without rerunning the page. `broken` is what the page says about a new copy: if that
-    changes, the whole page is drawn again."""
+def _live(settings: Settings, broken: str, was_running: bool) -> None:
+    """The numbers, asked again every 5 seconds without rerunning the page. `broken` is what the page says about a new copy, and
+    `was_running` whether it says that the schedule runs: if one changes, the whole page is drawn again."""
     pipeline = state.load(settings.warehouse)
     if pipeline is None:
         st.info("Replication was stopped.")
@@ -167,6 +172,8 @@ def _live(settings: Settings, broken: str) -> None:
     if problem:
         st.error(f"Can't read the current state: {problem}")
     running = state.runner_active(settings.warehouse)
+    if running != was_running:
+        st.rerun()
     latest = next(iter(history.snapshots(settings.warehouse, limit=1)), None)
     figures({
         "Schedule": "Running" if running else "Not running",
@@ -216,27 +223,12 @@ def _to_copy_again(pipeline: state.Pipeline) -> None:
                f"each at most once every {duration_label(pipeline.copy_again_s)}.")
 
 
-def _start_or_stop(settings: Settings) -> None:
-    """The button for the scheduled run."""
-    running = state.runner_active(settings.warehouse)
-    if not running:
-        st.caption("Nothing is captured until you start the schedule or take a snapshot yourself on the Snapshots page.")
-    if not st.button("Stop the schedule" if running else "Start the schedule", type="secondary" if running else "primary"):
-        return
-    try:
-        if running:
-            with st.spinner("Finishing the current capture…"):
-                stopped = background.stop(settings)
-            st.session_state.cdc_message = (f"The schedule is stopped. {logs.of(settings).TEXTS.stopped}"
-                                            if stopped else "It will stop when the current capture is done.")
-        else:
-            with st.spinner("Starting…"):
-                background.start(settings)
-            st.session_state.cdc_message = f"The schedule is running, also when this page is closed. {replication_setup.AFTER_A_RESTART}"
-    except Exception as error:
-        show_error(error, settings)
-        return
-    st.rerun()
+def _start_or_stop(settings: Settings, pipeline: state.Pipeline) -> None:
+    """The button that stops the schedule, which asks first what should happen to new changes; or the reminder that it doesn't run."""
+    if state.runner_active(settings.warehouse):
+        st.button("Stop the schedule", key="cdc_stop", on_click=replication_stop.ask, args=(workspaces.name_of(settings),))
+    else:
+        replication_stop.reminder(settings, pipeline, lambda: _now(settings)[0])
 
 
 def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
@@ -362,27 +354,7 @@ def _stop_replicating(settings: Settings) -> None:
     with st.expander("Stop replicating"):
         st.caption(f"{logs.of(settings).TEXTS.removes} The Iceberg tables, snapshots and change "
                    "log stay, no longer updated. Other replications go on.")
-        sure, force = st.checkbox("I understand that starting again needs a new first snapshot"), False
-        used_elsewhere = f"used_elsewhere_{settings.warehouse}"
-        if st.session_state.get(used_elsewhere):
-            st.warning("Another copy of this project has gone on with this replication, on another computer or before a backup was "
-                       "put back. Removing it here would end it there too.")
-            force = st.checkbox("That copy no longer exists. Remove the replication anyway")
-            sure = sure and force
-        if st.button("Stop replicating", disabled=not sure):
-            try:
-                if state.runner_active(settings.warehouse):
-                    background.stop(settings)
-                CDC(settings).drop(force)
-            except UsedElsewhere:
-                st.session_state[used_elsewhere] = True
-                st.rerun()
-            except Exception as error:
-                show_error(error, settings)
-                return
-            st.session_state.pop(used_elsewhere, None)
-            _open(None)
-            st.rerun()
+        replication_stop.end_form(settings, "Stop replicating", "page")
 
 
 def run_command(settings: Settings) -> str:
