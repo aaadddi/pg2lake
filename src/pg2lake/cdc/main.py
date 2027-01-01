@@ -766,7 +766,7 @@ class CDC:
 
         If it ends in any other way than by stop(), background.stop() or an error, state.interrupted() says so afterwards."""
         warehouse = self.settings.warehouse
-        self._pipeline()                                  # not set up: say so before taking the lock
+        state.refuse_newer(self._pipeline())              # before taking the lock: background.start takes that for a start that worked
         self._stop.clear()
         self._by_system = False
         earlier = state.last_stop_request(warehouse)      # meant for a run before this one

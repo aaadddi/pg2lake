@@ -46,6 +46,15 @@ def test_an_interrupted_one_stays_interrupted(newer):
     assert state.interrupted(newer.warehouse)
 
 
+def test_it_never_looks_started(newer, monkeypatch):
+    """background.start waits for the lock of a running schedule, so one that is refused may not take it, not even for a moment."""
+    taken, runner = [], state.runner
+    monkeypatch.setattr(state, "runner", lambda warehouse: taken.append(warehouse) or runner(warehouse))
+    with pytest.raises(state.Newer):
+        CDC(newer).start()
+    assert not taken
+
+
 def test_a_plan_of_this_version(newer):
     """Has nothing unknown, and nothing about that is saved."""
     state.delete(newer.warehouse)
