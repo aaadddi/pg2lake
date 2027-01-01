@@ -159,8 +159,8 @@ right names and different contents, and file skipping could then return wrong an
 |---|---|---|
 | Convert and register | ok, score 60 | ok |
 | `doctor --apply` | ok, score 100, now has its own files | ok, unchanged |
-| Convert to Parquet again | stale | **not registered** (its log lived in the replaced folder) |
-| Register Iceberg again | ok, **score back to 60** | not registered |
+| Register Iceberg again | kept as it is (`--replace` goes back to the Parquet copy) | ok, unchanged |
+| Convert to Parquet again | registered again, ok, score still 100: the new copy is in the repaired layout | registered again, ok, same files |
 
 ## 7. Catalog and files on disk
 
@@ -264,7 +264,8 @@ All sessions run in UTC.
 The shared Parquet copy is never changed. Delta is left out because optimising it would rewrite those shared files.
 
 **Measured on TPC-H SF1 `lineitem`:** score 60 → 100, files 84 → 7, size 135.7 → 158.7 MB. Local queries **did not
-get faster**. Small files should cost more on object storage, but that hasn't been measured yet.
+get faster**. On S3, over a slow connection, three analytics queries got 2.7 to 4.8 times faster and one point lookup 2.3 times
+slower: [doctor.md](doctor.md#fixing-it---apply).
 
 ## 11. Storage and benchmarks
 
@@ -367,11 +368,9 @@ left an Iceberg table without data behind, and every later `pg2lake query` faile
 **Fixed on 2026-12-29:** K19 (a folder's note left out the kind of database, so Postgres and MySQL at the same address, port and
 names looked the same). The note now also holds the connection's id.
 
-### Fix first
-
-| # | Problem | Evidence | Suggested fix |
-|---|---|---|---|
-| **K5** | **Refreshing undoes repairs.** Converting Parquet again removes Delta's log, and registering Iceberg again discards the doctor's rewrite | Reproduced (table in section 6) | Re-register what was registered before; reuse the repaired layout for the next conversion |
+**Fixed on 2027-01-02:** K5 (converting or registering again undid the doctor's repairs, and converting removed Delta's log). On
+`lineitem` with a partition per month, the score went 60 → 91 with the repair and back to 60; now it stays 91, and `verify` finds
+all 6,001,216 rows in Parquet, Iceberg and Delta.
 
 ### Fix soon
 
@@ -416,7 +415,7 @@ names looked the same). The note now also holds the connection's id.
 - **CDC** to Google Cloud Storage, and for formats other than Iceberg; see section 17.
 - **More of S3:** Delta tables there, Iceberg from a converted copy, reading with ClickHouse and Spark, and Vortex. Then Google Cloud Storage and
   Snowflake.
-- **Benchmarks on object storage:** needed to show whether the doctor's fixes make queries faster.
+- **Benchmarks on object storage:** the doctor's fixes were measured once, on one table over a slow connection. Still needed: inside AWS, and larger.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
@@ -442,5 +441,5 @@ open design questions were answered:
 | `TRUNCATE`? | Applied |
 | Delay? | The planned interval (default 60 s) plus the run |
 
-K5 (a refresh undoes the doctor's repairs) doesn't affect replicated tables: they are never refreshed, `doctor --apply`
-works between runs, and `register` refuses them. It remains for ordinary copies.
+Replicated tables are never refreshed by `convert`: it leaves them alone, `doctor --apply` works between runs, and `register`
+refuses them.

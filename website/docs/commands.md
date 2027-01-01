@@ -41,10 +41,11 @@ Accepted by every command:
 |---|---|
 | `--formats` | `convert` only: `parquet`, `orc`, `avro`, `vortex`, `lance`, `arrow`, or `all` |
 | `--as` | `sync` and `register`: `iceberg`, `delta`, or `all` |
-| `--sort-by` | Comma-separated sort columns |
-| `--partition-by` | Partition column. Parquet only |
+| `--sort-by` | Comma-separated sort columns, or `none` |
+| `--partition-by` | Partition column, or `none`. Parquet only |
 | `--transform` | `year`, `month` (default), `day` or `identity` |
 | `--target-file-size` | Roll to a new file at this size. Default `256MB` |
+| `--replace` | `register` only: also replace an Iceberg table that [`doctor --apply`](doctor.html) repaired |
 | `--folder` | Destination root: a full path, or [`s3://bucket/folder`](copy-tables.html#s3). Default `out/` |
 
 ## `query`, `bench`
