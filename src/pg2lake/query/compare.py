@@ -169,6 +169,13 @@ def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engin
     return res
 
 
+def _dates_as_text(v):
+    """An array with its dates written the way _norm does. Inner arrays stay arrays, and other values stay as they are."""
+    if isinstance(v, (list, tuple)):
+        return [_dates_as_text(one) for one in v]
+    return _norm(v) if isinstance(v, dt.date) else v
+
+
 def _norm(v):
     """Make equal values from both engines compare equal."""
     if v is None:
@@ -190,7 +197,7 @@ def _norm(v):
     if isinstance(v, dt.date):
         return v.isoformat()
     if isinstance(v, (list, tuple)):
-        return str([_norm(one) for one in v])
+        return str(_dates_as_text(v))
     return str(v)
 
 
