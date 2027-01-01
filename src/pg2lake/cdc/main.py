@@ -149,14 +149,15 @@ class CDC:
     def init(self, tables: list[str], format: str = "iceberg", destination: str = "", folder: str = "",
              every_s: float | None = None, retention_s: float = 3600, history_s: float = 30 * 86400,
              target_file_size: str | None = None, replace: bool = False, log_limit: int | None = None,
-             copy_again_s: float | None = None, publication: str = "") -> dict[str, int]:
+             copy_again_s: float | None = None, publication: str = "", watch_sessions_s: float | None = None) -> dict[str, int]:
         """Prepare the source's log (in Postgres: a publication and a slot), then take the first snapshot at exactly
         one position in it. Returns rows per table. Undone completely if it fails.
 
         `folder` is where the tables are written, by default the project's warehouse folder. For S3, give
         "s3://bucket/folder". The defaults of `every_s` and `target_file_size` depend on it (DESTINATIONS). `log_limit` is for MySQL:
         the bytes that changes may take on this computer until they are applied, by default 2 GB. So is `copy_again_s`: the least
-        time between two new copies of a table that foreign keys changed without a trace in MySQL's log, by default an hour.
+        time between two new copies of a table that foreign keys changed without a trace in MySQL's log, by default an hour. And `watch_sessions_s`:
+        how often to look for sessions that turned MySQL's logging off, by default every second.
 
         `publication` is for Postgres: the name of one that an administrator made. Then pg2lake makes none and never changes a table's
         settings, and SELECT and REPLICATION are all the rights it needs. Tables in it that aren't in `tables` are ignored."""
@@ -164,7 +165,7 @@ class CDC:
         new = self.name != workspaces.MAIN and not workspace.exists()
         try:
             return self._init(tables, format, destination, folder, every_s, retention_s, history_s, target_file_size, replace, log_limit,
-                              copy_again_s, publication)
+                              copy_again_s, watch_sessions_s, publication)
         except state.Busy:
             raise
         except BaseException:
@@ -184,7 +185,8 @@ class CDC:
             p = state.load(s.warehouse)                # only now: finishing a move changes its folder and interval
             return self._init(p.tables, p.format, p.destination, p.folder, p.every_s, p.retention_s, p.history_s, self._file_size(p), True,
                               p.log_limit if self.source.SAVES_LOG else None,
-                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s, p.publication if p.published else "", again=conn)
+                              None if self.source.LOGS_ALL_CHANGES else p.copy_again_s,
+                              p.watch_sessions_s if self.source.CAN_HIDE_CHANGES else None, p.publication if p.published else "", again=conn)
 
     def _file_size(self, p: state.Pipeline) -> str | None:
         """The target file size of the tables, else the one they were set up with. None, for the default, if neither is known."""
@@ -198,7 +200,7 @@ class CDC:
 
     def _init(self, tables: list[str], format: str, destination: str, folder: str, every_s: float | None, retention_s: float,
               history_s: float, target_file_size: str | None, replace: bool, log_limit: int | None,
-              copy_again_s: float | None, publication: str = "", again=None) -> dict[str, int]:
+              copy_again_s: float | None, watch_sessions_s: float | None, publication: str = "", again=None) -> dict[str, int]:
         """init, without removing a new workspace after a failure. `again`: in place of the replication that is there. It is then the
         connection to the source, and the caller holds state.lock and has checked _can_start_over."""
         from ..copies import catalog
@@ -219,7 +221,7 @@ class CDC:
         if not tables:
             raise CDCError("Name at least one table")
         check_schedule(every_s, retention_s, history_s)
-        self._check_options(log_limit, copy_again_s)
+        self._check_options(log_limit, copy_again_s, watch_sessions_s)
         self._check_publication_option(publication)
         if bad := [t for t in tables if "/" in t or "\\" in t or '"' in t or t.startswith(".")]:
             raise CDCError(f"Can't replicate {bad[0]!r}: the table name becomes a folder name")
@@ -260,6 +262,7 @@ class CDC:
                                history_s=history_s, target_bytes=target_bytes, publication=publication)
             p.log_limit = log_limit or p.log_limit
             p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
+            p.watch_sessions_s = watch_sessions_s or p.watch_sessions_s
             try:
                 began = time.perf_counter()
                 if again:                             # whichever of the two plans a kill leaves, start_over can go on from it
@@ -665,10 +668,11 @@ class CDC:
     # ---- schedule
 
     def configure(self, every_s: float | None = None, retention_s: float | None = None,
-                  history_s: float | None = None, log_limit: int | None = None, copy_again_s: float | None = None) -> state.Pipeline:
-        """Change the schedule, how long history is kept, `log_limit` or `copy_again_s` (see init); None leaves a setting as it is. A running
-        start(), in any process, picks the new schedule up within a second or two."""
-        self._check_options(log_limit, copy_again_s)
+                  history_s: float | None = None, log_limit: int | None = None, copy_again_s: float | None = None,
+                  watch_sessions_s: float | None = None) -> state.Pipeline:
+        """Change the schedule, how long history is kept, `log_limit`, `copy_again_s` or `watch_sessions_s` (see init); None leaves a
+        setting as it is. A running start(), in any process, picks the new schedule up within a second or two."""
+        self._check_options(log_limit, copy_again_s, watch_sessions_s)
         with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10):
             self._repair_move()
             p = self._pipeline()
@@ -677,13 +681,14 @@ class CDC:
             p.history_s = p.history_s if history_s is None else history_s
             p.log_limit = log_limit or p.log_limit
             p.copy_again_s = p.copy_again_s if copy_again_s is None else copy_again_s
+            p.watch_sessions_s = watch_sessions_s or p.watch_sessions_s
             check_schedule(p.every_s, p.retention_s, p.history_s)
             for table in p.tables:
                 iceberg.set_kept_metadata(self.settings, table, metadata_to_keep(p.every_s, p.retention_s))
             state.save(self.settings.warehouse, p)
         return p
 
-    def _check_options(self, log_limit: int | None, copy_again_s: float | None) -> None:
+    def _check_options(self, log_limit: int | None, copy_again_s: float | None, watch_sessions_s: float | None = None) -> None:
         """Refuse options where they mean nothing."""
         if copy_again_s is not None and self.source.LOGS_ALL_CHANGES:
             raise CDCError(f"Tables replicated from {LABELS[self.settings.kind]} never have to be copied again")
@@ -693,6 +698,10 @@ class CDC:
             raise CDCError(f"The limit for the saved log isn't for {LABELS[self.settings.kind]}, which keeps its log itself")
         if log_limit is not None and log_limit <= 0:
             raise CDCError("The limit for the saved log must be above 0")
+        if watch_sessions_s is not None and not self.source.CAN_HIDE_CHANGES:
+            raise CDCError(f"In {LABELS[self.settings.kind]}, a session can't hide its changes from the log")
+        if watch_sessions_s is not None and not 1 <= watch_sessions_s < math.inf:
+            raise CDCError("The time between two looks at MySQL's sessions must be at least 1 second")
 
     # ---- moving to another folder
 
@@ -757,12 +766,14 @@ class CDC:
 
         If it ends in any other way than by stop(), background.stop() or an error, state.interrupted() says so afterwards."""
         warehouse = self.settings.warehouse
-        self._pipeline()                                  # not set up: say so before taking the lock
+        state.refuse_newer(self._pipeline())              # before taking the lock: background.start takes that for a start that worked
         self._stop.clear()
         self._by_system = False
         earlier = state.last_stop_request(warehouse)      # meant for a run before this one
         with state.runner(warehouse):
-            self._pipeline()                              # it may have been removed before we had the lock
+            # It may have been removed before we had the lock. A newer plan is refused before anything is noted here: a replication that
+            # was interrupted would no longer be found.
+            state.refuse_newer(self._pipeline())
             state.forget_stop_request(warehouse, earlier)
             state.mark_running(warehouse)
             try:
@@ -913,6 +924,7 @@ class CDC:
         return {"name": self.name, "slot": p.slot, "publication": p.publication, "ready_made": bool(p.published), "format": p.format, "destination": p.destination,
                 "folder": p.folder or str(self.settings.warehouse),
                 "every_s": p.every_s, "retention_s": p.retention_s, "history_s": p.history_s, "copy_again_s": p.copy_again_s,
+                "watch_sessions_s": p.watch_sessions_s,
                 "out_of_date": sorted(p.out_of_date),
                 "server_position": text(now), "position": text(p.position), "behind_bytes": behind,
                 "slot_state": log.state, "why_lost": log.why_lost, "read_elsewhere": elsewhere,

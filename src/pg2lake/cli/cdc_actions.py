@@ -110,7 +110,7 @@ def _init(settings: Settings, args) -> None:
     schedule = {name: seconds for name, seconds in _schedule(args).items() if seconds is not None}
     rows = cdc.init(args.tables, format=args.format, destination=args.destination, folder=args.folder,
                     target_file_size=args.target_file_size, replace=args.replace, log_limit=_log_limit(args),
-                    copy_again_s=_copy_again(args), publication=args.publication, **schedule)
+                    copy_again_s=_copy_again(args), watch_sessions_s=_watch_sessions(args), publication=args.publication, **schedule)
     for table, count in rows.items():
         print(f"✓ {table}: {count:,} rows in the first snapshot")
     which = "" if cdc.name == workspaces.MAIN else f" --replication {cdc.name}"
@@ -217,13 +217,16 @@ def _changes(settings: Settings, args) -> None:
 def _set(settings: Settings, args) -> None:
     """Change the schedule or how long history is kept."""
     schedule = _schedule(args)
-    if all(value is None for value in (*schedule.values(), args.log_limit, args.copy_again_every)):
-        raise ValueError("Say what to change: --every, --retention, --history, --log-limit or --copy-again-every")
-    saved = CDC(settings).configure(**schedule, log_limit=_log_limit(args), copy_again_s=_copy_again(args))
+    if all(value is None for value in (*schedule.values(), args.log_limit, args.copy_again_every, args.watch_sessions_every)):
+        raise ValueError("Say what to change: --every, --retention, --history, --log-limit, --copy-again-every or "
+                         "--watch-sessions-every")
+    saved = CDC(settings).configure(**schedule, log_limit=_log_limit(args), copy_again_s=_copy_again(args),
+                                    watch_sessions_s=_watch_sessions(args))
     print(f"✓ a snapshot every {duration_label(saved.every_s)}; past data kept for "
           f"{duration_label(saved.retention_s)}; change log kept for {duration_label(saved.history_s)}"
           + (f"; saved changes may take {human(saved.log_limit)}" if logs.of(settings).SAVES_LOG else "")
-          + ("" if logs.of(settings).LOGS_ALL_CHANGES else f"; a table is copied again at most every {duration_label(saved.copy_again_s)}"))
+          + ("" if logs.of(settings).LOGS_ALL_CHANGES else f"; a table is copied again at most every {duration_label(saved.copy_again_s)}")
+          + (f"; looking for sessions without logging every {duration_label(saved.watch_sessions_s)}" if logs.of(settings).CAN_HIDE_CHANGES else ""))
 
 
 def _move(settings: Settings, args) -> None:
@@ -282,6 +285,11 @@ def _log_limit(args) -> int | None:
 def _copy_again(args) -> float | None:
     """--copy-again-every in seconds."""
     return None if args.copy_again_every is None else parse_duration(args.copy_again_every)
+
+
+def _watch_sessions(args) -> float | None:
+    """--watch-sessions-every in seconds."""
+    return None if args.watch_sessions_every is None else parse_duration(args.watch_sessions_every)
 
 
 def _schedule(args) -> dict[str, float | None]:

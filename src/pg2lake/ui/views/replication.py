@@ -269,9 +269,9 @@ def _settings_form(settings: Settings, pipeline: state.Pipeline) -> None:
 
 
 def _log_settings(settings: Settings, pipeline: state.Pipeline) -> dict:
-    """The settings that only some sources have, as chosen: `copy_again_s`, and `limit` as text if it was changed."""
+    """The settings that only some sources have, as chosen: `copy_again_s`, `watch_sessions_s`, and `limit` as text if it was changed."""
     source, out = logs.of(settings), {}
-    first, second, _ = st.columns(3)
+    first, second, third = st.columns(3)
     if source.SAVES_LOG:
         now = human(pipeline.log_limit)
         typed = first.text_input(replication_setup.LOG_LIMIT, now, key="cdc_set_log_limit", help=replication_setup.LOG_LIMIT_HELP)
@@ -281,6 +281,10 @@ def _log_settings(settings: Settings, pipeline: state.Pipeline) -> dict:
         with second:
             out["copy_again_s"] = duration_select(replication_setup.COPY_AGAIN_EVERY, list(replication_setup.COPY_AGAIN),
                                                   pipeline.copy_again_s, "cdc_set_copy_again", source.TEXTS.unlogged)
+    if source.CAN_HIDE_CHANGES:
+        with third:
+            out["watch_sessions_s"] = duration_select(replication_setup.WATCH_SESSIONS_EVERY, replication_setup.WATCH_SESSIONS,
+                                                      pipeline.watch_sessions_s, "cdc_set_watch_sessions", replication_setup.WATCH_SESSIONS_HELP)
     return out
 
 
@@ -373,6 +377,7 @@ def _stop_replicating(settings: Settings) -> None:
             sure = sure and force
         if st.button("Stop replicating", disabled=not sure):
             try:
+                state.refuse_newer(state.load(settings.warehouse))         # before the schedule is stopped: we couldn't start it again
                 if state.runner_active(settings.warehouse):
                     background.stop(settings)
                 CDC(settings).drop(force)
