@@ -69,21 +69,40 @@ def of_repair(settings: Settings, table: str) -> Layout | None:
     return of_conversion(before[0]) if before and before[0].options.get(REPAIRED) else None
 
 
-def choose(settings: Settings, table: str, fmt: str, columns: list[str], target_file_size: str | None = None,
+def sort_columns(text: str, columns) -> list[str] | None:
+    """What a user typed as "a, b", without columns this table doesn't have. "none" is kept: it is a choice too."""
+    typed = [c.strip() for c in text.split(",")]
+    return [NONE] if typed == [NONE] else [c for c in typed if c in columns] or None
+
+
+def _cannot_keep(repair: Layout, types: dict[str, str]) -> str:
+    """Why the source's columns don't allow the repaired layout any more; empty if they do."""
+    if gone := [c for c in dict.fromkeys([repair.partition_by, *(repair.sort_by or [])]) if c and c not in types]:
+        return f"the source has no column {', '.join(gone)} any more"
+    if repair.partition_by and repair.transform != "identity":
+        kind = types[repair.partition_by]
+        if not kind.lower().startswith(("date", "timestamp")):
+            return f"{repair.partition_by} is {kind} now, which has no {repair.transform}"
+    return ""
+
+
+def choose(settings: Settings, table: str, fmt: str, types: dict[str, str], target_file_size: str | None = None,
            partition_by: str | None = None, transform: str | None = None, sort_by: list[str] | None = None) -> Layout:
-    """The layout for a conversion. Without a choice of partitions or sorting, a Parquet copy gets the repaired layout, if
-    there is one. Such a choice replaces that layout completely, so that it means the same with and without a repair."""
+    """The layout for a conversion of a table with these columns ({name: type in the source}). Without a choice of partitions
+    or sorting, a Parquet copy gets the repaired layout, if there is one. Such a choice replaces that layout completely, so
+    that it means the same with and without a repair."""
     repair = of_repair(settings, table) if fmt == "parquet" else None
-    part = None if partition_by == NONE and NONE not in columns else partition_by
-    order = None if sort_by == [NONE] and NONE not in columns else sort_by
+    part = None if partition_by == NONE and NONE not in types else partition_by
+    order = None if sort_by == [NONE] and NONE not in types else sort_by
     own = Layout(target_file_size or DEFAULT_FILE_SIZE, part, transform or DEFAULT_TRANSFORM, order)
     if not repair:
         return own
-    if (partition_by or sort_by) and own.describe() != repair.describe():
-        own.note = f"replaces the repaired layout ({repair.describe()}) by {own.describe()}"
+    if partition_by or sort_by:
+        if own.describe() != repair.describe():
+            own.note = f"replaces the repaired layout ({repair.describe()}) by {own.describe()}"
         return own
-    if gone := [c for c in dict.fromkeys([repair.partition_by, *(repair.sort_by or [])]) if c and c not in columns]:
-        own.note = f"the repaired layout ({repair.describe()}) can't be kept: the source has no column {', '.join(gone)} any more"
+    if why := _cannot_keep(repair, types):
+        own.note = f"can't keep the repaired layout ({repair.describe()}): {why}"
         return own
     repair.target_file_size = target_file_size or repair.target_file_size
     repair.note = f"keeps the repaired layout: {repair.describe()}"

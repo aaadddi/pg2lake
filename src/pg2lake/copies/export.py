@@ -150,7 +150,7 @@ def export_table(
         raise ValueError(f"Can't convert {table!r}: the table name becomes a folder name")
     src_types = dict(sources.columns(settings, table))
     cols = list(src_types)
-    chosen = layout.choose(settings, table, fmt, cols, target_file_size, partition_by, transform, sort_by)
+    chosen = layout.choose(settings, table, fmt, src_types, target_file_size, partition_by, transform, sort_by)
     for c in [chosen.partition_by, *(chosen.sort_by or [])]:
         if c and c not in cols:
             raise ValueError(f"Column {c!r} not in {table}. Columns: {', '.join(cols)}")
@@ -162,7 +162,7 @@ def export_table(
     registered = tableformats.registered(settings, table) if fmt == "parquet" else []      # converting removes Delta's log
     claimed = catalog.claim(settings.warehouse, source_id(settings), connection_id(settings))
     try:
-        result = _convert(settings, table, src_types, fmt, chosen, folder)
+        result = _convert(settings, table, src_types, fmt, chosen, folder, registered)
     except BaseException:
         if claimed:
             catalog.release(settings.warehouse)
@@ -179,8 +179,10 @@ def export_table(
 
 
 def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str, chosen: layout.Layout,
-             folder: str) -> ExportResult:
-    """Do what export_table describes, for options that are known to be right."""
+             folder: str, registered: list[str]) -> ExportResult:
+    """Do what export_table describes, for options that are known to be right. `registered` is only noted down."""
+    from .tableformats import REGISTER_AS
+
     root = choose_folder(settings, table, fmt, folder)
     in_s3 = s3.is_s3(root)
     if in_s3:
@@ -210,6 +212,7 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
         options={"target_file_size": chosen.target_file_size, "sort_by": chosen.sort_by,
                  "partition_by": chosen.partition_by, "transform": chosen.transform if chosen.partition_by else None,
                  **({layout.REPAIRED: True} if chosen.repaired else {}),
+                 **({REGISTER_AS: registered} if registered else {}),
                  "conversions": notes, "fingerprint": fingerprint,
                  **({"folder": str(root)} if root != settings.out_dir else {}),
                  **({"files": files} if in_s3 else {})},

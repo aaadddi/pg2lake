@@ -31,9 +31,9 @@ def render(settings: Settings, source_tables: list[str]) -> bool:
     size = left.text_input("Target file size", "", placeholder="256MB")
     sort_by = right.text_input("Sort by (comma-separated columns, optional)", "")
     for table in tables if "parquet" in formats else []:
-        columns = [c for c, _ in sources.columns(settings, table)]
-        wanted = [c.strip() for c in sort_by.split(",") if c.strip() in columns] or None
-        if note := layout.choose(settings, table, "parquet", columns, size.strip() or None, sort_by=wanted).note:
+        types = dict(sources.columns(settings, table))
+        wanted = layout.sort_columns(sort_by, types)
+        if note := layout.choose(settings, table, "parquet", types, size.strip() or None, sort_by=wanted).note:
             st.caption(f"`{table}` in Parquet {note}.")
     ready = bool(tables and formats and folder)
     if not st.button("Convert", type="primary", disabled=not ready, key="convert_start"):
@@ -73,8 +73,7 @@ def _convert(settings: Settings, jobs: list[tuple[str, str]], folder: Path | str
         label = FORMATS[fmt].label
         bar.progress(i / len(jobs), text=f"{table} → {label}…")
         try:
-            columns = {c for c, _ in sources.columns(settings, table)}
-            sort_columns = [c.strip() for c in sort_by.split(",") if c.strip() in columns] or None
+            sort_columns = layout.sort_columns(sort_by, dict(sources.columns(settings, table)))
             made = export_table(settings, table, fmt=fmt, target_file_size=size.strip() or None, sort_by=sort_columns, folder=str(folder))
             st.write(f"✓ {table} → {label}: {made.rows:,} rows, {counted(made.files, 'file')}, {human(made.bytes)} "
                      f"in {made.seconds:.1f}s"

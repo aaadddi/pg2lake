@@ -35,6 +35,7 @@ TABLE_FORMATS = {
     "lance": "Lance",
 }
 REGISTRABLE = ["iceberg", "delta"]
+REGISTER_AS = "register_as"        # in Conversion.options: what was to be registered again over that copy
 
 
 def _files_under(path: Path) -> tuple[int, int]:
@@ -88,36 +89,47 @@ def _parquet_conversion(settings: Settings, table: str) -> catalog.Conversion:
 
 
 def _registered_iceberg(settings: Settings, table: str):
-    """(the Iceberg table, its registration) if `register` made the table that is there now, else None. Replication can have
-    replaced it by one of its own; that one's metadata doesn't go back to the registration."""
-    from pyiceberg.exceptions import NoSuchTableError
+    """The Iceberg table that `register` made and that is there now, or None. Replication may have replaced it by one of its
+    own, which has CDC_SOURCE or is kept elsewhere. Raises if its metadata can't be read."""
+    from .lakehouse import CDC_SOURCE, get_catalog, versions
 
-    from .lakehouse import CDC_SOURCE, get_catalog, in_s3
-
-    made = catalog.latest_registration(settings.warehouse, table, "iceberg")
-    if not made or table in in_s3(settings):          # only replication keeps tables there: don't ask S3
+    place = dict(versions(settings)).get(table, "")
+    if not place or catalog.is_s3(place) or not catalog.latest_registration(settings.warehouse, table, "iceberg"):
         return None
-    try:
-        tbl = get_catalog(settings).load_table((settings.namespace, table))
-    except (NoSuchTableError, FileNotFoundError):
+    if not Path(iceberg_files.plain(place)).resolve().is_relative_to(settings.warehouse.resolve()):
         return None
-    history = {tbl.metadata_location, *(e.metadata_file for e in tbl.metadata.metadata_log)}
-    return (tbl, made) if CDC_SOURCE not in tbl.properties and made.location in history else None
+    tbl = get_catalog(settings).load_table((settings.namespace, table))
+    return None if CDC_SOURCE in tbl.properties else tbl
 
 
 def registered(settings: Settings, table: str) -> list[str]:
-    """The table formats this table's Parquet copies were registered as, also if that is stale now."""
-    return [name for name, there in (("iceberg", _registered_iceberg(settings, table)),
-                                     ("delta", catalog.latest_registration(settings.warehouse, table, "delta"))) if there]
+    """The table formats a new Parquet copy should be registered as: those the earlier copies were, also if that is stale
+    or damaged now, or if registering the last copy failed and left no table behind."""
+    from .lakehouse import versions
+
+    try:
+        iceberg = _registered_iceberg(settings, table) is not None
+    except Exception:                                  # unreadable: registering makes a new one, or says why it can't
+        iceberg = True
+    if not iceberg and table not in dict(versions(settings)):
+        last = catalog.latest(settings.warehouse, table, "parquet")
+        made = catalog.latest_registration(settings.warehouse, table, "iceberg")
+        iceberg = bool(last and "iceberg" in last[0].options.get(REGISTER_AS, []) and made and made.conversion_id != last[0].id)
+    delta = catalog.latest_registration(settings.warehouse, table, "delta") is not None
+    return [name for name, there in (("iceberg", iceberg), ("delta", delta)) if there]
 
 
 def repaired_table(settings: Settings, table: str):
     """The Iceberg table, if it was made from the current Parquet copy and has been rewritten since, as the doctor does. Else
     None. Its files are then its own, and registering again would throw them away."""
-    if not (found := _registered_iceberg(settings, table)):
+    try:
+        tbl = _registered_iceberg(settings, table)
+    except Exception:                                  # status() says what is wrong with it
+        return None
+    if tbl is None:
         return None
     now = status(settings, table, "iceberg")
-    return found[0] if now.ok and now.data_files and not now.shares_parquet else None
+    return tbl if now.ok and now.data_files and not now.shares_parquet else None
 
 
 def _keep(settings: Settings, table: str) -> catalog.Registration | None:

@@ -3,6 +3,7 @@
 Every test that refreshes a copy also compares all its rows with the source."""
 
 import shutil
+from pathlib import Path
 
 import pytest
 from test_app_cdc import click, live
@@ -114,8 +115,62 @@ def test_other_formats_keep_their_own_layout(repaired):
 def test_a_column_that_is_gone_does_not_stop_the_conversion(repaired):
     change_source(repaired, "ALTER TABLE s.t DROP COLUMN day")
     made = export_table(repaired, "t")
-    assert "no column day any more" in made.layout_note and made.registered == ["iceberg", "delta"]
+    assert "has no column day any more" in made.layout_note and made.registered == ["iceberg", "delta"]
     all_rows_match(repaired)
+
+
+def test_a_partition_column_of_another_type_does_not_stop_the_conversion(lake):  # noqa: F811
+    export_table(lake, "t", partition_by="day", transform="day")
+    tableformats.register(lake, "t", "iceberg")
+    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2,
+                                                     "partition": {"column": "day", "from": "day", "to": "month"}})
+    assert maintenance.apply(lake, "t", [rewrite]).verified
+    change_source(lake, "ALTER TABLE s.t ALTER day TYPE VARCHAR")
+    assert "day is VARCHAR now, which has no month" in export_table(lake, "t").layout_note
+    all_rows_match(lake, "parquet", "iceberg")
+
+
+def test_choosing_the_repaired_layout_yourself_is_a_choice(repaired):
+    made = export_table(repaired, "t", sort_by=look(repaired)[2])
+    assert made.layout_note == "" and layout.REPAIRED not in catalog.current(repaired.warehouse, "t", "parquet")[0].options
+
+
+def test_what_is_typed_as_sorting():
+    assert layout.sort_columns("none", ["id"]) == [layout.NONE]
+    assert layout.sort_columns("id, other", ["id"]) == ["id"] and layout.sort_columns("", ["id"]) is None
+
+
+def test_a_table_with_many_commits_is_still_known(repaired):
+    with iceberg(repaired).transaction() as tx:
+        tx.set_properties({"write.metadata.previous-versions-max": "1"})
+    for n in range(3):
+        with iceberg(repaired).transaction() as tx:
+            tx.set_properties({"n": str(n)})
+    assert tableformats.register(repaired, "t", "iceberg").kept
+
+
+def test_a_registration_that_left_no_table_is_tried_again(repaired, monkeypatch):
+    from pyiceberg.table import Table
+
+    def fail(*_, **__):
+        raise OSError("no room")
+
+    with monkeypatch.context() as m:
+        m.setattr(Table, "add_files", fail)                                # after the old table was dropped
+        assert export_table(repaired, "t").not_registered == {"iceberg": "no room"}
+        assert states(repaired)[0] == "not registered"
+        assert "iceberg" in export_table(repaired, "t").not_registered     # again, and it still says so
+    assert export_table(repaired, "t").registered == ["iceberg", "delta"]
+    all_rows_match(repaired)
+    lakehouse.drop_table(repaired, "t")                                    # removed on purpose: it stays away
+    assert export_table(repaired, "t").registered == ["delta"]
+
+
+def test_unreadable_metadata_does_not_stop_the_conversion(repaired):
+    Path(iceberg(repaired).metadata_location.removeprefix("file://")).write_text("{}")
+    assert tableformats.repaired_table(repaired, "t") is None
+    made = export_table(repaired, "t")
+    assert made.rows == 1000 and made.registered == ["delta"] and "iceberg" in made.not_registered
 
 
 def test_registering_again_keeps_an_up_to_date_repair(repaired):

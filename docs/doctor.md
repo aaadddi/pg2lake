@@ -48,9 +48,11 @@ Delta is not rewritten: `optimize` would rewrite that shared folder.
 - **Converting to Parquet again** writes the new copy in the repaired layout: partitions, sort order and file size. Delta shares
   those files, so it gets that layout too. Iceberg is then registered over them and no longer needs files of its own.
   `--partition-by` or `--sort-by` replaces the repaired layout, and the command says so. `--target-file-size` changes only the size.
+  If the source no longer has the columns for it, the default layout is used instead, and the command says why. A copy that goes
+  to S3 isn't registered: Iceberg and Delta can't be made from one there yet.
 - **Registering again** keeps a repaired table that is up to date. `pg2lake register TABLE --replace` goes back to the Parquet
   copy and deletes the rewritten files.
-- **Older versions of the table end** when it is registered again, as with every registration: it is a new Iceberg table.
+- **Older versions of the table end** when it is replaced, by a conversion or by `--replace`: that makes a new Iceberg table.
 
 The table above (TPC-H SF 1 lineitem, exported naively with monthly partitions), on an M-series laptop:
 

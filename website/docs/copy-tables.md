@@ -45,9 +45,9 @@ Avro is slow because fastavro encodes one row at a time in Python.
 
 Converting to Parquet again replaces the files, often under the same names. Old metadata would then describe files that no longer exist, and file skipping could return wrong results. pg2lake compares file sizes and conversion IDs, marks such tables `stale` or `broken`, and leaves them out of queries.
 
-That is why `convert` registers Iceberg and Delta again by itself, if they were registered before. If that fails, the new Parquet copy stays and the command says what went wrong.
+That is why `convert` registers Iceberg and Delta again by itself, if they were registered before. If that fails, the new Parquet copy stays and the command says what went wrong. A copy in S3 can't be registered yet, so the existing tables aren't updated then.
 
-After [`doctor --apply`](doctor.html), the next Parquet copy is written in the repaired layout, unless you give `--partition-by` or `--sort-by`. `register` keeps an Iceberg table that was repaired and is up to date; `--replace` goes back to the Parquet files.
+After [`doctor --apply`](doctor.html), the next Parquet copy is written in the repaired layout, unless you give `--partition-by` or `--sort-by`, or the source no longer has those columns. `register` keeps an Iceberg table that was repaired and is up to date; `--replace` goes back to the Parquet files.
 
 ## S3
 
