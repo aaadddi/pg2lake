@@ -420,6 +420,22 @@ the slot is never ahead of it, whenever a crash happens.
 Data and position are committed together, so changes can't be applied twice. Each table is committed separately, so
 after a crash two tables can be at different positions until the next run.
 
+### If the disk is full
+
+Replication stops writing before less than **100 MB** is free, because deleting old versions needs a little room itself. Nothing is lost:
+Postgres keeps its log, and MySQL's is saved here as long as 5 GB are free.
+
+- **Every run cleans up first.** Versions past `--retention`, expired change-log files and, if room is short, files that failed runs
+  left are deleted before anything new is read or written.
+- **`cdc run` keeps trying** at every interval and goes on by itself once there is room. Versions are never deleted before their
+  retention has passed, so with the default that can take an hour. To get room sooner, free some space or run `cdc set --retention` with a
+  shorter time. Manual snapshots stay in any case.
+- **The needed room is estimated** from the size of the files a run rewrites and of its changes. Other programs can still fill the disk
+  meanwhile: then the run fails and is tried again in the same way. At 0 bytes free even the clean-up can't work, until someone frees some.
+- **The first copy** isn't started with less than 100 MB free, but its size isn't estimated. If it doesn't fit, it is undone completely.
+- **A table that has to be [copied again](#changes-that-mysql-doesnt-log)** needs about twice its size for a moment. Without that room, only this
+  table waits.
+
 ### Stops with an error instead of guessing
 
 A changed column list or type, a renamed or dropped table, a table removed from the publication, and a missing or
@@ -509,7 +525,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - **Rewrites whole files.** PyIceberg can't write delete files, so changing one row rewrites its file. Files are 64 MB by
   default (`--target-file-size`) to limit this. Updates spread over the whole table rewrite most of it.
 - **Replaced files stay for a while**, so open queries keep working: snapshots older than `--retention` (default 1 hour)
-  are expired, and their files deleted, at the end of a run.
+  are expired, and their files deleted, at the start and the end of a run.
 - **Small files build up**, one or more per run with changes. `pg2lake doctor TABLE --apply` compacts them.
 - **One large transaction is held in memory**, with every change it made.
 - **Held WAL drops with a delay.** Postgres frees it some time after pg2lake confirms, so the reported number can stay at
