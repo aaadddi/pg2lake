@@ -30,6 +30,7 @@ import sqlite3
 import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 
 from pyiceberg.exceptions import NoSuchTableError
@@ -656,14 +657,24 @@ class CDC:
 
     def _make_room(self, p: state.Pipeline) -> None:
         """Before anything is read or written: delete what the settings no longer keep. Without this, a full disk would stay full, as
-        every run would fail before its _clean_up(). Tables in S3 take no room here."""
-        folder = saved_folder(self.settings, p.folder)
+        every run would fail before its _clean_up(). Tables in S3 take no room here. What needs no room itself comes first, and where
+        there is too little for one table, the others can still make some."""
+        s, folder, steps, full = self.settings, saved_folder(self.settings, p.folder), [lambda: self._forget_old_changes(p)], None
         # Either can need more than what is free, although that may not look short.
         failed = (p.last_error or {}).get("no_room", False) or any(mark["failed_at"] for mark in p.out_of_date.values())
-        if not is_s3(folder) and not state.being_read(self.settings.warehouse):
-            for table in p.tables:
-                iceberg.tidy(self.settings, table, p.retention_s, leftovers=failed or disk_space.short(folder))
-        self._forget_old_changes(p)
+        if not is_s3(folder) and not state.being_read(s.warehouse):
+            if failed or disk_space.short(folder):
+                steps = [partial(iceberg.remove_leftovers, s, t) for t in p.tables] + steps
+            steps += [partial(iceberg.tidy, s, t, p.retention_s) for t in p.tables]
+        for step in steps:
+            try:
+                step()
+            except Exception as e:
+                if disk_space.explain(e, s.warehouse) is None:
+                    raise
+                full = full or e
+        if full:
+            raise full
 
     def _clean_up(self, p: state.Pipeline, changed: list[str]) -> None:
         """Remove past versions, snapshot records and change-log files older than the settings allow."""

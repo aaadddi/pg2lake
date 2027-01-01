@@ -455,23 +455,25 @@ def _new_rows_sql(con, base: str | None, names: list[str], sql_types: list[str],
             f"WHERE r.o0 IS NULL OR b.{FILE} IS NOT NULL")
 
 
-def tidy(settings: Settings, table: str, retention_s: float, leftovers: bool = False) -> int:
-    """Expire versions older than the retention and delete files nothing uses. Returns bytes freed. `leftovers`: also look for such
-    files if no version is that old, because runs that failed or were killed can leave some."""
+def remove_leftovers(settings: Settings, table: str) -> int:
+    """Delete files nothing uses, which runs that failed or were killed can leave. Returns bytes freed. It writes nothing, so a full disk
+    doesn't stop it."""
     from ..doctor.maintenance import _remove_orphans
 
+    return _remove_orphans(get_catalog(settings).load_table((settings.namespace, table)))[1]
+
+
+def tidy(settings: Settings, table: str, retention_s: float) -> int:
+    """Expire versions older than the retention and delete files nothing uses. Returns bytes freed."""
     tbl = get_catalog(settings).load_table((settings.namespace, table))
     in_use = versions.protected(tbl)              # the current version, and those of kept snapshots
     cutoff = (time.time() - retention_s) * 1000
     old = [s.snapshot_id for s in tbl.metadata.snapshots
            if s.timestamp_ms <= cutoff and s.snapshot_id not in in_use]
-    if leftovers:                                 # before anything is written, which may need the room
-        left = _remove_orphans(tbl)[1]
-        return left + tidy(settings, table, retention_s)
     if not old:
         return 0
     tbl.maintenance.expire_snapshots().by_ids(old).commit()
-    return _remove_orphans(get_catalog(settings).load_table((settings.namespace, table)))[1]
+    return remove_leftovers(settings, table)
 
 
 def release(settings: Settings, table: str) -> None:

@@ -63,8 +63,8 @@ def _is_full(error: BaseException, folder: Path) -> bool:
         code = (getattr(error, "sqlite_errorcode", None) or 0) & 0xFF
         # Without room for its journal, SQLite says that it can't open the database.
         return code == sqlite3.SQLITE_FULL or (code == sqlite3.SQLITE_CANTOPEN and short(folder))
-    # DuckDB also passes on what a database server says about its own disk, but never as a file it couldn't write.
-    return (isinstance(error, duckdb.IOException) and "Could not write" in str(error)
+    # DuckDB also passes on what a database server says about its own disk, but never as a file it couldn't write or create.
+    return (isinstance(error, duckdb.IOException) and any(what in str(error) for what in ("Could not write file", "Cannot open file"))
             and any(os.strerror(code) in str(error) for code in FULL))
 
 

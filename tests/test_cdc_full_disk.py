@@ -149,6 +149,27 @@ def test_leftovers_are_deleted_after_a_run_without_room(src, tmp_path, monkeypat
 
 
 @local
+def test_a_table_without_room_does_not_stop_the_others(src, monkeypatch):  # noqa: F811
+    """Expiring versions writes a little. Where that fails, the rest is still cleaned up, and the run says that the disk is full."""
+    src.sql(SIMPLE, FILL, "CREATE TABLE u (id int PRIMARY KEY)", "INSERT INTO u VALUES (1)")
+    src.cdc.init(["t", "u"])
+    src.cdc.run_once()
+    settings, tidy, tidied, forgotten = src.lake.settings, iceberg.tidy, [], []
+    left = settings.warehouse / src.schema / "u" / "data" / "killed.parquet"
+    left.write_bytes(b"x")
+    plan = state.load(settings.warehouse)
+    plan.last_error = {"at": 0, "message": "the disk was full", "no_room": True}
+    state.save(settings.warehouse, plan)
+    monkeypatch.setattr(iceberg, "tidy", lambda s, table, kept: no_room() if table == "t" else tidied.append(table) or tidy(s, table, kept))
+    monkeypatch.setattr(change_log, "delete_before", lambda *_: forgotten.append(True))
+    with pytest.raises(DiskFull):
+        src.cdc.run_once()
+    assert not left.exists() and tidied == ["u"] and forgotten
+    monkeypatch.undo()
+    src.check("t", "u")
+
+
+@local
 def test_a_table_that_is_no_longer_ours_is_left_alone(src):  # noqa: F811
     """Something else took it over, so its old versions aren't ours to delete either."""
     src.sql(SIMPLE, FILL)
