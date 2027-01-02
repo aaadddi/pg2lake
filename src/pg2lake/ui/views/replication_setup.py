@@ -12,7 +12,6 @@ from ...cdc.destination import check_unused, prepare, resolve_folder
 from ...cdc.main import DESTINATIONS
 from ...connection import workspaces
 from ...connection.config import Settings, redact
-from ...copies.formats import FORMATS
 from ...doctor.health import parse_duration, parse_size
 from ...formatting import counted
 from ...sources import LABELS, logs
@@ -226,7 +225,7 @@ def _refused_tables(refused: dict[str, Check]) -> None:
 def _format(settings: Settings, tables: list[str], plan: dict) -> bool:
     """Step 2: the format of the copies."""
     st.radio("Format", ["Iceberg (Parquet files)"])
-    st.caption("Plain files (" + ", ".join(f.label for f in FORMATS.values()) + ") have no safe way to replace part of a "
+    st.caption("Plain Parquet files have no safe way to replace part of a "
                "table, so they are full copies only: use the Convert page.")
     return True
 

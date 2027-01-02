@@ -543,7 +543,7 @@ Rule, as for Postgres: a type is replicated only if a test shows that snapshot a
 
 Nothing new is needed after reading:
 
-- **Once:** source → DuckDB → Parquet, ORC, Avro, Vortex, Lance or Arrow IPC, on disk or in S3. Iceberg and Delta are registered over the Parquet files.
+- **Once:** source → DuckDB → Parquet, on disk or in S3. Iceberg and Delta are registered over the Parquet files.
 - **Kept up to date:** first snapshot → Iceberg table → each round is folded to the final state per key, the affected files are rewritten, and
   the data and position are saved in one commit. Iceberg only, as for Postgres: replication to other formats is a separate piece of work.
 

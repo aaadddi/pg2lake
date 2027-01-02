@@ -1,7 +1,7 @@
 [project]
 name = "pg2lake"
 version = "0.1.0"
-description = "Copy Postgres tables into Parquet, ORC, Avro, Vortex, Lance, Iceberg and Delta, prove the copies are identical, and compare size, file count and query speed."
+description = "Copy Postgres tables into Parquet, Iceberg and Delta, prove the copies are identical, and compare size, file count and query speed."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -16,11 +16,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Database",
 ]
-# The base install converts to Parquet, ORC, Avro, Vortex and Arrow IPC, registers Iceberg, and
-# queries with DuckDB. Everything large or optional is an extra.
+# The base install converts to Parquet, registers Iceberg, and queries with DuckDB. Everything large or optional is an extra.
 dependencies = [
     "duckdb>=1.4",
-    "fastavro>=1.14.0",
     "psycopg[binary]>=3.2",
     "pyarrow>=26.0.1",
     # maintenance.py and tableformats.py rely on 0.12's metadata and transaction behaviour.
@@ -30,14 +28,13 @@ dependencies = [
 
 [project.optional-dependencies]
 delta = ["deltalake>=1.7.0"]
-lance = ["pylance>=15.0.0"]
 clickhouse = ["chdb>=4.5.1"]
 spark = ["pyspark-client==4.1.4"]          # must match the Spark server's version
 # Exact, because sources/mysql/row_values.py uses a private function of it. cryptography: to sign in without encryption.
 mysql = ["mysql-replication==1.0.17", "cryptography"]
 ui = ["streamlit>=1.50", "pandas>=2.2"]
 mongodb = ["pymongo>=4.10"]                # only for scripts/load_tpch.py: MongoDB isn't a source yet, so not in `all`
-all = ["pg2lake[delta,lance,clickhouse,spark,mysql,ui]"]
+all = ["pg2lake[delta,clickhouse,spark,mysql,ui]"]
 
 [project.scripts]
 pg2lake = "pg2lake:main"

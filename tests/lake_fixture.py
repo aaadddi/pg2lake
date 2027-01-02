@@ -1,4 +1,4 @@
-"""A small table written to every format and registered as Iceberg and Delta, with a known answer.
+"""A small table written to Parquet and registered as Iceberg and Delta, with a known answer.
 
 No Postgres needed: the copies are written from a DuckDB table, and DuckDB's answer on the
 source table is the reference.
@@ -25,7 +25,7 @@ CHECK = ("SELECT count(*) AS n, sum(id) AS ids, sum(price) AS prices, min(day) A
          "count(name) AS names FROM t")
 
 
-# Valid in Postgres and MySQL. "a_b" and "A_b_" are taken, so "a b" and "a-b" need other names in an Avro file.
+# Valid in Postgres and MySQL.
 ODD_NAMES = ["id", "a b", "a_b", "a-b", "A_b_", "2024", "é", "q\"x'`y", "naïve.col", "select", "\\n"]
 
 
@@ -38,25 +38,24 @@ def write_odd_names(con, folder, fmt, names=ODD_NAMES):
 
 
 def build_lake(out_dir: Path, warehouse: Path, odd_names: bool = False) -> tuple[Settings, tuple]:
-    """The table `t` in every format, and with `odd_names` the table `odd` in Avro."""
+    """The table `t` in every format, and with `odd_names` the table `odd` in Parquet."""
     s = Settings(dsn="", schema="public", home=out_dir.parent, out_dir=out_dir,
                  warehouse=warehouse, namespace="public")
     con = duckdb.connect()
     con.execute(SOURCE)
     for fmt in formats.FORMATS:
-        part = "day" if fmt == "parquet" else None   # partitioned Parquet: the trickiest layout
         dest = formats.location(s.out_dir, fmt, "t")
-        q = source_query("t", part, "year", ["id"])
-        rows = formats.write(con, q, fmt, dest, 1024**3, partition_col=PART_COL if part else None)
+        q = source_query("t", "day", "year", ["id"])        # partitioned: the trickiest layout
+        rows = formats.write(con, q, fmt, dest, 1024**3, partition_col=PART_COL)
         m = formats.measure(fmt, dest)
         catalog.record(s.warehouse, catalog.Conversion(
             source_table="t", format=fmt, location=str(dest),
-            options={"partition_by": part, "transform": "year" if part else None},
+            options={"partition_by": "day", "transform": "year"},
             rows=rows, data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
             metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"], write_seconds=0.0))
     if odd_names:
         catalog.record(s.warehouse, catalog.Conversion(
-            source_table="odd", format="avro", location=str(write_odd_names(con, s.out_dir, "avro")), options={}, rows=1,
+            source_table="odd", format="parquet", location=str(write_odd_names(con, s.out_dir, "parquet")), options={}, rows=1,
             data_files=1, data_bytes=0, file_sizes=[], metadata_files=0, metadata_bytes=0, write_seconds=0.0))
     tableformats.register(s, "t", "iceberg")
     tableformats.register(s, "t", "delta")

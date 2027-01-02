@@ -3,7 +3,7 @@
   get_catalog     PyIceberg SQL catalog (SQLite) in the warehouse folder
   register_table  Parquet files -> Iceberg table with add_files: metadata only, no data copied
   connect         DuckDB with one view per Iceberg table (the original two-target setup)
-  connect_all     DuckDB with a schema per target (iceberg, delta, parquet, orc, ...), used by
+  connect_all     DuckDB with a schema per target (iceberg, delta, parquet), used by
                   the DuckDB engine
 """
 
@@ -266,7 +266,7 @@ def iceberg_view(con: duckdb.DuckDBPyConnection, target: str, table: str, metada
 
 
 def _every_copy(settings: Settings, only: str | None) -> list[tuple[str, str, str]]:
-    """(target, table, where it is) of every copy, or only this table's: Iceberg, Delta, then the plain formats."""
+    """(target, table, where it is) of every copy, or only this table's: Iceberg, Delta, then Parquet."""
     from . import catalog
 
     out = [(target, table, place) for target, table, place in every_version(settings) if only in (None, table)]
@@ -308,13 +308,12 @@ def open_copy(con: duckdb.DuckDBPyConnection, settings: Settings, target: str, t
         con.execute(f'CREATE OR REPLACE VIEW delta."{table}" AS SELECT *{exclude} FROM delta_scan(\'{c.location}\')')
         return True
     try:
-        alias = f"__{target}_{table}"
         if is_s3(c.location):
             from ..storage import s3_copies
 
-            src = s3_copies.duckdb_source(con, c, alias)
+            src = s3_copies.duckdb_source(con, c)
         else:
-            src = formats.duckdb_source(con, target, Path(c.location), alias)
+            src = formats.duckdb_source(Path(c.location))
         con.execute(f'CREATE OR REPLACE VIEW "{target}"."{table}" AS SELECT * FROM {src}')
     except Exception as e:   # one unreadable copy must not hide the others
         from ..storage import s3
@@ -333,7 +332,7 @@ def connect_all(settings: Settings, problems: dict | None = None, only: str | No
       iceberg.<table>            Iceberg tables in the catalog
       "iceberg@<name>".<table>   those of the replication called <name>
       delta.<table>              Delta tables (the Parquet copy with a _delta_log)
-      <format>.<table>           latest conversion of <table> to <format> (parquet, orc, avro, ...)
+      <format>.<table>           latest conversion of <table> to <format> (parquet)
     Iceberg and Delta tables whose data files are gone are left out; pass `problems` (a dict)
     to get {"iceberg.<table>": reason} for them. `only` limits it to one table, and `pinned`
     then has the metadata file of the Iceberg version to open instead of the current one, by target. `wanted` limits it to these targets.
@@ -343,8 +342,6 @@ def connect_all(settings: Settings, problems: dict | None = None, only: str | No
     Never put a table's views in `main`: DuckDB always looks there too, so a query on a target without the
     table would read that copy instead of failing.
     `con` is a connection to use instead of a new one.
-    Query this connection directly, not through cursors: ORC and Arrow IPC are pyarrow
-    datasets registered on this connection only.
     Returns (connection, {target: [tables]}).
     """
     problems = {} if problems is None else problems

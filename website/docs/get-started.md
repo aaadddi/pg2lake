@@ -42,7 +42,7 @@ To use it from your own Python code, install the same package with pip, on Pytho
 pip install "pg2lake[all] @ git+https://github.com/aaadddi/pg2lake.git"
 ```
 
-The base package includes DuckDB, PyIceberg and every format except Lance. Extras: `delta`, `lance`, `clickhouse`, `spark`, `ui`, or `all`.
+The base package includes DuckDB, PyIceberg and Parquet. Extras: `delta`, `clickhouse`, `spark`, `ui`, or `all`.
 
 ## Use your own database
 

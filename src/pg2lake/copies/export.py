@@ -1,9 +1,9 @@
-"""Source database -> any supported file format, using DuckDB's attach as the reader
+"""Source database -> Parquet, using DuckDB's attach as the reader
 (sources.attach: postgres_scanner or mysql_scanner, depending on Settings.kind).
 
 The interesting decisions are about layout, not about moving bytes:
   * target file size   -> avoid thousands of tiny files
-  * partitioning       -> each file holds one month/day/year of a date column (Parquet)
+  * partitioning       -> each file holds one month/day/year of a date column
   * sorting            -> tighter min/max stats, so engines skip more data
 
 Each conversion is recorded in the pg2lake catalog with what it cost (files, bytes,
@@ -23,7 +23,7 @@ from ..doctor.health import parse_size
 from ..storage import s3, s3_copies
 from ..storage.folders import create_folder
 from ..verify.fingerprint import Tap
-from . import catalog, destination, formats
+from . import catalog, destination, dropped, formats
 from .destination import check_unused, choose_folder
 
 TRANSFORMS = {
@@ -61,11 +61,10 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-# DuckDB types that at least one file or table format can't store. They are written as text in
-# every format, so all copies of a table have the same columns and answer the same SQL.
+# DuckDB types that Iceberg, Delta or Parquet can't store. They are written as text, so all copies of a table have the same columns and answer the same SQL.
 _AS_TEXT = ("UUID", "ENUM", "INTERVAL", "TIME", "BIT", "HUGEINT", "UHUGEINT", "BIGNUM")
 _AS_JSON = ("STRUCT", "MAP", "UNION")
-# Unsigned integers (MySQL) -> the smallest signed type that holds every value: ORC, Avro and Iceberg have no
+# Unsigned integers (MySQL) -> the smallest signed type that holds every value: Iceberg has no
 # unsigned ones.
 _SIGNED = {"UTINYINT": "SMALLINT", "USMALLINT": "INTEGER", "UINTEGER": "BIGINT", "UBIGINT": "DECIMAL(20,0)"}
 
@@ -198,6 +197,8 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
     ))
     if replaced:
         s3.delete(dest, replaced)
+    if in_s3:
+        dropped.clean_s3(settings)
     return ExportResult(
         table=table, format=fmt, dest=dest, rows=rows,
         files=m["data_files"], bytes=m["data_bytes"], seconds=seconds,

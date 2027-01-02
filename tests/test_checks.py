@@ -53,18 +53,18 @@ def test_a_new_copy_was_not_checked_yet(lake):  # noqa: F811
 
 def test_the_newest_result_of_each_copy_counts(lake):  # noqa: F811
     result = lambda key, status: runner.VerifyResult(key, status, "why")  # noqa: E731
-    checks.save(lake, "t", [result("orc", MATCHED), result("parquet", FAILED)], time.time())
+    checks.save(lake, "t", [result("iceberg", MATCHED), result("parquet", FAILED)], time.time())
     checks.save(lake, "t", [result("parquet", WAITING)], time.time())
-    now = checks.newest(lake, "t", ["orc", "parquet"])
-    assert (now["orc"].status, now["parquet"].status) == (MATCHED, WAITING)
+    now = checks.newest(lake, "t", ["iceberg", "parquet"])
+    assert (now["iceberg"].status, now["parquet"].status) == (MATCHED, WAITING)
     assert checks.worst([MATCHED, WAITING, FAILED, DIFFERENT]) == DIFFERENT
 
 
 def test_old_checks_of_the_same_table_are_removed(lake, monkeypatch):  # noqa: F811
     monkeypatch.setattr(checks, "KEPT_PER_TABLE", 3)
-    checks.save(lake, "other", [runner.VerifyResult("orc", MATCHED, "")], 1.0)
+    checks.save(lake, "other", [runner.VerifyResult("iceberg", MATCHED, "")], 1.0)
     for i in range(5):
-        checks.save(lake, "t", [runner.VerifyResult("orc", MATCHED, str(i))], float(i))
+        checks.save(lake, "t", [runner.VerifyResult("iceberg", MATCHED, str(i))], float(i))
     assert [c.results[0]["message"] for c in checks.history(lake.warehouse, "t")] == ["4", "3", "2"]
     assert len(checks.history(lake.warehouse)) == 4 and len(checks.history(lake.warehouse, limit=2)) == 2
 
@@ -73,7 +73,7 @@ def test_a_password_is_never_saved(tmp_path):
     from pg2lake.connection.config import make_settings
 
     s = make_settings("postgresql://me@h/db", "hunter2222", home=tmp_path)
-    checks.save(s, "t", [runner.VerifyResult("orc", FAILED, "can't connect: password=hunter2222 host=h")], 1.0)
+    checks.save(s, "t", [runner.VerifyResult("iceberg", FAILED, "can't connect: password=hunter2222 host=h")], 1.0)
     assert b"hunter2222" not in (s.warehouse / "pg2lake.db").read_bytes()
 
 
@@ -94,8 +94,8 @@ def test_looking_creates_nothing_and_the_command_lists(lake, monkeypatch, capsys
     args = SimpleNamespace(table=None, limit=20)
     cmd_checks(args)
     assert "No checks" in capsys.readouterr().out and not (lake.warehouse / "pg2lake.db").exists()
-    checks.save(lake, "t", [runner.VerifyResult("orc", MATCHED, "fine", "0/1A", 5),
-                            runner.VerifyResult("clickhouse:orc", DIFFERENT, "2 rows differ", "0/1A", 5)], time.time())
+    checks.save(lake, "t", [runner.VerifyResult("iceberg", MATCHED, "fine", "0/1A", 5),
+                            runner.VerifyResult("clickhouse:parquet", DIFFERENT, "2 rows differ", "0/1A", 5)], time.time())
     cmd_checks(args)
     out = capsys.readouterr().out
     assert "t: different, 1 of 2 copies identical at log position 0/1A" in out

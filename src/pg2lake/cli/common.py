@@ -8,7 +8,11 @@ CONNECTION: dict = {}
 
 def get_settings() -> Settings:
     """Settings for this command: its connection options, then the environment, then pg2lake.toml."""
-    return make_settings(**CONNECTION)
+    from ..copies import dropped
+
+    settings = make_settings(**CONNECTION)
+    dropped.clean(settings).tell()
+    return settings
 
 
 def parse_targets(text: str | None) -> set[str] | None:

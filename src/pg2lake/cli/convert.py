@@ -25,31 +25,24 @@ def _folder_arg(p: argparse.ArgumentParser) -> None:
 def cmd_export(args) -> None:
     """`pg2lake convert`: each table x each format, then print rows, sizes and the ratio to Postgres."""
     from .. import sources
-    from ..copies.destination import formats_for
     from ..copies.export import export_table
-    from ..copies.formats import get_format, parse_formats
+    from ..copies.formats import parse_formats
 
     s = get_settings()
     fmts = parse_formats(getattr(args, "formats", None) or "parquet")
-    fmts, left_out = formats_for(args.folder, fmts) if args.formats == "all" else (fmts, [])
-    if left_out:
-        print(f"Leaving out {', '.join(left_out)}: can't be kept in S3")
     for table in args.tables:
         for fmt in fmts:
-            # Partitioning is Parquet-only for now; other formats get the same rows, sorted, unpartitioned.
-            part = args.partition_by if get_format(fmt).supports_partitioning else None
             r = export_table(
                 s, table, fmt=fmt,
                 target_file_size=args.target_file_size,
-                partition_by=part,
+                partition_by=args.partition_by,
                 transform=args.transform,
                 sort_by=args.sort_by.split(",") if args.sort_by else None,
                 folder=args.folder,
             )
             avg = r.bytes / r.files if r.files else 0
             ratio = r.pg_total_bytes / r.bytes if r.bytes else 0
-            note = " (partitioning skipped: parquet only)" if args.partition_by and not part else ""
-            print(f"✓ {table} → {fmt} in {r.seconds:.1f}s → {r.dest}{note}")
+            print(f"✓ {table} → {fmt} in {r.seconds:.1f}s → {r.dest}")
             print(f"   rows          {r.rows:,}")
             for col, note in r.conversions.items():
                 print(f"   converted     {col}: {note}")
@@ -97,10 +90,10 @@ def cmd_sync(args) -> None:
 
 def add_commands(sub) -> None:
     """Add `convert`, `register` and `sync` to the parser."""
-    p = sub.add_parser("convert", aliases=["export"], help="Postgres table(s) → files in out/<format>/<table>/")
+    p = sub.add_parser("convert", aliases=["export"], help="Postgres table(s) → Parquet files in out/parquet/<table>/")
     p.add_argument("tables", nargs="+")
     p.add_argument("--formats", default="parquet",
-                   help="comma-separated: parquet,orc,avro,vortex,lance,arrow, or 'all' (default parquet)")
+                   help="parquet, the only format for now")
     p.add_argument("--target-file-size", default="256MB", help="roll over to a new file at this size (default 256MB)")
     p.add_argument("--sort-by", metavar="COL1,COL2", help="sort rows before writing (tighter min/max stats)")
     _layout_args(p)

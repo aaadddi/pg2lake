@@ -8,7 +8,6 @@ import io
 import os
 import uuid
 import zipfile
-from pathlib import Path
 
 import duckdb
 import pytest
@@ -27,7 +26,6 @@ from s3_server import s3_folder
 
 URL = os.environ.get("PG2LAKE_TEST_S3")
 needs_s3 = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
-ON_S3 = [f for f in formats.FORMATS if f not in s3_copies.UNREADABLE]
 ROWS = 3000
 AWS = ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN", "REGION", "DEFAULT_REGION", "ENDPOINT_URL", "ENDPOINT_URL_S3")
 OWN_LOGIN = {k: v for k, v in os.environ.items() if k in {f"AWS_{a}" for a in AWS}}
@@ -105,43 +103,34 @@ CHECK = "SELECT count(*), sum(id), sum(price), min(day), max(day), max(name) FRO
 
 
 @needs_s3
-def test_every_format_reads_back_exactly(settings, con, folder):
-    for fmt in ON_S3:
-        convert(settings, con, folder, fmt, part="day" if fmt == "parquet" else None)
+def test_a_copy_reads_back_exactly(settings, con, folder):
+    convert(settings, con, folder, "parquet", part="day")
     duck = DuckDBEngine(settings)
-    assert duck.problems == {} and sorted(duck.targets) == sorted(ON_S3)
-    expected = con.execute(CHECK).fetchall()
-    for fmt in ON_S3:
-        r = duck.run(CHECK, fmt, runs=1)
-        assert r.rows == expected, (fmt, r.error)
-        assert duck.run("SELECT * FROM t LIMIT 1", fmt, runs=1).columns == ["id", "name", "day", "price"]     # no folder column
+    assert duck.problems == {} and list(duck.targets) == ["parquet"]
+    r = duck.run(CHECK, "parquet", runs=1)
+    assert r.rows == con.execute(CHECK).fetchall(), r.error
+    assert duck.run("SELECT * FROM t LIMIT 1", "parquet", runs=1).columns == ["id", "name", "day", "price"]     # no folder column
     assert leftovers(folder) == []                       # nothing temporary is left
-    assert tableformats.status(settings, "t", "lance").ok
-    assert {r["format"] for r in disk_use.report(settings, "t")} == set(ON_S3)
+    assert {r["format"] for r in disk_use.report(settings, "t")} == {"parquet"}
 
 
 @needs_s3
 def test_converting_again_replaces_the_copy(settings, con, folder):
-    for fmt in ON_S3:
-        convert(settings, con, folder, fmt)
-        other = convert(settings, con, folder, fmt, table="t2")                          # a name that starts the same
-        c = convert(settings, con, folder, fmt, query="SELECT * FROM t WHERE id < 10")
-        assert set(s3.files(c.location)) == set(c.options["files"])                       # the old files are gone
-        assert set(s3.files(other.location)) == set(other.options["files"])               # the neighbour's are not
-        assert DuckDBEngine(settings).run("SELECT count(*) FROM t", fmt, runs=1).rows == [(10,)]
+    convert(settings, con, folder, "parquet")
+    other = convert(settings, con, folder, "parquet", table="t2")                        # a name that starts the same
+    c = convert(settings, con, folder, "parquet", query="SELECT * FROM t WHERE id < 10")
+    assert set(s3.files(c.location)) == set(c.options["files"])                           # the old files are gone
+    assert set(s3.files(other.location)) == set(other.options["files"])                   # the neighbour's are not
+    assert DuckDBEngine(settings).run("SELECT count(*) FROM t", "parquet", runs=1).rows == [(10,)]
 
 
 @needs_s3
-@pytest.mark.parametrize("step", ["upload", "copy", "copy the version"])
+@pytest.mark.parametrize("step", ["upload", "copy"])
 def test_a_failed_upload_keeps_the_earlier_copy(settings, con, folder, monkeypatch, step):
-    before = {fmt: convert(settings, con, folder, fmt) for fmt in ("parquet", "lance")}
-    real, calls = s3.copy, []
+    c, real = convert(settings, con, folder, "parquet"), s3.copy
 
     def copy(source, target, names):
-        calls.append(names)
-        if step == "copy the version" and len(calls) % 2:
-            return real(source, target, names)
-        real(source, target, dict(list(names.items())[:1])) if step == "copy" else None
+        real(source, target, dict(list(names.items())[:1]))
         raise ValueError("lost the connection")
 
     def upload(*_):
@@ -150,11 +139,10 @@ def test_a_failed_upload_keeps_the_earlier_copy(settings, con, folder, monkeypat
     monkeypatch.setattr(s3, "copy", copy)
     if step == "upload":
         monkeypatch.setattr(s3, "upload", upload)
-    for fmt, c in before.items():
-        with pytest.raises(ValueError, match="lost the connection"):
-            convert(settings, con, folder, fmt, query="SELECT * FROM t WHERE id < 10")
-        assert s3.files(c.location) == c.options["files"], fmt
-        assert DuckDBEngine(settings).run("SELECT count(*) FROM t", fmt, runs=1).rows == [(ROWS,)]
+    with pytest.raises(ValueError, match="lost the connection"):
+        convert(settings, con, folder, "parquet", query="SELECT * FROM t WHERE id < 10")
+    assert s3.files(c.location) == c.options["files"]
+    assert DuckDBEngine(settings).run("SELECT count(*) FROM t", "parquet", runs=1).rows == [(ROWS,)]
     assert leftovers(folder) == []
 
 
@@ -162,23 +150,22 @@ def test_a_failed_upload_keeps_the_earlier_copy(settings, con, folder, monkeypat
 def test_changed_files_are_noticed(settings, con, folder):
     c = convert(settings, con, folder, "parquet")
     s3.delete(c.location, c.options["files"])
-    convert(settings, con, folder, "orc")
+    convert(settings, con, folder, "parquet", table="u")
     duck = DuckDBEngine(settings)
     assert "gone or were changed" in duck.run(CHECK, "parquet", runs=1).error
-    assert duck.run(CHECK, "orc", runs=1).rows == con.execute(CHECK).fetchall()          # the others still work
+    assert duck.run(CHECK.replace("FROM t", "FROM u"), "parquet", runs=1).rows == con.execute(CHECK).fetchall()   # the others still work
 
 
 @needs_s3
 def test_only_the_copies_a_query_names_are_opened(settings, con, folder):
-    for fmt in ("parquet", "orc"):
-        convert(settings, con, folder, fmt)
-        convert(settings, con, folder, fmt, table="My T")
+    for table in ("t", "My T", "other"):
+        convert(settings, con, folder, "parquet", table=table)
     duck = DuckDBEngine(settings)
-    everything = {(f, t) for f in ("parquet", "orc") for t in ("t", "My T")}
+    everything = {("parquet", t) for t in ("t", "My T", "other")}
     assert duck.waiting == everything == duck.in_s3
-    both = 'SELECT count(*) FROM T JOIN orc."My T" USING (id)'                           # any case, and another copy by its full name
+    both = 'SELECT count(*) FROM T JOIN parquet."My T" USING (id)'                           # any case, and one by its full name
     assert duck.run(both, "parquet", runs=1).rows == [(ROWS,)]
-    assert duck.waiting == {("orc", "t"), ("parquet", "My T")}
+    assert duck.waiting == {("parquet", "other")}
     assert "Parser" in duck.run("SELECT * FROM t WHERE (", "parquet", runs=1).error
 
 
@@ -210,38 +197,35 @@ def test_login_from_the_aws_credentials_file(settings, con, folder, tmp_path, mo
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
     monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
     s3._client.cache_clear()
-    for fmt in ON_S3:
-        convert(settings, con, folder, fmt)
+    convert(settings, con, folder, "parquet")
     duck = DuckDBEngine(settings)
-    assert duck.problems == {}
-    assert all(duck.run("SELECT count(*) FROM t", f, runs=1).rows == [(ROWS,)] for f in ON_S3)
+    assert duck.problems == {} and duck.run("SELECT count(*) FROM t", "parquet", runs=1).rows == [(ROWS,)]
 
 
 @needs_s3
 def test_odd_column_names_and_empty_tables(settings, con, folder, tmp_path):
-    local = write_odd_names(con, tmp_path / "odd", "avro")
-    files, _ = s3_copies.publish(local, folder, "avro", "odd")
-    catalog.record(settings.warehouse, catalog.Conversion("odd", "avro", s3_copies.location(folder, "avro", "odd"),
+    local = write_odd_names(con, tmp_path / "odd", "parquet")
+    files, _ = s3_copies.publish(local, folder, "parquet", "odd")
+    catalog.record(settings.warehouse, catalog.Conversion("odd", "parquet", s3_copies.location(folder, "parquet", "odd"),
                                                           {"files": files}, 1, 1, 1, [1], 0, 0, 0.1))
-    for fmt in ON_S3:
-        convert(settings, con, folder, fmt, table="empty", query="SELECT * FROM t WHERE false")
+    convert(settings, con, folder, "parquet", table="empty", query="SELECT * FROM t WHERE false")
     duck = DuckDBEngine(settings)
-    assert duck.problems == {} and duck.run("SELECT * FROM odd", "avro", runs=1).columns == ODD_NAMES
-    assert all(duck.run("SELECT count(*) FROM empty", f, runs=1).rows == [(0,)] for f in ON_S3)
+    assert duck.problems == {} and duck.run("SELECT * FROM odd", "parquet", runs=1).columns == ODD_NAMES
+    assert duck.run("SELECT count(*) FROM empty", "parquet", runs=1).rows == [(0,)]
 
 
 @needs_s3
 def test_looking_at_and_downloading_copies(settings, con, folder):
     convert(settings, con, folder, "parquet")
-    convert(settings, con, folder, "lance")
+    convert(settings, con, folder, "parquet", table="years", part="day")
     duck = DuckDBEngine(settings)
-    parquet, lance = details.list_copies(settings, "t", duck)
+    (parquet,), (years,) = (details.list_copies(settings, t, duck) for t in ("t", "years"))
     assert parquet.ready and str(parquet.path).startswith("s3://")
     assert parquet.bytes == sum(n for name, n in s3.files(parquet.path).items() if name.endswith(".parquet")) > 0
     assert details.preview(duck, parquet, 5).num_rows == 5
     assert details.download_name(parquet) == "t.parquet" and details.download(duck, parquet)[:4] == b"PAR1"
-    names = zipfile.ZipFile(io.BytesIO(details.download(duck, lance))).namelist()
-    assert any(n.startswith("t.lance/_versions/") for n in names) and any(n.startswith("t.lance/data/") for n in names)
+    names = zipfile.ZipFile(io.BytesIO(details.download(duck, years))).namelist()
+    assert len(names) == len(years.files) > 1 and all(n.startswith(f"years/{PART_COL}=") for n in names)
 
 
 @needs_s3
@@ -303,7 +287,7 @@ def test_a_new_login_reopens_the_copies(settings, con, folder, monkeypatch):
 def test_addresses(settings):
     assert copy_destination.resolve(settings, " s3://my-bucket//a b/é/ ") == "s3://my-bucket/a b/é"
     assert copy_destination.resolve(settings, "S3://my-bucket") == "s3://my-bucket"
-    assert s3_copies.location("s3://b-1/x", "lance", "t") == "s3://b-1/x/lance/t.lance"
+    assert s3_copies.location("s3://b-1/x", "parquet", "t") == "s3://b-1/x/parquet/t"
     for bad in ("s3://", "s3://Bucket/x", "s3://KEY:hunter22@bucket/x", "s3://bucket/a=1", "s3://bucket/a/../b", "s3://bucket/a?b"):
         with pytest.raises(ValueError) as e:
             copy_destination.resolve(settings, bad)
@@ -312,13 +296,6 @@ def test_addresses(settings):
 
     assert destination.resolve_folder(settings, " s3://bucket//x/") == "s3://bucket/x"
     assert destination.table_folder(settings, "s3://bucket/x", "t") == "s3://bucket/x/public/t"
-
-
-def test_vortex_is_left_out():
-    assert copy_destination.formats_for("s3://b/x", ["parquet", "vortex"]) == (["parquet"], ["vortex"])
-    assert copy_destination.formats_for("/tmp/x", ["parquet", "vortex"]) == (["parquet", "vortex"], [])
-    with pytest.raises(ValueError, match="can't be kept in S3"):
-        s3_copies.check("s3://bucket/x", "vortex", "t")
 
 
 def test_login_comes_from_one_place(tmp_path, monkeypatch):

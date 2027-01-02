@@ -5,7 +5,6 @@ the source table is the reference.
 """
 
 from decimal import Decimal
-from pathlib import Path
 
 import duckdb
 import pytest
@@ -30,15 +29,15 @@ def lake(tmp_path_factory):
 def test_clickhouse_targets_and_unsupported(lake):
     _, engines, _ = lake
     ch = engines["clickhouse"]
-    assert sorted(ch.targets) == ["arrow", "avro", "iceberg", "orc", "parquet"]
-    assert set(ch.unsupported) == {"lance", "vortex", "delta"}
+    assert sorted(ch.targets) == ["iceberg", "parquet"]
+    assert set(ch.unsupported) == {"delta"}
     keys = all_keys(engines)
-    assert "clickhouse:parquet" in keys and "parquet" in keys and "clickhouse:lance" not in keys
-    unsup = unsupported_keys(engines, ["lance", "delta", "parquet"])
-    assert set(unsup) == {"clickhouse:lance", "clickhouse:delta"}
+    assert "clickhouse:parquet" in keys and "parquet" in keys and "clickhouse:delta" not in keys
+    unsup = unsupported_keys(engines, ["delta", "parquet"])
+    assert set(unsup) == {"clickhouse:delta"}
 
 
-@pytest.mark.parametrize("target", ["parquet", "orc", "avro", "arrow", "iceberg"])
+@pytest.mark.parametrize("target", ["parquet", "iceberg"])
 def test_clickhouse_matches_source_exactly(lake, target):
     _, engines, expected = lake
     r = engines["clickhouse"].run(CHECK, target, runs=1)
@@ -48,8 +47,8 @@ def test_clickhouse_matches_source_exactly(lake, target):
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "clickhouse"])
-def test_avro_copies_keep_any_column_name(lake, engine):
-    r = lake[1][engine].run('SELECT * FROM "odd" WHERE "a b" = 1', "avro", runs=1)
+def test_copies_keep_any_column_name(lake, engine):
+    r = lake[1][engine].run('SELECT * FROM "odd" WHERE "a b" = 1', "parquet", runs=1)
     assert r.error is None, r.error
     assert r.columns == ODD_NAMES and r.rows == [tuple(range(len(ODD_NAMES)))]
 
@@ -91,10 +90,11 @@ def test_iceberg_view_pins_current_snapshot(lake):
 
 
 def test_keys_and_labels():
-    assert split_key("orc") == ("duckdb", "orc") and split_key("clickhouse:orc") == ("clickhouse", "orc")
-    assert make_key("duckdb", "orc") == "orc" and make_key("clickhouse", "orc") == "clickhouse:orc"
+    assert split_key("delta") == ("duckdb", "delta") and split_key("clickhouse:parquet") == ("clickhouse", "parquet")
+    assert make_key("duckdb", "delta") == "delta" and make_key("clickhouse", "parquet") == "clickhouse:parquet"
     assert target_label("clickhouse:iceberg") == "Iceberg (Parquet) · ClickHouse"
-    assert target_label("vortex") == "Vortex"
+    assert target_label("parquet") == "Parquet"
+    assert target_label("vortex") == "Vortex"                      # benchmarks saved by earlier versions
 
 
 def test_clickhouse_leaves_cwd_alone(lake):

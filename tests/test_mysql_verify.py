@@ -245,7 +245,7 @@ def test_a_new_column_fails_with_the_reason(db):
 @pytest.mark.parametrize("damage", ["can't be read", "can't be opened"])
 def test_an_error_with_one_copy_does_not_spoil_the_others(db, damage, opened_before):
     """An error ends the transaction that shows the source. What was read of it before still counts."""
-    db.lake.convert("orders", formats="orc,parquet,vortex,avro")
+    db.lake.convert("orders", formats="parquet")
     db.cdc.init(["orders"])
     if opened_before:                                                   # then its engine still offers the damaged copy
         assert statuses(db.lake.verify("orders")) == {"matched"}
@@ -256,7 +256,7 @@ def test_an_error_with_one_copy_does_not_spoil_the_others(db, damage, opened_bef
     found = {r["target"]: r["status"] for r in (db.lake if opened_before else Lake(db.settings)).verify("orders")}
     assert found.pop(next(t for t in found if t.lower().startswith("parquet"))) == "failed", found
     assert found.pop(next(t for t in found if t.startswith("Iceberg"))) == "matched", found
-    assert len(found) == 3 and set(found.values()) == {"outdated"}, found
+    assert not found
 
 
 def test_a_table_that_foreign_keys_changed(db, capsys, monkeypatch):

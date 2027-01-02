@@ -137,7 +137,7 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
 
 def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engine: str | None = None,
                   warmup: bool = False) -> RunResult:
-    """Run on DuckDB. With `target` (a schema from lakehouse.connect_all, e.g. 'orc'), unqualified
+    """Run on DuckDB. With `target` (a schema from lakehouse.connect_all, e.g. 'iceberg'), unqualified
     table names resolve to that target's views, and the query runs on `con` itself."""
     res = RunResult(engine=engine or ("Lakehouse (DuckDB + Iceberg)" if target is None else f"DuckDB · {target}"))
     try:
@@ -145,8 +145,7 @@ def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engin
         if target is None:
             cur = con.cursor()
         else:
-            # pyarrow datasets (ORC, Arrow IPC) are registered on `con` and invisible from a cursor.
-            cur = con
+            cur = con                            # not a cursor: the search_path and S3's login belong to this connection
             cur.execute(f"SET search_path = '{target}'")
         for i in range(runs + warmup):
             start = time.perf_counter()
@@ -188,7 +187,7 @@ def _norm(v):
         return v
     if isinstance(v, dt.datetime):
         # A moment in time, whatever zone the engine labels it with. Some engines return zone-less
-        # values as UTC or drop the zone (Avro), so a value without a zone is read as UTC.
+        # values as UTC or drop the zone, so a value without a zone is read as UTC.
         if v.tzinfo is not None:
             v = v.astimezone(dt.timezone.utc).replace(tzinfo=None)
         if v.time() == dt.time(0):

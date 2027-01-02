@@ -51,7 +51,7 @@ lake.query("SELECT count(*) FROM orders")                # same SQL on Postgres 
   It recognises a database by an id made from its kind, address and schema, saved in the folder's `warehouse/pg2lake.db`.
 - **MySQL booleans stay small integers** (`tinyint(1)` can hold more than 0 and 1), `timestamp` values are stored in
   UTC, and zero dates (`0000-00-00`) become NULL.
-- **Unsigned integers (MySQL) become the next larger signed type**, because ORC, Avro and Iceberg have no unsigned ones.
+- **Unsigned integers (MySQL) become the next larger signed type**, because Iceberg has no unsigned ones.
 - **Types every format can't store become text**, the same way in every copy, and the conversion says so: uuid, enum,
   time and interval become text; arrays become JSON text, and JSON columns keep their text. A `numeric` with no
   precision becomes a double (about 15 digits), which is the one change that can lose digits: declare a precision
@@ -112,13 +112,12 @@ wins over the file.
 ## Copies in S3
 
 ```bash
-pg2lake convert orders --formats all --folder s3://my-bucket/lake
+pg2lake convert orders --folder s3://my-bucket/lake
 pg2lake verify orders            # reads every row back from S3
 ```
 
-The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. This works for
-Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex and Delta in S3, and reading there with ClickHouse or Spark,
-aren't supported yet. It is tested with AWS and with an S3-compatible server.
+The bucket must exist, and the login must be allowed to list, read, write and delete files in that folder. The copy is
+read with DuckDB. Delta in S3, and reading there with ClickHouse or Spark, aren't supported yet. It is tested with AWS and with an S3-compatible server.
 
 Iceberg tables in S3 come from replication, which also keeps them up to date ([cdc.md](cdc.md), "In S3"):
 
@@ -152,7 +151,7 @@ never uses another login instead.
 ## Spark (Docker)
 
 ```bash
-docker compose up -d spark      # from the repository root; the first start downloads the Iceberg/Delta/Avro jars
+docker compose up -d spark      # from the repository root; the first start downloads the Iceberg/Delta jars
 ```
 
 pg2lake finds it at `sc://localhost:15002` (or at `spark_url` in `pg2lake.toml`) and adds it as an engine; without it,

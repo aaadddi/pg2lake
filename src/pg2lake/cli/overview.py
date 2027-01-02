@@ -2,30 +2,29 @@
 
 import sys
 
-from ..formatting import human
+from ..formatting import counted, human
 from .common import get_settings
 
 
 def cmd_catalog(args) -> None:
     """`pg2lake catalog`: converted datasets with files, bytes, metadata and write time, then the
-    Iceberg / Delta / Lance state of each table. --history lists superseded conversions too.
+    Iceberg / Delta state of each table. --history lists superseded conversions too.
     """
     from ..copies import catalog
-    from ..copies.formats import FORMATS
 
     s = get_settings()
     rows = catalog.history(s.warehouse, args.table) if args.history else catalog.current(s.warehouse, args.table)
     if not rows:
-        print("Catalog is empty. Run `pg2lake convert TABLE --formats all` first.")
+        print("Catalog is empty. Run `pg2lake convert TABLE` first.")
         return
     print(f"{'table':<12}{'format':<9}{'rows':>12}{'files':>7}{'data':>11}{'avg file':>11}"
-          f"{'meta files':>11}{'meta':>10}{'write s':>9}{'vs pg':>8}  read by DuckDB via")
+          f"{'meta files':>11}{'meta':>10}{'write s':>9}{'vs pg':>8}")
     for c in rows:
         avg = c.data_bytes / c.data_files if c.data_files else 0
         ratio = f"{c.pg_total_bytes / c.data_bytes:.1f}×" if c.pg_total_bytes and c.data_bytes else ""
         print(f"{c.source_table:<12}{c.format:<9}{c.rows:>12,}{c.data_files:>7}{human(c.data_bytes):>11}"
               f"{human(avg):>11}{c.metadata_files:>11}{human(c.metadata_bytes):>10}{c.write_seconds:>9.1f}"
-              f"{ratio:>8}  {FORMATS[c.format].read_via}")
+              f"{ratio:>8}")
     if args.history:
         return
     from ..copies.tableformats import TABLE_FORMATS, status
@@ -51,7 +50,7 @@ def cmd_storage(args) -> None:
     s = get_settings()
     rows, missing = disk_use.report(s, args.table), {}
     if not rows:
-        print("Nothing converted yet. Run `pg2lake convert TABLE --formats all` first.")
+        print("Nothing converted yet. Run `pg2lake convert TABLE` first.")
         return
     if args.format == "json":
         print(json.dumps(rows, indent=2))
@@ -100,7 +99,7 @@ def cmd_tables(args) -> None:
     """`pg2lake tables`: source size vs the Iceberg copy, file count and partitioning."""
     from .. import sources
     from ..connection import workspaces
-    from ..copies import lakehouse
+    from ..copies import dropped, lakehouse
 
     s = get_settings()
     lake: dict[str, list] = {}
@@ -116,6 +115,8 @@ def cmd_tables(args) -> None:
                   + ("" if name == workspaces.MAIN else f"  (replication {name})"))
         if table not in lake:
             print(f"{table:<16}{human(p['total_bytes']):>12}{'—':>12}{'':>7}{'':>8}  (not in lakehouse)")
+    if left := dropped.waiting_in_s3(s):
+        print(f"\n{counted(left, 'old copy', 'old copies')} in S3, in formats pg2lake no longer has, will be deleted the next time you use S3 with pg2lake.")
 
 
 def add_commands(sub) -> None:

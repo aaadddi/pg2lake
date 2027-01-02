@@ -54,15 +54,8 @@ def _sized(files) -> list[tuple[Path, int]]:
     return [(Path(f), Path(f).stat().st_size) for f in sorted(files) if Path(f).exists()]
 
 
-def _data_files(fmt: str, root: Path) -> list[tuple[Path, int]]:
-    """The data files of one format in a folder, without metadata."""
-    if fmt == "parquet":
-        return _sized(parquet_files(root))               # not _delta_log's checkpoints
-    return _sized(p for p in root.rglob(f"*{FORMATS[fmt].extension}") if p.is_file())
-
-
 def list_copies(settings: Settings, table: str, duck, look_in_s3: bool = True) -> list[Copy]:
-    """Table formats first, then file formats in the usual order. Without `look_in_s3`, S3 isn't asked: the files of an
+    """Table formats first, then Parquet. Without `look_in_s3`, S3 isn't asked: the files of an
     Iceberg table there aren't known then (`looked`). Those of the other copies are in pg2lake's own catalog."""
     out = []
     current = catalog.current(settings.warehouse, table)
@@ -71,11 +64,11 @@ def list_copies(settings: Settings, table: str, duck, look_in_s3: bool = True) -
     for workspace in workspaces.every(settings).values():
         out += _iceberg_copy(workspace, table, look_in_s3, "parquet" in conversions)
     if "parquet" in conversions and (conversions["parquet"] / "_delta_log").exists():
-        out.append(Copy(table, "delta", conversions["parquet"], _data_files("parquet", conversions["parquet"]),
+        out.append(Copy(table, "delta", conversions["parquet"], _sized(parquet_files(conversions["parquet"])),
                         fixable=True))
     for f in FORMATS:
         if f in conversions:
-            out.append(Copy(table, f, conversions[f], _data_files(f, conversions[f])))
+            out.append(Copy(table, f, conversions[f], _sized(parquet_files(conversions[f]))))
         elif f in in_s3:
             out.append(Copy(table, f, in_s3[f].location, s3_copies.data_files(in_s3[f]), parts=tuple(in_s3[f].options["files"])))
     for c in out:
@@ -138,7 +131,7 @@ def download_name(c: Copy) -> str:
     name = re.sub(r"[^\w.-]", "_", c.table)
     if workspaces.is_iceberg(c.format):
         return f"{name}.parquet"
-    if c.format in ("delta", "lance"):                   # a folder is the table
+    if c.format == "delta":                              # a folder is the table
         return f"{name}_{c.format}.zip"
     return f"{name}{FORMATS[c.format].extension}" if len(c.files) == 1 else f"{name}_{c.format}.zip"
 
@@ -158,7 +151,7 @@ def download(duck, c: Copy) -> bytes:
         if len(found) == 1:
             return s3.read(*found.values())
         return _zip(c, found, s3.read)
-    if c.format in ("delta", "lance"):
+    if c.format == "delta":
         files = [p for p in c.path.rglob("*") if p.is_file()]
     else:
         files = [p for p, _ in c.files]
@@ -169,9 +162,9 @@ def download(duck, c: Copy) -> bytes:
 
 def _zip(c: Copy, files: dict, read) -> bytes:
     """A .zip of {name in the copy's folder: where it is}, each read with `read`."""
-    folder = re.sub(r"[^\w.-]", "_", c.table) + (".lance" if c.format == "lance" else "")
+    folder = re.sub(r"[^\w.-]", "_", c.table)
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:          # the formats are compressed already
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:          # Parquet is compressed already
         for name in sorted(files):
             z.writestr(f"{folder}/{name}", read(files[name]))
     return buf.getvalue()

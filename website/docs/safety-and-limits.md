@@ -18,12 +18,12 @@ summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 
 | Area | Limit |
 |---|---|
-| Destinations | Local filesystem, or [S3](copy-tables.html#s3) for converted files except Vortex and for [CDC](keep-up-to-date.html#s3) tables. No Delta in S3, no GCS, no external Iceberg catalog |
+| Destinations | Local filesystem, or [S3](copy-tables.html#s3) for converted files and for [CDC](keep-up-to-date.html#s3) tables. No Delta in S3, no GCS, no external Iceberg catalog |
 | Export | Always a full scan. Tables aren't exported in one shared snapshot |
 | CDC | Postgres to Iceberg only. Copy-on-write, no partitioned tables, no automatic schema changes |
 | MySQL, MariaDB | Export, register, verify and storage only. No CDC, live queries or benchmarks |
 | Doctor | Iceberg only. Loads the table into memory to rewrite it |
-| Types | Unconstrained `numeric` becomes double. Infinite dates are exact in Parquet, Iceberg and Delta, but ClickHouse and Spark can't show them. They fail in Avro, and infinite timestamps in ORC |
+| Types | Unconstrained `numeric` becomes double. Infinite dates are exact in Parquet, Iceberg and Delta, but ClickHouse and Spark can't show them |
 | Concurrency | Nothing prevents two exports of the same table at once |
 | Spark | Sees only copies inside the repository clone |
 

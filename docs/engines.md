@@ -4,17 +4,11 @@ Every converted copy can be queried by up to three engines. Postgres runs the sa
 reference. A pair an engine can't read is shown as **not supported, with the reason**, rather
 than left out.
 
-| | Parquet | ORC | Avro | Vortex | Lance | Arrow IPC | Iceberg | Delta |
-|---|---|---|---|---|---|---|---|---|
-| **DuckDB** (embedded) | ✓ | ✓ via pyarrow | ✓ | ✓ | ✓ | ✓ via pyarrow | ✓ | ✓ |
-| **ClickHouse** (chDB, embedded) | ✓ | ✓ | ✓ | ✗ no reader | ✗ no reader | ✓ | ✓ | ✗ not in chDB |
-| **Spark 4.1** (Docker) | ✓ | ✓ | ✓ | ✗ no reader | ✗ needs lance-spark | ✗ no reader | ✓ | ✓ |
-
-Spark can't read an ORC copy with a `timestamptz` column (its ORC reader has no such type); that copy is left out
-with the reason, and the others still work.
-
-"via pyarrow" means DuckDB has no reader for the format, so the files are scanned by
-`pyarrow.dataset` and handed to DuckDB. The timing includes that, and the UI labels it.
+| | Parquet | Iceberg | Delta |
+|---|---|---|---|
+| **DuckDB** (embedded) | ✓ | ✓ | ✓ |
+| **ClickHouse** (chDB, embedded) | ✓ | ✓ | ✗ not in chDB |
+| **Spark 4.1** (Docker) | ✓ | ✓ | ✓ |
 
 ## The engine interface
 
@@ -46,8 +40,6 @@ lists them as "no copy" (`tests/test_missing_copies.py`).
 
 - The Parquet file list is explicit because a Delta registration adds `_delta_log/` inside the
   Parquet folder, and Delta checkpoints are `.parquet` files too.
-- ORC and Arrow IPC are pyarrow datasets registered on the connection. They are invisible from
-  `con.cursor()`, so queries run on the connection itself.
 - DuckDB 2.0: an unfinished result blocks the next statement on that connection, so a result
   over `MAX_ROWS` is aborted explicitly.
 
@@ -91,8 +83,8 @@ docker compose logs -f spark    # wait for "Spark Connect server started"
 docker compose stop spark
 ```
 
-On first start it downloads the Iceberg (`iceberg-spark-runtime-4.1`), Delta (`delta-spark_4.1`)
-and Avro jars from Maven Central into the `pg2lake-spark-ivy` volume. pg2lake connects with the
+On first start it downloads the Iceberg (`iceberg-spark-runtime-4.1`) and Delta (`delta-spark_4.1`)
+jars from Maven Central into the `pg2lake-spark-ivy` volume. pg2lake connects with the
 pure-Python `pyspark-client` at `sc://localhost:15002`, or `spark_url` in `pg2lake.toml`. Spark is offered
 as an engine only when that port answers.
 
@@ -106,8 +98,6 @@ How targets are read:
 | Target | Spark reader |
 |---|---|
 | parquet | `spark.read.parquet(folder)`, with the partition column dropped |
-| orc | `spark.read.orc(folder)` |
-| avro | `spark.read.format("avro").load(folder)` |
 | iceberg | `spark.read.format("iceberg").load(<metadata.json>)` |
 | delta | `spark.read.format("delta").load(folder)`, with the partition column dropped |
 

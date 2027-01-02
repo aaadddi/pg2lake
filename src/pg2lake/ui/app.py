@@ -178,7 +178,7 @@ ACTIONS = [
     (snapshots_page, "See every snapshot, open its data, or take one now."),
     (history_page, "Follow what changed in the database, by time frame and kind of change."),
     (changes_page, "See each change with its time, old and new values, and log entry."),
-    (convert_page, "Copy tables into Parquet, Iceberg and other formats."),
+    (convert_page, "Copy tables into Parquet, and make Iceberg and Delta tables of them."),
     (verify_page, "Prove that every copy is identical to the database, and see earlier checks."),
     (storage_page, "Compare disk use and number of files."),
     (doctor_page, "Check the health of Iceberg tables, and fix them."),

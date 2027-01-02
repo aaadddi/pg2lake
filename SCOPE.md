@@ -1,5 +1,8 @@
 # pg2lake scope (draft, 2026-12-14)
 
+> Changed on 2027-01-02: Parquet is the only file format, with Iceberg and Delta on top
+> ([issue 114](https://github.com/aaadddi/pg2lake/issues/114)). The text below is the earlier plan, with six file formats.
+
 ## What the app is
 Take a Postgres table, **convert** it into several storage formats, **register** each result so engines can find it,
 then **run the same query everywhere**: check that every format returns the same answer as Postgres, and measure

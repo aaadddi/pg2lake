@@ -18,27 +18,26 @@ pg2lake storage --format markdown
 - `query` and `bench` exit 1 on a mismatch.
 - Only a single `SELECT` or `WITH` is accepted. The Postgres session is read-only with a 120 s timeout.
 
-DuckDB and chDB run in-process. Spark is reached over Spark Connect, so its times include a round trip. DuckDB reads ORC and Arrow IPC through pyarrow, so those times partly measure pyarrow.
+DuckDB and chDB run in-process. Spark is reached over Spark Connect, so its times include a round trip.
 
 ## Reference results
 
 TPC-H SF1, median of 5 runs in ms. 10-core arm64 laptop, local SSD, Postgres 17 in Docker, DuckDB 2.0.1, chDB 4.5.1, Spark 4.1.4.
 
-| Query | Postgres | DuckDB, Parquet | DuckDB, Iceberg | DuckDB, Vortex | ClickHouse, Parquet | Spark, Parquet |
-|---|---|---|---|---|---|---|
-| Top 10 customers (join) | 1,215.3 | 18.6 | 20.0 | **14.5** | 38.7 | 347.9 |
-| TPC-H Q1 | 848.9 | 23.1 | 26.1 | **22.5** | 48.9 | 770.8 |
-| Monthly revenue trend | 598.5 | 23.5 | 25.9 | **13.9** | 16.5 | 325.6 |
-| Revenue by ship mode | 344.0 | 12.9 | 14.5 | **4.6** | 22.0 | 290.4 |
-| TPC-H Q6 | 164.0 | 3.9 | 5.2 | **2.0** | 7.9 | 86.3 |
-| Lookup by `l_orderkey` | **0.21** | 9.8 | 10.4 | 5.2 | 8.2 | 85.6 |
+| Query | Postgres | DuckDB, Parquet | DuckDB, Iceberg | ClickHouse, Parquet | Spark, Parquet |
+|---|---|---|---|---|---|
+| Top 10 customers (join) | 1,215.3 | **18.6** | 20.0 | 38.7 | 347.9 |
+| TPC-H Q1 | 848.9 | **23.1** | 26.1 | 48.9 | 770.8 |
+| Monthly revenue trend | 598.5 | 23.5 | 25.9 | **16.5** | 325.6 |
+| Revenue by ship mode | 344.0 | **12.9** | 14.5 | 22.0 | 290.4 |
+| TPC-H Q6 | 164.0 | **3.9** | 5.2 | 7.9 | 86.3 |
+| Lookup by `l_orderkey` | **0.21** | 9.8 | 10.4 | 8.2 | 85.6 |
 
 - On the five scans, DuckDB on Parquet is 25 to 65 times faster than Postgres. With its index, Postgres is about 47 times faster on the lookup.
 - Iceberg adds 1 to 3 ms over plain Parquet at this size.
-- The reader matters as much as the format. On ORC, ClickHouse is 6 times faster than DuckDB for Q6.
 - Spark pays roughly 100 ms per query for planning and the round trip. SF1 is not what it's built for.
 
-This is a small, warm, single-node test with Postgres at default settings. Run `bench` on your own tables before drawing conclusions. [Full report with every pair](https://github.com/aaadddi/pg2lake/blob/main/benchmarks/2026-12-15-tpch-sf1/report.md).
+This is a small, warm, single-node test with Postgres at default settings. Run `bench` on your own tables before drawing conclusions. [Full report](https://github.com/aaadddi/pg2lake/blob/main/benchmarks/2026-12-15-tpch-sf1/report.md).
 
 ## Enabling Spark
 

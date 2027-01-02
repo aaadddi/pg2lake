@@ -27,7 +27,7 @@ Start it with `pg2lake ui`.
 - **Changes:** how much changed, over time and per table. Click through to each change: its time, old and new values, and
   Postgres's own log entry.
 - **Query:** run the same SQL on Postgres and on every engine (DuckDB, ClickHouse via chDB, Spark in Docker) × converted copy
-  (Iceberg, Delta, Parquet, ORC, Avro, Vortex, Lance, Arrow IPC). Pick engines and formats; pairs an engine can't
+  (Iceberg, Delta, Parquet). Pick engines and formats; pairs an engine can't
   read, and formats the table was never copied to, are listed under **Can't run**. Each target runs once as a separate first run, then N timed runs give median, min and p95.
   Every result is compared with Postgres. A table and a chart (median bar, one dot per run, log scale) show the
   timings, and you can view any target's result rows.
@@ -36,11 +36,11 @@ Start it with `pg2lake ui`.
 - **Benchmark:** every example query on every engine × format, or open a saved run. A heatmap shows each pair's median
   against Postgres. Also shown: the fastest pair per query and a format × engine table per query. Downloads:
   `report.md`, `queries.csv`, `storage.csv`, `benchmark.json`.
-- **Convert:** convert Postgres tables into any formats from the UI. For one table, see each format's rows, data
+- **Convert:** convert Postgres tables to Parquet from the UI. For one table, see the copy's rows, data
   files, size, metadata files and size, write time and size compared with Postgres, with charts.
 - **Verify:** the source, where each copy is, whether each table's copies were identical when last checked, what was wrong, and every earlier check. To check
   again, choose the copies: those on this computer are chosen at first, and those in S3 only if there are no others.
-- The **Convert** page also has a **Table formats** section: Iceberg, Delta and Lance state for the table
+- The **Convert** page also has a **Table formats** section: Iceberg and Delta state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
   Register / Re-register buttons.
 - **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button

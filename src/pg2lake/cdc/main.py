@@ -172,7 +172,7 @@ class CDC:
         workspace = self.settings.warehouse
         new = self.name != workspaces.MAIN and not workspace.exists()
         try:
-            return self._init(tables, format, destination, folder, every_s, retention_s, history_s, target_file_size, replace, log_limit,
+            rows = self._init(tables, format, destination, folder, every_s, retention_s, history_s, target_file_size, replace, log_limit,
                               copy_again_s, watch_sessions_s, publication)
         except state.Busy:
             raise
@@ -180,6 +180,15 @@ class CDC:
             if new and state.load(workspace) is None and not list_tables(self.settings):          # nothing came of it, so it shouldn't be listed anywhere
                 shutil.rmtree(workspace, ignore_errors=True)
             raise
+        self._clean_s3(folder)
+        return rows
+
+    def _clean_s3(self, folder: str) -> None:
+        """The user chose a folder in S3: a moment to delete the project's old copies there, in formats pg2lake no longer has."""
+        from ..copies import dropped
+
+        if is_s3(folder.strip()):
+            dropped.clean_s3(self.settings)
 
     def start_over(self) -> dict[str, int]:
         """Copy all tables again with the same settings, and go on from there: for when the copies can't be continued. Reads the
@@ -771,7 +780,9 @@ class CDC:
         from . import move
 
         with _explained(self.settings.warehouse):
-            return move.move(self.settings, folder, every_s, delete_old, on_progress)
+            moved = move.move(self.settings, folder, every_s, delete_old, on_progress)
+        self._clean_s3(folder)
+        return moved
 
     def move_preview(self, folder: str, every_s: float | None = None):
         """What move() would copy: source, folder, every_s, files, bytes. An error if it can't be moved there."""

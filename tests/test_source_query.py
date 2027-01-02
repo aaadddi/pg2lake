@@ -77,7 +77,8 @@ def shop(request, tmp_path):
 
 def test_every_type_is_the_same_in_a_copy(shop):
     lake, _ = shop
-    lake.convert(["Odd one"], formats=["parquet", "orc"])
+    lake.convert(["Odd one"])
+    lake.register(["Odd one"], "delta")
     s, duck = lake.settings, DuckDBEngine(lake.settings)
     columns = sources.table_schema(s, "Odd one")
     assert [c.name for c in columns if c.key] == ["id"] and not columns[0].nullable and columns[1].nullable
@@ -85,7 +86,7 @@ def test_every_type_is_the_same_in_a_copy(shop):
     assert "ORDER BY id" in starter
     table = source_query.quote(s, "Odd one")
     for sql in [starter, *(f"SELECT {source_query.quote(s, c.name)} FROM {table}" for c in columns)]:
-        source, *others = source_query.run_places(s, duck, sql, ["parquet", SOURCE, "orc"], runs=1)
+        source, *others = source_query.run_places(s, duck, sql, ["parquet", SOURCE, "delta"], runs=1)
         assert source.place == SOURCE and source.result.error is None, source.result.error
         assert [(r.same, r.result.error) for r in others] == [(True, None)] * 2, (sql, [r.note for r in others])
     duck.close()

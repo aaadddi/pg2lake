@@ -54,7 +54,7 @@ def lake(tmp_path_factory):
 def test_every_copy_matches(lake):
     res = lake.verify(engines=["duckdb", "clickhouse"])
     assert [r for r in res if not r["ok"]] == []
-    assert len(res) == 8 + 5
+    assert len(res) == 3 + 2
 
 
 @pytest.mark.parametrize("password", ["p@ss/w:rd?#", "sp ace", "quo'te", 'dq"x', "back\\slash", "a=b", "p%40", "é ñ"])
@@ -93,8 +93,8 @@ def test_unsigned_integers_keep_their_largest_values(lake, tmp_path):
             other.convert("uns", "all")
             other.register("uns")
             res = other.verify("uns", engines=["duckdb", "clickhouse"])
-            assert len(res) == 8 + 5 and [r for r in res if not r["ok"]] == []
-            for target in ("iceberg", "delta", "orc", "avro"):
+            assert len(res) == 3 + 2 and [r for r in res if not r["ok"]] == []
+            for target in ("iceberg", "delta", "parquet"):
                 row = other.sql("SELECT a, b, c, d, e FROM uns WHERE id = 3", target)[0]
                 assert [int(v) for v in row.values()] == [255, 65535, 16777215, 4294967295, 18446744073709551615]
             notes = catalog.current(other.settings.warehouse, "uns", "parquet")[0].options["conversions"]
@@ -112,7 +112,7 @@ def test_values_duckdb_would_change_by_default(tmp_path):
             other.convert("odd", "all")
             other.register("odd")
             res = other.verify("odd", engines=["duckdb", "clickhouse"])
-            assert len(res) == 8 + 5 and [r for r in res if not r["ok"]] == []
+            assert len(res) == 3 + 2 and [r for r in res if not r["ok"]] == []
             first, second = other.sql("SELECT * FROM odd ORDER BY id")
         assert (first["flag"], second["flag"], first["small"], second["small"]) == (5, 0, -128, 127)
         assert first["flag"] is not True                              # TINYINT(1) isn't only true and false

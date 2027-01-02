@@ -31,12 +31,6 @@ def last_folder(settings: Settings) -> Path | str:
     return folder if folder and not s3.is_s3(folder) else settings.out_dir
 
 
-def formats_for(folder: str, chosen: list[str]) -> tuple[list[str], list[str]]:
-    """(formats that can go to this folder, formats that can't)."""
-    cannot = s3_copies.UNREADABLE if s3.is_s3(folder.strip()) else {}
-    return [f for f in chosen if f not in cannot], [f for f in chosen if f in cannot]
-
-
 def location(folder: Path | str, fmt: str, table: str) -> Path | str:
     """Where one copy goes."""
     return s3_copies.location(folder, fmt, table) if s3.is_s3(folder) else formats.location(folder, fmt, table)
