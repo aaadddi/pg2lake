@@ -4,7 +4,7 @@
   convert.py      convert, register, sync
   verify.py       verify, checks
   overview.py     catalog, storage, tables
-  doctor.py       doctor
+  maintenance.py  maintenance
   query.py        query
   bench.py        bench
   cdc.py          cdc: its options

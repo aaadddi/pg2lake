@@ -1,4 +1,4 @@
-"""Table doctor: a 0-100 health score for an Iceberg table, plus what to do about it.
+"""Table health: a 0-100 health score for an Iceberg table, plus what to do about it.
 
 Everything here reads Iceberg *metadata* only (manifests, snapshots, per-file
 column bounds); no data files are opened.
@@ -164,7 +164,7 @@ class Check:
 
 @dataclass
 class Report:
-    """The doctor's verdict on one table: score 0-100, every check, and overview numbers."""
+    """The verdict on one table: score 0-100, every check, and overview numbers."""
     table: str
     score: int
     checks: list[Check]
@@ -178,7 +178,7 @@ class Report:
         return [c.recommendation for c in ranked]
 
     def to_dict(self) -> dict:
-        """JSON-ready dict (for `pg2lake doctor --json`), with each check's status and the recommendations."""
+        """JSON-ready dict (for `pg2lake maintenance --json`), with each check's status and the recommendations."""
         d = asdict(self)
         for c, cd in zip(self.checks, d["checks"]):
             cd["status"] = c.status

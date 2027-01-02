@@ -40,7 +40,7 @@ from ..connection.config import Settings, redact, source_id
 from ..connection.connections import connection_id
 from ..copies.catalog import is_s3
 from ..copies.lakehouse import list_tables
-from ..doctor.health import parse_size
+from ..maintenance.health import parse_size
 from ..formatting import duration_label, local_time
 from ..sources import LABELS, logs
 from ..sources import list_tables as source_tables
@@ -903,7 +903,7 @@ class CDC:
                     self.logger.warning("%s. Will retry; until then %s", e, "the changes are kept on this computer" if saving
                                         else f"{name} keeps its log")
                     result = e
-                except state.Busy as e:                   # a manual snapshot, or doctor --apply
+                except state.Busy as e:                   # a manual snapshot, or maintenance --apply
                     self.logger.warning("%s", e)
                     result, wait_s = e, BUSY_RETRY_S
                 except Exception as e:

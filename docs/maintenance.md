@@ -1,8 +1,9 @@
-# The doctor
+# Table maintenance
 
-A health score for Iceberg tables, and what `--apply` changes.
+A health score for Iceberg tables, and what `--apply` changes. It was called "the doctor" before: `pg2lake doctor` and
+`lake.doctor()` still work until the first release on PyPI, with a note.
 
-`pg2lake doctor` reads only Iceberg metadata (manifests, snapshots, per-file min/max) and scores six things. The weights add up to 100:
+`pg2lake maintenance` reads only Iceberg metadata (manifests, snapshots, per-file min/max) and scores six things. The weights add up to 100:
 
 | Check | Weight | What it measures |
 |---|---|---|
@@ -29,7 +30,7 @@ and with one file per month there are none. Files that are small only because th
 
 ## Fixing it: `--apply`
 
-`pg2lake doctor TABLE --dry-run` prints the plan; `--apply` runs it (`doctor/maintenance.py`):
+`pg2lake maintenance TABLE --dry-run` prints the plan; `--apply` runs it (`maintenance/repair.py`):
 
 1. **Rewrite** (when small files, deletes, sort, partitioning or manifests need it): read the current snapshot with
    deletes applied, sort it, and write it back near the target file size. In the same Iceberg transaction, it sets

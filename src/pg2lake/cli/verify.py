@@ -17,7 +17,7 @@ def cmd_verify(args) -> None:
     from ..connection.config import describe
     from ..copies import lakehouse
     from ..copies.details import locations
-    from ..doctor.health import parse_duration
+    from ..maintenance.health import parse_duration
     from ..query.runner import all_keys, split_key, target_label, verify_all
     from ..verify.rowcheck import OUTDATED, WAITING
 

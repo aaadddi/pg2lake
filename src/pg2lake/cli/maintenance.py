@@ -1,19 +1,23 @@
-"""`pg2lake doctor`: the health of Iceberg tables, and fixing it."""
+"""`pg2lake maintenance`: the health of Iceberg tables, and fixing it."""
 
 import sys
 
 from ..formatting import human
 from .common import get_settings
 
+OLD_NAME = "doctor"          # still works until the first release on PyPI
 
-def cmd_doctor(args) -> None:
-    """`pg2lake doctor`: health score and recommendations for each Iceberg table (text or --json)."""
+
+def cmd_maintenance(args) -> None:
+    """`pg2lake maintenance`: health score and recommendations for each Iceberg table (text or --json)."""
     import json
 
     from ..connection import workspaces
     from ..copies import lakehouse
-    from ..doctor import health
+    from ..maintenance import health
 
+    if args.command == OLD_NAME:                          # stderr, so that --json stays valid
+        print(f"note: `pg2lake {OLD_NAME}` is now `pg2lake maintenance`; the old name will be removed", file=sys.stderr)
     s = get_settings()
     everywhere = [(workspaces.of_target(s, target), table) for target, table, _ in lakehouse.every_version(s)
                   if args.replication in (None, workspaces.name_of(workspaces.of_target(s, target)))]
@@ -52,20 +56,20 @@ def cmd_doctor(args) -> None:
             for i, rec in enumerate(r.recommendations, 1):
                 print(f"    {i}. {rec}")
         if args.apply or args.dry_run:
-            _doctor_apply(workspace, r, args)
+            _apply(workspace, r, args)
         print()
 
 
-def _doctor_apply(s, report, args) -> None:
+def _apply(s, report, args) -> None:
     """--dry-run: print the plan. --apply: run it, then print before → after and the proof."""
     from ..copies import lakehouse
-    from ..doctor import health, maintenance
+    from ..maintenance import health, repair
 
     tbl = lakehouse.open_table(s, report.table)
     facts = health.gather(tbl, name=report.table)
     retention = health.parse_duration(args.retention)
     small = health.parse_size(args.small_file_size)
-    actions = maintenance.plan(facts, report, retention_s=retention, small_file_size=small,
+    actions = repair.plan(facts, report, retention_s=retention, small_file_size=small,
                                target_file_size=health.parse_size(args.target_file_size)
                                if args.target_file_size else None)
     if not actions:
@@ -76,7 +80,7 @@ def _doctor_apply(s, report, args) -> None:
         print(f"    - {a.title}  (because: {a.reason})")
     if args.dry_run:
         return
-    res = maintenance.apply(s, report.table, actions, small_file_size=small, retention_s=retention,
+    res = repair.apply(s, report.table, actions, small_file_size=small, retention_s=retention,
                             sort_key=args.sort_key)
     b, a = res.before, res.after
 
@@ -104,8 +108,9 @@ def _doctor_apply(s, report, args) -> None:
 
 
 def add_commands(sub) -> None:
-    """Add `doctor` to the parser."""
-    p = sub.add_parser("doctor", help="health score (0-100) and recommended fixes for lakehouse tables")
+    """Add `maintenance`, and its old name `doctor`, to the parser."""
+    p = sub.add_parser("maintenance", aliases=[OLD_NAME],
+                       help=f"health score (0-100) and recommended fixes for lakehouse tables (`{OLD_NAME}` is its old name)")
     p.add_argument("tables", nargs="*", help="default: all lakehouse tables")
     p.add_argument("--replication", metavar="NAME", help="only the tables of this replication (default: all)")
     p.add_argument("--sort-key", metavar="COLUMN", help="column to judge clustering on (default: sort order, else partition column)")
@@ -117,4 +122,4 @@ def add_commands(sub) -> None:
                    help="fix it: rewrite (compact, repartition, sort), expire snapshots, remove orphans; "
                         "data verified identical, else rolled back")
     p.add_argument("--target-file-size", help="file size for the rewrite (default: the table's, 256MB)")
-    p.set_defaults(func=cmd_doctor)
+    p.set_defaults(func=cmd_maintenance)

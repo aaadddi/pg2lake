@@ -10,7 +10,7 @@ from .. import sources
 from ..cdc import CDC, change_log, history, move_record, replications, state
 from ..connection import workspaces
 from ..connection.config import Settings
-from ..doctor.health import parse_duration, parse_size
+from ..maintenance.health import parse_duration, parse_size
 from ..formatting import counted, duration_label, human, local_time
 from ..sources import logs
 

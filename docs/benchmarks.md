@@ -93,4 +93,4 @@ From a test run on a small Linux VM (2 cores), Postgres 16 with default settings
 | Top 10 customers (join) | 107 ms | 12 ms |
 | Point lookup by `l_orderkey` (indexed) | 0.2 ms | 18 ms |
 
-The point lookup is the honest counterpoint: Postgres is built for it. Partitioning 600k rows by month also produced 84 files of under 1 MB each, which is exactly the small-files problem the doctor detects. For this table size, `--transform year` is the better choice.
+The point lookup is the honest counterpoint: Postgres is built for it. Partitioning 600k rows by month also produced 84 files of under 1 MB each, which is exactly the small-files problem table maintenance detects. For this table size, `--transform year` is the better choice.

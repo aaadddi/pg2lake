@@ -15,7 +15,7 @@ from test_early_errors import parquet_copy, settings  # noqa: F401
 import pg2lake
 from pg2lake.connection.duck import connect
 from pg2lake.copies import date_limits, details, lakehouse, tableformats
-from pg2lake.doctor import health, maintenance
+from pg2lake.maintenance import health, repair
 from pg2lake.query.compare import run_lakehouse
 from pg2lake.query.engines import DuckDBEngine
 from pg2lake.sources import query as source_query
@@ -99,14 +99,14 @@ def test_partitioned_by_such_a_column(settings):  # noqa: F811
 
 
 @pytest.mark.parametrize("column_type", TYPES)
-def test_the_doctor_keeps_every_date(settings, column_type):  # noqa: F811
+def test_a_rewrite_keeps_every_date(settings, column_type):  # noqa: F811
     """A rewrite, checked by the fingerprint before and after it. Its settings for these dates don't stay in the table."""
     parquet_copy(settings, rows_sql(column_type))
     tableformats.register(settings, "t", "iceberg")
     con, _ = lakehouse.connect_all(settings)
     want = texts(con, "iceberg.t")
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 1024**2, "sort_by": "v"})
-    done = maintenance.apply(settings, "t", [rewrite])
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 1024**2, "sort_by": "v"})
+    done = repair.apply(settings, "t", [rewrite])
     assert done.verified and not done.rolled_back, done.verify_message
     con, _ = lakehouse.connect_all(settings)
     assert texts(con, "iceberg.t") == want

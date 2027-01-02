@@ -70,7 +70,7 @@ def iceberg_metadata(tbl) -> tuple[int, int, int]:
 
     Counts only what the table references (iceberg_metadata_refs). Any other file in the
     metadata folder is an orphan: for example the manifests of expired snapshots, until
-    `pg2lake doctor --apply` removes them.
+    `pg2lake maintenance --apply` removes them.
     """
     paths = iceberg_metadata_refs(tbl)
     there = iceberg_files.listing(tbl.metadata_location.rpartition("/")[0])
@@ -134,7 +134,7 @@ def register_again(settings: Settings, table: str, table_format: str) -> catalog
 
 
 def repaired_table(settings: Settings, table: str):
-    """The Iceberg table, if it was made from the current Parquet copy and has been rewritten since, as the doctor does. Else
+    """The Iceberg table, if it was made from the current Parquet copy and has been rewritten since, as table maintenance does. Else
     None. Its files are then its own, and registering again would throw them away."""
     try:
         tbl = _registered_iceberg(settings, table)
@@ -175,7 +175,7 @@ def _keep(settings: Settings, table: str) -> catalog.Registration | None:
 def register(settings: Settings, table: str, table_format: str, replace: bool = False) -> catalog.Registration:
     """Register the latest Parquet copy of `table` as `table_format`, reusing its partitioning.
 
-    An Iceberg table that the doctor repaired and that is still up to date is kept as it is (`kept` in the result), unless
+    An Iceberg table that table maintenance repaired and that is still up to date is kept as it is (`kept` in the result), unless
     `replace` asks to go back to the files of the Parquet copy.
     """
     if table_format not in REGISTRABLE:
@@ -358,5 +358,5 @@ def _status(settings: Settings, table: str, table_format: str) -> Status:
         s.register_seconds = reg.register_seconds if reg else None
         s.detail = f"{len(files)} data files, {s.versions} snapshot(s)/version(s)"
         if orphans:
-            s.detail += f"; {orphans} unreferenced metadata files (doctor --apply removes them)"
+            s.detail += f"; {orphans} unreferenced metadata files (maintenance --apply removes them)"
     return s

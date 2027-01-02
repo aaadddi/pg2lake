@@ -66,7 +66,7 @@ def rows(settings: Settings, pg_sizes: dict[str, int] | None = None, ask_s3: boo
                 "write_seconds": round(st.register_seconds, 3) if st.register_seconds is not None else None,
                 "smaller_than_postgres": _ratio(pg_bytes, st.data_bytes),
                 "options": ("same files as Parquet; write time = register time" if st.shares_parquet
-                            else "its own files (rewritten by doctor --apply)"),
+                            else "its own files (rewritten by maintenance --apply)"),
                 "shares_parquet_files": st.shares_parquet, "postgres_bytes": pg_bytes,
             })
     for workspace in workspaces.every(settings).values():

@@ -21,7 +21,7 @@ from ...cdc.batch import LoggedChange
 from ...connection import workspaces
 from ...connection.config import DEFAULT_KIND, Settings, redact
 from ...copies.catalog import is_s3
-from ...doctor.health import parse_size
+from ...maintenance.health import parse_size
 from ...formatting import counted, duration_label, human, local_time, shorten, time_ago
 from ...query.runner import target_label
 from ...sources import logs

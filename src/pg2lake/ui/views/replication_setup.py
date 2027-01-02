@@ -12,7 +12,7 @@ from ...cdc.destination import check_unused, prepare, resolve_folder
 from ...cdc.main import DESTINATIONS
 from ...connection import workspaces
 from ...connection.config import Settings, redact
-from ...doctor.health import parse_duration, parse_size
+from ...maintenance.health import parse_duration, parse_size
 from ...formatting import counted
 from ...sources import LABELS, logs
 from ...sources.changes import TABLES, Check

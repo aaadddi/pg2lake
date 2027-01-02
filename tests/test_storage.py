@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from pg2lake.copies import catalog, disk_use, formats
-from pg2lake.doctor import maintenance
+from pg2lake.maintenance import repair
 
 from lake_fixture import build_lake
 
@@ -32,11 +32,11 @@ def test_report_matches_the_disk(lake):
 
 def test_iceberg_after_a_rewrite_counts_its_own_files(lake):
     from pg2lake.copies.details import lakehouse
-    from pg2lake.doctor import health
+    from pg2lake.maintenance import health
 
     tbl = lakehouse.get_catalog(lake).load_table((lake.namespace, "t"))
     f = health.gather(tbl, name="t")
-    maintenance.apply(lake, "t", maintenance.plan(f, health.diagnose(f)))
+    repair.apply(lake, "t", repair.plan(f, health.diagnose(f)))
     ice = next(r for r in disk_use.report(lake, "t") if r["format"] == "iceberg")
     own = list((lake.warehouse / "public" / "t" / "data").rglob("*.parquet"))
     assert not ice["shares_parquet_files"]

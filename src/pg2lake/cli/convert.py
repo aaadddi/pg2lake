@@ -10,7 +10,7 @@ from .verify import cmd_verify
 
 def _layout_args(p: argparse.ArgumentParser) -> None:
     """Add the shared layout options (partitions, sorting, file size) to a subcommand."""
-    p.add_argument("--partition-by", metavar="COLUMN", help="date/time column to partition on, or 'none' (default: the doctor's repaired "
+    p.add_argument("--partition-by", metavar="COLUMN", help="date/time column to partition on, or 'none' (default: the repaired "
                                                           "layout if there is one, else none)")
     p.add_argument(
         "--transform", choices=["year", "month", "day", "identity"],
@@ -95,7 +95,7 @@ def _register(jobs: list[tuple[str, str]], replace: bool = False) -> None:
     for table, tf in jobs:
         r = register(s, table, tf, replace)
         if r.kept:
-            print(f"✓ kept {table} in {TABLE_FORMATS[tf]}: the doctor repaired it, and it is up to date with the Parquet copy")
+            print(f"✓ kept {table} in {TABLE_FORMATS[tf]}: table maintenance repaired it, and it is up to date with the Parquet copy")
             print("   --replace goes back to the Parquet copy's files and deletes the repaired ones")
         else:
             print(f"✓ registered {table} as {TABLE_FORMATS[tf]} in {r.register_seconds:.2f}s (metadata only, no data copied)")
@@ -135,7 +135,7 @@ def add_commands(sub) -> None:
     p.add_argument("tables", nargs="+")
     p.add_argument("--as", dest="as_", default="iceberg", help="iceberg, delta, or all (default iceberg)")
     p.add_argument("--replace", action="store_true",
-                   help="also replace an Iceberg table that the doctor repaired: back to the Parquet copy's files")
+                   help="also replace an Iceberg table that table maintenance repaired: back to the Parquet copy's files")
     p.set_defaults(func=cmd_register)
 
     p = sub.add_parser("sync", help="convert to Parquet + register + verify")

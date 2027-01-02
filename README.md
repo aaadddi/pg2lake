@@ -20,7 +20,7 @@ the copies up to date. Run your analytics on the copy instead of on your product
 | Check that every row of a copy is identical | ✅ | ✅ |
 | Compare disk use per format | ✅ | ✅ |
 | Keep copies in Amazon S3 (not Delta) | ✅ | ✅ |
-| Find and fix badly laid out Iceberg tables (the doctor) | ✅ | ✅ |
+| Find and fix badly laid out Iceberg tables (table maintenance) | ✅ | ✅ |
 | Keep Iceberg copies up to date, on this computer or in S3 | ✅ | ✅ MySQL only |
 | See what changed, row by row, and go back to older snapshots | ✅ | ✅ MySQL only |
 | Time a query on the database and on every copy | ✅ | planned |
@@ -83,11 +83,11 @@ uv run pg2lake sync lineitem --partition-by l_shipdate --transform month
 uv run pg2lake query "SELECT l_shipmode, sum(l_quantity) FROM lineitem GROUP BY 1 ORDER BY 1"
 ```
 
-**3. Let the doctor fix its layout.** A file per month is far too many for this little data, so it scores 60 out of 100.
+**3. Fix its layout with table maintenance.** A file per month is far too many for this little data, so it scores 60 out of 100.
 
 ```bash
-uv run pg2lake doctor lineitem
-uv run pg2lake doctor lineitem --apply
+uv run pg2lake maintenance lineitem
+uv run pg2lake maintenance lineitem --apply
 ```
 
 **4. Change some rows in Postgres, and see the copy follow**
@@ -140,7 +140,7 @@ Postgres wins when you look up single rows, so keep your app on it. [All results
 ## Documentation
 
 [Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Interface](docs/interface.md) · [Formats](docs/formats.md) ·
-[Replication](docs/cdc.md) · [Verification](docs/verification.md) · [Doctor](docs/doctor.md) · [Engines](docs/engines.md)
+[Replication](docs/cdc.md) · [Verification](docs/verification.md) · [Table maintenance](docs/maintenance.md) · [Engines](docs/engines.md)
 
 ## Contribute
 

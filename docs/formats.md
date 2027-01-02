@@ -101,8 +101,8 @@ Its row counts and min/max would then be wrong, and file skipping could return w
 
 Converting to Parquet therefore registers Iceberg and Delta again by itself, if they were registered before
 (`tableformats.registered`). A table is only left `stale` if that failed, or if the new copy is in S3. Replicated tables are
-left alone. `register` keeps an Iceberg table that the doctor repaired, if it is up to date
-([doctor.md](doctor.md#what-happens-to-a-repair-later)).
+left alone. `register` keeps an Iceberg table that table maintenance repaired, if it is up to date
+([maintenance.md](maintenance.md#what-happens-to-a-repair-later)).
 
 Re-registering an Iceberg table drops the old table and deletes its metadata folder. That
 folder holds metadata only: the data files in `out/` are never touched. Otherwise, the

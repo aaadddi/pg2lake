@@ -73,8 +73,8 @@ The CLI mirrors this: `convert`, `register`, `query --runs N --engines ... --for
    Parquet, ORC, Avro, Iceberg, Delta; Arrow IPC, Lance (lance-spark not installed), Vortex not supported.
 6. **Compare tab** and benchmark export; TPC-H SF 1 numbers in the README. ✓ Done: `pg2lake bench` and the Compare tab;
    runs saved in the catalog, exported as report.md / queries.csv / storage.csv / benchmark.json.
-7. Back to the doctor: scoring fix, `--apply` compaction (Iceberg, Delta `optimize`) with before/after numbers.
-   ✓ Done for Iceberg: `pg2lake doctor --dry-run/--apply` and the Doctor tab; data fingerprinted before/after, rolled
+7. Back to table maintenance: scoring fix, `--apply` compaction (Iceberg, Delta `optimize`) with before/after numbers.
+   ✓ Done for Iceberg: `pg2lake maintenance --dry-run/--apply` and the Table maintenance page; data fingerprinted before/after, rolled
    back on any difference. Delta `optimize` left out on purpose: it would rewrite the Parquet folder shared with the
    Parquet and Iceberg targets.
 8. **Library for any Postgres.** ✓ Done: `pg2lake.connect(url, password=...)`, `--url` / `-W` on every command, a

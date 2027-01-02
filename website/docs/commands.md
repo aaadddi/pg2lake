@@ -17,7 +17,7 @@ summary: Commands, options, exit codes and environment variables.
 | `pg2lake storage [TABLE]` | Bytes and file counts per format |
 | `pg2lake query "SQL"` | One query on Postgres and every engine × format |
 | `pg2lake bench` | Every preset query, plus storage; writes a report |
-| `pg2lake doctor [TABLE...]` | Layout score, plan and compaction |
+| `pg2lake maintenance [TABLE...]` | Layout score, plan and compaction |
 | `pg2lake cdc ACTION` | Change data capture, [below](#cdc) |
 | `pg2lake s3 login` | Choose the S3 login: `--profile NAME`, `--browser` or `--access-key`. `s3 status s3://bucket/folder` tests it |
 | `pg2lake ui` | Local web UI. Extra options go to Streamlit |
@@ -45,7 +45,7 @@ Accepted by every command:
 | `--partition-by` | Partition column, or `none` |
 | `--transform` | `year`, `month` (default), `day` or `identity` |
 | `--target-file-size` | Roll to a new file at this size. Default `256MB` |
-| `--replace` | `register` only: also replace an Iceberg table that [`doctor --apply`](doctor.html) repaired |
+| `--replace` | `register` only: also replace an Iceberg table that [`maintenance --apply`](maintenance.html) repaired |
 | `--folder` | Destination root: a full path, or [`s3://bucket/folder`](copy-tables.html#s3). Default `out/` |
 
 ## `query`, `bench`
@@ -58,7 +58,9 @@ Accepted by every command:
 | `--no-warmup` | Skip the separate first run |
 | `--format` | `query` only: `table`, `markdown`, `json` or `csv` |
 
-## `doctor`
+## `maintenance`
+
+Its old name, `doctor`, still works for now.
 
 | Option | Meaning |
 |---|---|

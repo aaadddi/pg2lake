@@ -46,7 +46,7 @@ class State:
 @st.cache_resource(max_entries=1)
 def lake_engines(generation: int, warehouse: str, versions: tuple, _settings):
     """Every installed engine, each with views over every copy it can read. `versions` is only a cache key:
-    views read one table version, so a commit by CDC or the doctor needs new ones."""
+    views read one table version, so a commit by CDC or table maintenance needs new ones."""
     return open_engines(_settings, available())
 
 

@@ -42,13 +42,13 @@ Start it with `pg2lake ui`.
   again, choose the copies: those on this computer are chosen at first, and those in S3 only if there are no others.
 - The **Convert** page also has a **Table formats** section: Iceberg and Delta state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
-  Register / Re-register buttons. For a table the doctor repaired, the button is "Go back to the Parquet files". The form
+  Register / Re-register buttons. For a table that table maintenance repaired, the button is "Go back to the Parquet files". The form
   says when a new copy will keep a repaired layout.
-- **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
+- **Table maintenance:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
   (with a confirmation box), before/after table, earlier fixes, and the file-size histogram.
 
 **S3 is only used when you ask for it.** Opening a page never contacts S3. Copies there are listed as "in S3", and are read
-once you open one, choose it for a query, benchmark or check, or turn on the switch on the Storage and Doctor pages. If S3
+once you open one, choose it for a query, benchmark or check, or turn on the switch on the Storage and Table maintenance pages. If S3
 can't be used then, that copy says why, with the S3 login below it. Everything on this computer keeps working. Replication to
 S3 goes on by its own schedule.
 

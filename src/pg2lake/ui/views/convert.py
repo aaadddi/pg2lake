@@ -114,7 +114,7 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
                     column_config={"register s": st.column_config.NumberColumn(format="%.2f")})
     repaired = repaired_table(settings, table) is not None
     if repaired:
-        st.caption("The doctor repaired the Iceberg table, so it has files of its own. Going back to the Parquet copy's files "
+        st.caption("Table maintenance repaired the Iceberg table, so it has files of its own. Going back to the Parquet copy's files "
                    "deletes those.")
     cols = st.columns(len(["iceberg", "delta"]) + 1)
     for col, tf in zip(cols, ["iceberg", "delta"]):

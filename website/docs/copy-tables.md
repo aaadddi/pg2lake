@@ -40,7 +40,7 @@ Converting to Parquet again replaces the files, often under the same names. Old 
 
 That is why `convert` registers Iceberg and Delta again by itself, if they were registered before. If that fails, the new Parquet copy stays and the command says what went wrong. A copy in S3 can't be registered yet, so the existing tables aren't updated then.
 
-After [`doctor --apply`](doctor.html), the next Parquet copy is written in the repaired layout, unless you give `--partition-by` or `--sort-by`, or the source no longer has those columns. `register` keeps an Iceberg table that was repaired and is up to date; `--replace` goes back to the Parquet files.
+After [`maintenance --apply`](maintenance.html), the next Parquet copy is written in the repaired layout, unless you give `--partition-by` or `--sort-by`, or the source no longer has those columns. `register` keeps an Iceberg table that was repaired and is up to date; `--replace` goes back to the Parquet files.
 
 ## S3
 

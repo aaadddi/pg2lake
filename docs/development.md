@@ -15,7 +15,7 @@ src/pg2lake/
   copies/       source → any format, Iceberg / Delta registration, the catalog, size and files per format
   verify/       row-by-row check of a copy, its fingerprint, saved results
   query/        DuckDB, ClickHouse and Spark; one query everywhere, compared and timed; presets, benchmarks
-  doctor/       table health score, and applying its fixes
+  maintenance/  table health score, and applying its fixes
   cdc/          replication from Postgres's log to Iceberg (docs/cdc.md)
   cli/          the pg2lake command: one file per group of commands
   ui/           the Streamlit interface: app.py (menu), views/ (one file per page), parts/ (shared pieces)

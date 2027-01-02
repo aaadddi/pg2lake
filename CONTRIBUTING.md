@@ -40,7 +40,7 @@ uv run pg2lake ui                               # try your change in the browser
 | Writing a file format, Iceberg or Delta | `src/pg2lake/copies/` |
 | The row-by-row check | `src/pg2lake/verify/` |
 | Replication | `src/pg2lake/cdc/` |
-| The doctor | `src/pg2lake/doctor/` |
+| Table maintenance | `src/pg2lake/maintenance/` |
 | Queries, engines and benchmarks | `src/pg2lake/query/` |
 | The command line | `src/pg2lake/cli/` |
 | The browser interface | `src/pg2lake/ui/` |
