@@ -42,6 +42,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked
       - run: uv run --no-sync pytest
+        timeout-minutes: 15        # less than the job has: when a job runs out of time, GitHub skips the summary too
       - name: Summary
         if: ${{ !cancelled() }}
         env:
@@ -93,6 +94,7 @@ jobs:
         env:
           PG2LAKE_TEST_CDC_S3: ${{ matrix.replicate_to_s3 }}
           PG2LAKE_TEST_NO_SKIPS: ${{ matrix.replicate_to_s3 == '' && '1' || '' }}
+        timeout-minutes: 25        # less than the job has, for the same reason
         run: uv run --no-sync pytest ${{ matrix.tests }}
       - name: Summary
         if: ${{ !cancelled() }}

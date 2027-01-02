@@ -9,6 +9,7 @@ that one says in which file a test is.
 """
 
 import argparse
+import ast
 import html
 import re
 import sys
@@ -18,8 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SLOWEST = 20                    # how many of the slowest tests to list
-FAILURES = 20                   # how many failures to show in full: GitHub refuses a summary above 1 MiB
+FAILURES = 20                   # how many failures to show in full
 FAILURE_CHARACTERS = 6000       # the end of a failure's text is kept, because the error itself is there
+CELL_CHARACTERS = 300           # of a test's name or a message in a table
+LIMIT_BYTES = 1_000_000         # GitHub refuses a summary above 1 MiB
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,16 @@ class Result:
     text: str = ""
 
 
+def skip_reason(message: str, text: str) -> str:
+    """Why a test was skipped. For a whole file, pytest puts that only in the text, as "('path', line, 'Skipped: reason')"."""
+    if message != "collection skipped":
+        return message
+    try:
+        return str(ast.literal_eval(text)[2]).removeprefix("Skipped: ")
+    except (ValueError, SyntaxError, IndexError, TypeError):
+        return text.strip() or message
+
+
 def read(path: Path) -> list[Result]:
     """The results in a JUnit file."""
     results = []
@@ -42,6 +55,8 @@ def read(path: Path) -> list[Result]:
         for tag, name in (("skipped", "skipped"), ("error", "error"), ("failure", "failed")):       # the worst one last
             if (found := case.find(tag)) is not None:
                 outcome, message, text = name, found.get("message", ""), found.text or ""
+                if name == "skipped":
+                    message = skip_reason(message, text)
         file = case.get("file") or case.get("classname") or case.get("name", "")     # a file that can't be imported has no test
         results.append(Result(file, case.get("name", ""), float(case.get("time", 0)), outcome, message, text))
     return results
@@ -56,8 +71,12 @@ def duration(seconds: float) -> str:
 
 
 def cell(text: str) -> str:
-    """Text that can't break the table it is in, or be read as Markdown or HTML."""
-    return f"<code>{html.escape(' '.join(text.split())).replace('|', '&#124;')}</code>"
+    """Text that can't break the table it is in, or be read as Markdown or HTML: every sign that could mean something is
+    written as its number."""
+    text = " ".join(text.split())
+    if len(text) > CELL_CHARACTERS:
+        text = text[:CELL_CHARACTERS] + "..."
+    return "<code>" + re.sub(r"[^\w\s/-]|_", lambda sign: f"&#{ord(sign[0])};", text) + "</code>"
 
 
 def details(title: str, lines: list[str]) -> list[str]:
@@ -70,46 +89,62 @@ def failure(result: Result) -> list[str]:
     text = result.text.strip() or result.message
     if len(text) > FAILURE_CHARACTERS:
         text = "(the beginning is in the log)\n..." + text[-FAILURE_CHARACTERS:]
-    first = next(iter(result.message.splitlines()), "")[:300]
+    first = next(iter(result.message.splitlines()), "")
     # An empty line would end the HTML block, and the rest would be read as Markdown.
     body = re.sub(r"\n(?=\s*\n)", "\n&#8203;", html.escape(text))
     return [f"- {cell(f'{result.file}::{result.name}')} {result.outcome}: {cell(first)}", "",
             f"<details><summary>Show</summary><pre>{body}</pre></details>", ""]
 
 
+def within_limit(parts: list[list[str]]) -> str:
+    """The parts as one text. A part that doesn't fit is left out as a whole, so that no table or block stays open."""
+    kept, size, left_out = [], 0, False
+    for part in parts:
+        text = "\n".join(part) + "\n"
+        if size + len(text.encode()) > LIMIT_BYTES:
+            left_out = True
+            continue
+        kept.append(text)
+        size += len(text.encode())
+    if left_out:
+        kept.append("Some parts are left out, because GitHub limits the size of a summary. The results file of this job, "
+                    "under Artifacts, has everything.\n")
+    return "".join(kept)
+
+
 def summary(title: str, results: list[Result]) -> str:
     """The whole text: numbers first, then failures, then where the time went."""
     count = Counter(r.outcome for r in results)
-    lines = [f"### {title}", "", "| Passed | Failed | Errors | Skipped | Time in tests |", "|---|---|---|---|---|",
-             f"| {count['passed']} | {count['failed']} | {count['error']} | {count['skipped']} "
-             f"| {duration(sum(r.seconds for r in results))} |", ""]
+    parts = [[f"### {title}", "", "| Passed | Failed | Errors | Skipped | Time in tests |", "|---|---|---|---|---|",
+              f"| {count['passed']} | {count['failed']} | {count['error']} | {count['skipped']} "
+              f"| {duration(sum(r.seconds for r in results))} |", ""]]
 
     failures = [r for r in results if r.outcome in ("failed", "error")]
     if failures:
-        lines += ["#### Failures", ""]
-        for result in failures[:FAILURES]:
-            lines += failure(result)
+        parts += [["#### Failures", ""], *(failure(result) for result in failures[:FAILURES])]
         if len(failures) > FAILURES:
-            lines += [f"And {len(failures) - FAILURES} more: see the log.", ""]
+            parts.append([f"And {len(failures) - FAILURES} more: see the log.", ""])
 
-    ran = sorted((r for r in results if r.outcome != "skipped"), key=lambda r: -r.seconds)
-    if ran:
-        lines += details(f"Slowest tests (the first {min(SLOWEST, len(ran))})", [
+    if results:
+        # Skipped tests count too: one can be skipped after its fixtures have worked for a while.
+        slowest = sorted(results, key=lambda r: -r.seconds)[:SLOWEST]
+        parts.append(details(f"Slowest tests (the first {len(slowest)})", [
             "| Time | Test |", "|---|---|",
-            *(f"| {duration(r.seconds)} | {cell(f'{r.file}::{r.name}')} |" for r in ran[:SLOWEST])])
-        files: dict[str, list[float]] = defaultdict(list)
-        for result in ran:
-            files[result.file].append(result.seconds)
-        lines += details("Time per file", [
-            "| Time | Tests | File |", "|---|---|---|",
-            *(f"| {duration(sum(times))} | {len(times)} | {cell(file)} |"
-              for file, times in sorted(files.items(), key=lambda item: -sum(item[1])))])
+            *(f"| {duration(r.seconds)} | {cell(f'{r.file}::{r.name}')} |" for r in slowest)]))
+        files: dict[str, list[Result]] = defaultdict(list)
+        for result in results:
+            files[result.file].append(result)
+        rows = sorted(((sum(r.seconds for r in tests), sum(r.outcome == "skipped" for r in tests), len(tests), file)
+                       for file, tests in files.items()), key=lambda row: -row[0])
+        parts.append(details("Time per file", [
+            "| Time | Run | Skipped | File |", "|---|---|---|---|",
+            *(f"| {duration(seconds)} | {total - skipped} | {skipped} | {cell(file)} |" for seconds, skipped, total, file in rows)]))
 
     reasons = Counter(r.message for r in results if r.outcome == "skipped")
     if reasons:
-        lines += details(f"Skipped: {count['skipped']}", [
-            "| Tests | Reason |", "|---|---|", *(f"| {n} | {cell(reason)} |" for reason, n in reasons.most_common())])
-    return "\n".join(lines) + "\n"
+        parts.append(details(f"Skipped: {count['skipped']}", [
+            "| Tests | Reason |", "|---|---|", *(f"| {n} | {cell(reason)} |" for reason, n in reasons.most_common())]))
+    return within_limit(parts)
 
 
 def main(arguments: list[str] | None = None) -> int:

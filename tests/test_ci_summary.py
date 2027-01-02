@@ -1,5 +1,6 @@
 """scripts/ci_summary.py: the summary of real pytest runs, as GitHub shows it on the page of a run."""
 
+import html
 import os
 import subprocess
 import sys
@@ -28,8 +29,11 @@ def test_fine(): pass
 def test_error(broken): pass
 @pytest.mark.parametrize("v", ["a|b"])
 def test_wrong(v): assert v == "<b>", "first line\\n\\n\\n# not a heading"
-@pytest.mark.skip(reason="needs | a server")
-def test_skipped(): pass
+@pytest.fixture
+def skips_late():
+    time.sleep(0.6)
+    pytest.skip("needs | a server")
+def test_skipped(skips_late): pass
 '''
 
 
@@ -50,10 +54,11 @@ def test_every_outcome(tmp_path, capsys):
     assert script.main([str(tmp_path / "results.xml"), "--title", "examples"]) == 0
     text = capsys.readouterr().out
     assert text.startswith("### examples\n") and "| 2 | 1 | 1 | 1 |" in text
-    assert "OSError: no server" in text and "needs &#124; a server" in text
-    slowest = text[text.index("Slowest tests"):]
-    assert slowest.index("test_slow") < slowest.index("test_fine")        # the time of its fixture counts
-    assert "| 4 | <code>test_examples.py</code> |" in text               # skipped tests take no time
+    assert "OSError: no server" in html.unescape(text) and "needs &#124; a server" in text
+    slowest = html.unescape(text[text.index("Slowest tests"):])           # the time of fixtures counts, also before a skip
+    assert slowest.index("test_skipped") < slowest.index("test_slow") < slowest.index("test_fine")
+    (per_file,) = [line for line in slowest.splitlines() if line.endswith("| <code>test_examples.py</code> |")]
+    assert "| 4 | 1 |" in per_file and float(per_file.split()[1]) >= 0.9
 
 
 def test_a_message_cannot_break_the_page(tmp_path):
@@ -70,8 +75,35 @@ def test_a_file_that_cannot_be_imported(tmp_path):
     assert result.outcome == "error" and "test_examples" in result.file and "nothing_like_this" in result.text
 
 
+def test_a_skipped_file_says_why(tmp_path):
+    """pytest calls every one of them "collection skipped"."""
+    (result,) = script.read(run(tmp_path, "import pytest; pytest.skip('no Spark, it\\'s off', allow_module_level=True)"))
+    assert result.outcome == "skipped" and result.message == "no Spark, it's off"
+    assert script.skip_reason("collection skipped", "another form") == "another form"
+
+
+def test_names_are_not_markdown():
+    """No sign that Markdown could use is left, and a reader sees the name as it is."""
+    name = "test_a[`b` *c* _d_ [e](https://example.invalid) ![f](g) www.example.invalid <b> ~~h~~ \\ |]"
+    written = script.cell(name)
+    assert html.unescape(written) == f"<code>{name}</code>"
+    assert not set("`*_[]()!~\\|.:") & set(written)
+
+
+def test_the_whole_summary_has_a_limit():
+    """Long names and reasons are cut, and what doesn't fit is left out as a whole, with a note."""
+    long = [script.Result(f"f{i}.py", "é[" * 30_000, 1, outcome, "ж|" * 10**6, "<" * 10**5)
+            for i in range(30) for outcome in ("failed", "skipped")]
+    text = script.summary("examples", long)
+    assert len(text.encode()) < 2**20 and "left out" not in text
+    many = [script.Result(f"f{i}.py", "a", 1, "skipped", f"{i} " + "|" * 300) for i in range(3000)]
+    text = script.summary("examples", many)
+    assert len(text.encode()) < 2**20 and "left out" in text and "Skipped: 3000" not in text and "Time per file" in text
+    assert text.count("<details>") == text.count("</details>")
+
+
 def test_many_long_failures():
-    """The end of a long text is kept, and not all failures are shown: GitHub refuses a summary above 1 MiB."""
+    """The end of a long text is kept, and not all failures are shown."""
     result = script.Result("tests/test_a.py", "test_b", 1, "failed", "m" * 10**6, "<" * 10**6 + "the error")
     text = script.summary("examples", [result] * 500)
     assert len(text.encode()) < 2**20 and "the error</pre>" in text and "And 480 more" in text
