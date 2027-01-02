@@ -322,4 +322,5 @@ def test_command_line_and_interface(src, capsys, monkeypatch):  # noqa: F811
     out = capsys.readouterr().out
     assert "keeps the repaired layout: no partitions, sorted by id" in out and "Iceberg and Delta Lake again" in out
     assert states(s) == ["ok", "ok"] and look(s)[2] == ["id"]
-    main(["verify", "t"])                          # ends with an error if a row differs
+    # Ends with an error if a row differs. Not with Spark: where it runs, it can't see the folder of this test.
+    main(["verify", "t", "--engines", "duckdb"])
