@@ -149,9 +149,15 @@ def repaired_table(settings: Settings, table: str):
 
 
 def _keep(settings: Settings, table: str) -> catalog.Registration | None:
-    """The registration of a repaired Iceberg table, with today's numbers; None if there is no such table."""
+    """The registration of a repaired Iceberg table, with today's numbers; None if there is no such table. An error if the
+    Parquet files aren't the recorded ones: a conversion that was killed has replaced them, so the table is out of date, but
+    how the new files are laid out isn't known either."""
     if not (tbl := repaired_table(settings, table)):
         return None
+    conv = _parquet_conversion(settings, table)
+    if formats.measure("parquet", Path(conv.location))["file_sizes"] != conv.file_sizes:
+        raise ValueError(f"The last conversion of {table} was interrupted after it had replaced the Parquet files. Nothing was "
+                         f"registered. Run `pg2lake convert {table}` first.")
     now = status(settings, table, "iceberg")
     return replace_fields(catalog.latest_registration(settings.warehouse, table, "iceberg"), location=tbl.metadata_location,
                           data_files=now.data_files, metadata_files=now.metadata_files, metadata_bytes=now.metadata_bytes,

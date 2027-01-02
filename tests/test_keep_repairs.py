@@ -16,6 +16,7 @@ from test_verify import lake  # noqa: F401  (lake is a fixture)
 from s3_server import URL as S3
 from s3_server import s3_folder
 
+from pg2lake import sources
 from pg2lake.copies import catalog, lakehouse, layout, tableformats
 from pg2lake.copies.export import export_table
 from pg2lake.doctor import health, maintenance
@@ -198,6 +199,33 @@ def test_registering_again_keeps_an_up_to_date_repair(repaired):
 def test_a_damaged_repair_is_not_kept(repaired):
     shutil.rmtree(maintenance._data_dir(iceberg(repaired)))
     assert not tableformats.register(repaired, "t", "iceberg").kept
+    all_rows_match(repaired)
+
+
+def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch):
+    def fail(*_, **__):
+        raise KeyboardInterrupt
+
+    change_source(repaired, "DELETE FROM s.t WHERE id < 500")
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(catalog, "record", fail)                                 # the files are replaced, but nobody noted it
+        export_table(repaired, "t")
+    good = look(repaired)
+    with pytest.raises(ValueError, match="was interrupted"):
+        tableformats.register(repaired, "t", "iceberg")
+    assert look(repaired) == good
+    assert export_table(repaired, "t").registered == ["iceberg", "delta"] and look(repaired)[1:3] == good[1:3]
+    all_rows_match(repaired)
+
+
+def test_the_source_going_away_changes_nothing(repaired, monkeypatch):
+    def fail(*_):
+        raise OSError("connection lost")
+
+    with monkeypatch.context() as m, pytest.raises(OSError):
+        m.setattr(sources, "table_stats", fail)
+        export_table(repaired, "t")
+    assert states(repaired) == ["ok", "ok"] and tableformats.register(repaired, "t", "iceberg").kept
     all_rows_match(repaired)
 
 

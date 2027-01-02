@@ -194,6 +194,8 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
     # Every source attaches as `src`, with its schema (Postgres) or database (MySQL) one level down.
     src = f"src.{_quote(settings.schema)}.{_quote(table)}"
 
+    stats = sources.table_stats(settings, table)      # before writing: after it, nothing may fail until the copy is recorded
+
     # A copy for S3 is made on this computer first: it needs the disk space until it is uploaded.
     with tempfile.TemporaryDirectory(prefix=".s3-", dir=settings.warehouse) as tmp:
         written = formats.location(Path(tmp), fmt, table) if in_s3 else dest
@@ -206,7 +208,6 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
             files, replaced = s3_copies.publish(written, root, fmt, table)
             seconds += time.perf_counter() - start
 
-    stats = sources.table_stats(settings, table)
     catalog.record(settings.warehouse, catalog.Conversion(
         source_table=table, format=fmt, location=str(dest),
         options={"target_file_size": chosen.target_file_size, "sort_by": chosen.sort_by,
