@@ -220,7 +220,8 @@ def _rewrite(tbl, params: dict) -> None:
     elif tbl.spec().fields:
         keys += [tbl.schema().find_column_name(f.source_id) for f in tbl.spec().fields]
     if params.get("sort_by") and params["sort_by"] not in keys:
-        keys.append(params["sort_by"])
+        # First, or the partition's column would scatter it: PyIceberg divides the rows over the partitions itself, in this order.
+        keys.insert(0, params["sort_by"])
     if keys:
         data = data.sort_by([(k, "ascending") for k in keys])
     with tbl.transaction() as tx:
