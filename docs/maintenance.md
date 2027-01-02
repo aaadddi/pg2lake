@@ -44,6 +44,17 @@ back at the old metadata.json and the new files are deleted. The rewrite writes 
 `warehouse/<schema>/<table>/data/`; the Parquet copy in `out/`, which Parquet and Delta also read, is never changed.
 Delta is not rewritten: `optimize` would rewrite that shared folder.
 
+### Which files it merges
+
+The Table maintenance page names them under "Files that can be merged" (`maintenance/mergeable.py`): one row per file with its
+partition, size, rows, and what it is merged with, oldest partition first. Without dates in the partitions, the order is when each file was added.
+
+- The list follows the plan. Small files in the same partition count, and files of different partitions only if the plan makes
+  the partitions coarser. A small file that stays alone in its partition isn't listed.
+- Its number can be higher than in the "Small files" check, which counts only the files that are too many: 36 files that
+  become one are 35 too many.
+- `--apply` rewrites the whole table, not only these files.
+
 ### What happens to a repair later
 
 - **Converting to Parquet again** writes the new copy in the repaired layout: partitions, sort order and file size. Delta shares

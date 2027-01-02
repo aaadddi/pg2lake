@@ -219,6 +219,7 @@ failure there, except in the job that replicates to S3.
 | `test_cdc_s3.py` | replication to a real S3 server: a connection cut at any point loses and repeats nothing, and every table still equals its source (needs `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`) |
 | `test_health.py` | health checks and score on hand-made table facts |
 | `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
+| `test_mergeable.py` | the files listed as mergeable: known answers on hand-made tables, every kind of date partition, and that a real repair merges exactly those |
 | `test_old_names.py` | `pg2lake doctor` and `lake.doctor()`, the names before table maintenance, give the same results and a note |
 
 The engine tests write one small table to every format with `tests/lake_fixture.py`. The

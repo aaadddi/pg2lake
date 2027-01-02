@@ -44,7 +44,7 @@ Start it with `pg2lake ui`.
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
   Register / Re-register buttons. For a table that table maintenance repaired, the button is "Go back to the Parquet files". The form
   says when a new copy will keep a repaired layout.
-- **Table maintenance:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
+- **Table maintenance:** each Iceberg table's health score, checks and recommendations; the files that can be merged, by name; the fix plan and an **Apply** button
   (with a confirmation box), before/after table, earlier fixes, and the file-size histogram.
 
 **S3 is only used when you ask for it.** Opening a page never contacts S3. Copies there are listed as "in S3", and are read
