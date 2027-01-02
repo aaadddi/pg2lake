@@ -4,12 +4,13 @@
   clean_s3(settings)      those in S3, once the user does something there: pg2lake doesn't contact S3 before that
   waiting_in_s3(settings) how many of those are left
 
-Only files that pg2lake wrote are deleted: the catalog has the size of each. If another program has changed a copy, all its
-files stay, and the message says where they are. A copy's records go with it, so each is dealt with once. A copy that can't be
+Only files that pg2lake wrote are deleted: the catalog has the size of each. If a size is different, another program changed the
+copy, and all its files stay, and the message says where they are. A copy's records go with it, so each is dealt with once. A copy that can't be
 reached, such as on a disk that isn't connected, keeps its records and is tried again the next time.
 """
 
 import logging
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,8 +33,8 @@ class Cleaned:
     kept: list[str] = field(default_factory=list)        # folders with files that pg2lake didn't write, or not like this
     problems: list[str] = field(default_factory=list)    # why a copy couldn't be deleted now; it is tried again
 
-    def message(self) -> str:
-        """One or two sentences for the user; empty if there is nothing to say."""
+    def result(self) -> str:
+        """What was deleted and what stays, in one or two sentences; empty if neither. Said once: the records are gone."""
         said = []
         if self.deleted:
             said.append(f"Deleted {counted(self.deleted, 'old copy', 'old copies')} ({human(self.bytes)}) in formats pg2lake no longer has: "
@@ -41,9 +42,13 @@ class Cleaned:
         if self.kept:
             said.append(f"Left in place, because there are files that pg2lake didn't write or that were changed since: {', '.join(self.kept)}. "
                         "pg2lake no longer uses them.")
-        if self.problems:
-            said.append(f"Some old copies couldn't be deleted now, and pg2lake will try again: {'; '.join(dict.fromkeys(self.problems))}.")
         return " ".join(said)
+
+    def message(self) -> str:
+        """The result, and what went wrong; empty if there is nothing to say."""
+        problems = (f"Some old copies couldn't be deleted now, and pg2lake will try again: {'; '.join(dict.fromkeys(self.problems))}."
+                    if self.problems else "")
+        return " ".join(filter(None, [self.result(), problems]))
 
     def tell(self) -> None:
         """Say it on stderr, for the command line and Python."""
@@ -62,7 +67,7 @@ def _ours(c: catalog.Conversion, files: dict[str, int]) -> list[str] | None:
     if c.format == "lance":
         data = [n for n in files if n.startswith("data/") and n.endswith(ending)]
         metadata = [n for n in files if n.split("/")[0] in LANCE_METADATA]
-        if len(metadata) > c.metadata_files:              # a version or an index was added
+        if len(metadata) > c.metadata_files or sum(files[n] for n in metadata) > c.metadata_bytes:    # a version or an index was added
             return None
     else:
         data, metadata = [n for n in files if "/" not in n and n.endswith(ending)], []
@@ -78,9 +83,8 @@ def _all(settings: Settings, in_s3: bool) -> list[catalog.Conversion]:
 
 
 def _folder_away(c: catalog.Conversion) -> bool:
-    """Whether the folder the user chose for it can't be found, such as on a disk that isn't connected."""
-    folder = c.options.get("folder")
-    return bool(folder) and not Path(folder).exists()
+    """Whether the folder that holds <format>/<table> can't be found, such as on a disk that isn't connected."""
+    return not Path(c.location).parents[1].exists()
 
 
 def clean(settings: Settings) -> Cleaned:
@@ -90,6 +94,10 @@ def clean(settings: Settings) -> Cleaned:
         if _folder_away(c):
             continue
         root = Path(c.location)
+        if root.is_symlink():                             # pg2lake makes no links: what it points to isn't ours
+            done.kept.append(c.location)
+            _forget(settings, c, done)
+            continue
         try:
             files = {p.relative_to(root).as_posix(): p.stat().st_size for p in root.rglob("*")
                      if p.is_file() and not p.is_symlink() and p.name != ".DS_Store"} if root.is_dir() else {}
@@ -102,8 +110,16 @@ def clean(settings: Settings) -> Cleaned:
             done.problems.append(f"{root}: {error.strerror or error}")
             continue
         _count(done, c, files, mine)
-        catalog.forget(settings.warehouse, c.format, c.location)
+        _forget(settings, c, done)
     return done
+
+
+def _forget(settings: Settings, c: catalog.Conversion, done: Cleaned) -> None:
+    """Remove a copy's records. If the catalog can't be written, they stay, and the copy is looked at again the next time."""
+    try:
+        catalog.forget(settings.warehouse, c.format, c.location)
+    except sqlite3.Error as error:
+        done.problems.append(f"{settings.warehouse / 'pg2lake.db'}: {error}")
 
 
 def _remove_empty(root: Path) -> None:
@@ -151,6 +167,6 @@ def clean_s3(settings: Settings) -> Cleaned:
                 continue
             raise
         _count(done, c, files, mine)
-        catalog.forget(settings.warehouse, c.format, c.location)
+        _forget(settings, c, done)
     done.tell()
     return done

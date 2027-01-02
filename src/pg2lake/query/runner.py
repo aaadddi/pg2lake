@@ -52,9 +52,10 @@ def format_label(target: str) -> str:
 
 
 def in_order(targets) -> list[str]:
-    """Targets in the order they are shown: Iceberg (the main replication first), Delta, then Parquet."""
+    """Targets in the order they are shown: Iceberg (the main replication first), Delta, Parquet, then the formats that only
+    saved benchmarks still have."""
     iceberg = sorted((t for t in targets if workspaces.is_iceberg(t)), key=lambda t: (t != "iceberg", t))
-    return iceberg + [t for t in ("delta", *FORMATS) if t in targets]
+    return iceberg + [t for t in ("delta", *FORMATS, *DROPPED) if t in targets]
 
 
 def target_label(key: str) -> str:

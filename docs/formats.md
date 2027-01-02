@@ -30,11 +30,11 @@ deletes the ORC, Avro, Vortex, Lance and Arrow IPC copies that earlier ones made
   copies it deleted, and their size.
 - **In S3:** the next time you use S3 with pg2lake, because it doesn't contact S3 before you ask it to. Until then the
   Storage page and `pg2lake tables` say how many are left, and the Storage page has a **Delete now** button.
-- **Only pg2lake's own files:** the catalog holds the size of each. If another program changed a copy, all its files stay. Other files
+- **Only pg2lake's own files:** the catalog holds the size of each. If a file's size has changed, the whole copy stays. A change that keeps the size isn't noticed. Other files
   in the folder always stay. pg2lake says where they are, once.
 - **A copy that can't be reached** is tried again the next time, such as one on a disk that isn't connected.
 
-To keep such a copy, move it to another folder before you open the project with this version.
+To keep such a copy, also one you edited, move it to another folder before you open the project with this version.
 
 ### Keeping copies in another folder
 

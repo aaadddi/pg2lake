@@ -2,12 +2,14 @@
 
 import logging
 import os
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from pg2lake.connection.config import make_settings
 from pg2lake.copies import catalog, dropped, formats, lakehouse
-from pg2lake.query import runner
+from pg2lake.query import benchmark, runner
 from pg2lake.storage import s3
 
 from lake_fixture import build_lake
@@ -40,7 +42,7 @@ def old_copy(s, fmt, folder=None, files=None):
         write(root, inside)
     return catalog.record(s.warehouse, catalog.Conversion(
         source_table="t", format=fmt, location=str(root), options=options, rows=1, data_files=len(data), data_bytes=sum(data),
-        file_sizes=data, metadata_files=len(inside) - len(data), metadata_bytes=0, write_seconds=0.0))
+        file_sizes=data, metadata_files=len(inside) - len(data), metadata_bytes=sum(inside.values()) - sum(data), write_seconds=0.0))
 
 
 def write(root, files):
@@ -67,7 +69,11 @@ def s(tmp_path):
 
 def test_old_copies_go_and_the_others_stay(tmp_path):
     s, _ = build_lake(tmp_path / "out", tmp_path / "warehouse")
-    before = left(s.out_dir), left(s.warehouse / "public")
+    def contents():
+        """Every byte of the copies that must stay."""
+        return {p: p.read_bytes() for folder in (s.out_dir, s.warehouse / "public") for p in folder.rglob("*") if p.is_file()}
+
+    before = contents()
     for fmt in formats.DROPPED:
         old_copy(s, fmt)
     elsewhere = tmp_path / "my disk"
@@ -75,7 +81,7 @@ def test_old_copies_go_and_the_others_stay(tmp_path):
     done = dropped.clean(s)
     assert (done.deleted, done.bytes, done.kept, done.problems) == (6, 328, [], [])
     assert "Deleted 6 old copies" in done.message()
-    assert (left(s.out_dir), left(s.warehouse / "public")) == before and left(elsewhere) == []
+    assert contents() == before and left(elsewhere) == []
     assert sorted(p.name for p in s.out_dir.iterdir()) == ["parquet"]              # no empty folders
     assert not records(s) and [c.format for c in catalog.latest(s.warehouse)] == ["parquet"]
     assert dropped.clean(s).message() == ""                                         # said once
@@ -103,6 +109,13 @@ def test_a_lance_table_with_a_newer_version_stays(s):
     assert dropped.clean(s).kept == [str(root)] and len(left(root)) == 4
 
 
+def test_a_lance_table_with_an_edited_version_stays(s):
+    old_copy(s, "lance")
+    root = s.out_dir / "lance" / "t.lance"
+    write(root, {"_versions/1.manifest": 6})
+    assert dropped.clean(s).kept == [str(root)] and len(left(root)) == 3
+
+
 def test_files_of_others_stay(s):
     old_copy(s, "orc")
     root = s.out_dir / "orc" / "t"
@@ -123,6 +136,15 @@ def test_a_link_is_not_followed(s, tmp_path):
     assert left(tmp_path / "other") == ["part-00000.avro"]
 
 
+def test_a_copy_replaced_by_a_link_is_left_alone(s, tmp_path):
+    c = old_copy(s, "orc")
+    root = s.out_dir / "orc" / "t"
+    root.rename(tmp_path / "other")
+    root.symlink_to(tmp_path / "other")
+    done = dropped.clean(s)
+    assert done.deleted == 0 and done.kept == [c.location] and len(left(tmp_path / "other")) == 2 and root.is_symlink()
+
+
 def test_an_interrupted_clean_up_goes_on(s):
     old_copy(s, "orc")
     (s.out_dir / "orc" / "t" / "part-00000.orc").unlink()
@@ -132,9 +154,11 @@ def test_an_interrupted_clean_up_goes_on(s):
     assert dropped.clean(s).message() == "" and not records(s)
 
 
-def test_a_disk_that_is_away_is_tried_again(s, tmp_path):
-    disk = tmp_path / "disk"
-    old_copy(s, "orc", disk)
+@pytest.mark.parametrize("chosen", [True, False])
+def test_a_disk_that_is_away_is_tried_again(s, tmp_path, chosen):
+    """A folder chosen for the copy, or the project's own out/ (PG2LAKE_OUT)."""
+    disk = tmp_path / "disk" if chosen else s.out_dir
+    old_copy(s, "orc", disk if chosen else None)
     disk.rename(tmp_path / "unplugged")
     assert dropped.clean(s).message() == "" and records(s) == {"orc"}
     (tmp_path / "unplugged").rename(disk)
@@ -153,6 +177,18 @@ def test_what_cannot_be_deleted_is_said_and_tried_again(s):
     finally:
         root.chmod(0o700)
     assert dropped.clean(s).deleted == 1
+
+
+def test_a_catalog_that_cannot_be_written_stops_nothing(s, monkeypatch):
+    old_copy(s, "orc")
+
+    def locked(*_):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+    with monkeypatch.context() as m:
+        m.setattr(catalog, "forget", locked)
+        done = dropped.clean(s)
+    assert done.deleted == 1 and "readonly" in done.message() and records(s) == {"orc"}
+    assert dropped.clean(s).message() == "" and not records(s)
 
 
 @needs_pg
@@ -182,6 +218,8 @@ def test_a_dropped_format_is_refused_with_a_reason(s):
 def test_results_saved_by_earlier_versions_keep_their_names():
     assert [runner.target_label(f) for f in formats.DROPPED] == list(formats.DROPPED.values())
     assert runner.target_label("clickhouse:orc") == "ORC · ClickHouse"
+    rows = [dict(query="q", key=k, format=k, engine="DuckDB", match="yes", median_ms=1.0) for k in ("orc", "parquet")]
+    assert [r[0] for r in benchmark.query_matrix(SimpleNamespace(queries=rows), "q")[1]] == ["Parquet", "ORC"]
 
 
 # ---- in S3
@@ -234,3 +272,18 @@ def test_the_storage_page_deletes_them_now(s, folder):
     assert not at.exception and not at.error and any("Deleted 1 old copy" in i.value for i in at.info)
     assert dropped.waiting_in_s3(s) == 0 and s3.files(folder) == {}
     assert not any("old copy" in c.value for c in at.caption)
+
+
+@needs_pg
+@needs_s3
+def test_the_storage_page_keeps_the_login_after_a_failure(s, folder, monkeypatch):
+    old_copy(s, "orc", folder)
+    at = open_page(s, "storage")
+    with monkeypatch.context() as m:
+        m.setenv("AWS_SECRET_ACCESS_KEY", "wrong-secret")
+        next(b for b in at.button if b.key == "old_in_s3_delete").click().run()
+        for _ in range(2):                                            # also after a later click somewhere
+            assert at.error and any(c.value.startswith("S3 login") for c in at.caption) and not at.exception
+            at.run()
+    next(b for b in at.button if b.key == "old_in_s3_delete").click().run()
+    assert not at.error and dropped.waiting_in_s3(s) == 0

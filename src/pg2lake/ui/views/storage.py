@@ -10,7 +10,7 @@ from ...copies import disk_use, dropped, lakehouse
 from ...copies.catalog import is_s3
 from ...formatting import counted, human
 from ..parts.charts import main_color, series_colors
-from ..parts.s3_login import show_s3_error
+from ..parts.s3_login import s3_login, show_s3_error
 from ..parts.utils import figures, table_with_more
 
 
@@ -24,11 +24,12 @@ def _old_in_s3(settings: Settings) -> None:
     text.caption(f"{counted(left, 'old copy', 'old copies')} in S3, in formats pg2lake no longer has, will be deleted the next time you use S3 here.")
     if button.button("Delete now", key="old_in_s3_delete"):
         done = dropped.clean_s3(settings)
-        if done.problems:
-            show_s3_error(ValueError(done.problems[0]), settings, "storage_old_s3_login")
-            return
-        st.session_state.old_in_s3_said = done.message() or "They were already gone."
+        st.session_state.old_in_s3_said = done.result() or ("" if done.problems else "They were already gone.")
+        st.session_state.old_in_s3_problem = done.problems[0] if done.problems else ""
         st.rerun()
+    if why := st.session_state.get("old_in_s3_problem"):       # kept, or the login below would be gone at its first click
+        st.error(why)
+        s3_login("storage_old_s3_login")
 
 
 def render(settings: Settings) -> None:
