@@ -5,11 +5,13 @@ Iceberg and Delta on the same Parquet files, which is the setup --apply must nev
 """
 
 import duckdb
+import pyarrow.parquet as pq
 import pytest
 
 from pg2lake.copies import lakehouse, tableformats
 from pg2lake.maintenance import health, repair
 from pg2lake.maintenance.health import MB, DataFile, TableFacts, diagnose
+from pg2lake.storage import iceberg_files
 
 from lake_fixture import CHECK, build_lake
 
@@ -38,6 +40,36 @@ def _check(metadata_location):
     con.execute("INSTALL iceberg; LOAD iceberg")
     con.execute(f"CREATE VIEW t AS SELECT * FROM iceberg_scan('{metadata_location.removeprefix('file://')}')")
     return con.execute(CHECK).fetchall()[0]
+
+
+# ---- the order of the rows
+
+def _ordered_by(tbl, column):
+    """Is every data file in order of this column? Files are read one by one, because a scan may mix them."""
+    files = [pq.read_table(iceberg_files.plain(f), columns=[column])[column].to_pylist()
+             for f in tbl.inspect.files()["file_path"].to_pylist()]
+    return all(rows == sorted(rows) for rows in files)
+
+
+@pytest.mark.parametrize("to, files", [("same", 7), (None, 1)])
+def test_a_sort_key_decides_the_order_within_each_partition(lake, to, files):
+    """Also if the table is partitioned by another column, whether the repair keeps those partitions or not. Before, that
+    column came first, which scattered the sort key over the whole file."""
+    s, before = lake
+    params = {"target_file_size": 256 * MB, "sort_by": "id"}
+    if to != "same":
+        params["partition"] = {"column": "day", "from": "year", "to": to}
+    assert repair.apply(s, "t", [repair.Action("rewrite", "", "", params)], sort_key="id").verified
+    tbl = _iceberg(s)
+    assert len(tbl.inspect.files()) == files and _ordered_by(tbl, "id") and not _ordered_by(tbl, "day")
+    assert _check(tbl.metadata_location) == before
+
+
+def test_without_a_sort_key_the_partition_column_decides_the_order(lake):
+    """What a repair did before the change above, and still does."""
+    s, _ = lake
+    repair.apply(s, "t", _plan(s))
+    assert _ordered_by(_iceberg(s), "day") and not _ordered_by(_iceberg(s), "id")
 
 
 # ---- plan (pure)

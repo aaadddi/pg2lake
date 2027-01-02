@@ -105,5 +105,6 @@ given below. The 500 commits only added rows; updates and deletes weren't tried.
 a separate request (S3/GCS, ~10–100 ms of latency per GET) and where a table has thousands of partitions, not 84.
 Two costs are real. First, the files are 17% larger, because PyIceberg's pyarrow writer compresses worse than DuckDB's
 `COPY`. Second, the point lookup slows down, because the rewrite clusters by `l_shipdate` while the lookup filters on
-`l_orderkey`. With `--sort-key l_orderkey`, the rewrite sorts by that column instead. Changing the Parquet row-group
+`l_orderkey`. With `--sort-key l_orderkey`, the rewrite sorts by that column instead, within each partition
+(before 2027-01-02 a partitioned table was still sorted by its partition column first). Changing the Parquet row-group
 size (65k–262k rows) moved these numbers by only a few ms either way.
