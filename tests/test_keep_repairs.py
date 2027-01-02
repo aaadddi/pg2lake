@@ -2,7 +2,9 @@
 
 Every test that refreshes a copy also compares all its rows with the source."""
 
+import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,7 @@ from s3_server import URL as S3
 from s3_server import s3_folder
 
 from pg2lake import sources
-from pg2lake.copies import catalog, lakehouse, layout, tableformats
+from pg2lake.copies import catalog, formats, lakehouse, layout, tableformats
 from pg2lake.copies.export import export_table
 from pg2lake.doctor import health, maintenance
 from pg2lake.verify.rowcheck import MATCHED
@@ -202,7 +204,8 @@ def test_a_damaged_repair_is_not_kept(repaired):
     all_rows_match(repaired)
 
 
-def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch):
+@pytest.mark.parametrize("same_sizes", [False, True])
+def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch, same_sizes):
     def fail(*_, **__):
         raise KeyboardInterrupt
 
@@ -210,6 +213,10 @@ def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch
     with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
         m.setattr(catalog, "record", fail)                                 # the files are replaced, but nobody noted it
         export_table(repaired, "t")
+    if same_sizes:                                                         # as if the new files were just as big
+        sizes = formats.measure("parquet", repaired.out_dir / "parquet" / "t")["file_sizes"]
+        with sqlite3.connect(repaired.warehouse / "pg2lake.db") as con:
+            con.execute("UPDATE conversions SET file_sizes = ?", (json.dumps(sizes),))
     good = look(repaired)
     with pytest.raises(ValueError, match="was interrupted"):
         tableformats.register(repaired, "t", "iceberg")

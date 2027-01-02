@@ -213,6 +213,7 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
         options={"target_file_size": chosen.target_file_size, "sort_by": chosen.sort_by,
                  "partition_by": chosen.partition_by, "transform": chosen.transform if chosen.partition_by else None,
                  **({layout.REPAIRED: True} if chosen.repaired else {}),
+                 **({"written": formats.written(dest)} if fmt == "parquet" and not in_s3 else {}),
                  **({REGISTER_AS: registered} if registered else {}),
                  "conversions": notes, "fingerprint": fingerprint,
                  **({"folder": str(root)} if root != settings.out_dir else {}),

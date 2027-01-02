@@ -155,7 +155,9 @@ def _keep(settings: Settings, table: str) -> catalog.Registration | None:
     if not (tbl := repaired_table(settings, table)):
         return None
     conv = _parquet_conversion(settings, table)
-    if formats.measure("parquet", Path(conv.location))["file_sizes"] != conv.file_sizes:
+    place, saved = Path(conv.location), conv.options.get("written")              # not saved before 2027-01-02
+    if (formats.measure("parquet", place)["file_sizes"] != conv.file_sizes
+            or saved is not None and saved != formats.written(place)):
         raise ValueError(f"The last conversion of {table} was interrupted after it had replaced the Parquet files. Nothing was "
                          f"registered. Run `pg2lake convert {table}` first.")
     now = status(settings, table, "iceberg")
