@@ -267,6 +267,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Table ids (2026-12-31): `Pipeline.published` is saved for pg2lake's own publications too, because log messages and copies go by name and two
   tables can swap names. Older plans have none: `log._find_ids` takes them from the publication's entries, which are in the plan's order and
   written by the transaction that made the publication (`xmin`). Tests: the last part of `tests/test_cdc_postgres.py`.
+- Repairs survive a refresh (2027-01-02, K5): `copies/layout.py` `choose` gives a Parquet conversion the repaired layout, read from the Iceberg
+  table (`tableformats.repaired_table`), later from the mark `REPAIRED` in `Conversion.options`. Choosing partitions or sorting replaces it
+  completely. `export_table` registers again what was registered (`registered`, `not_registered`, `left_as_is` in its result): a caller that
+  registers too must skip those. `register` keeps a repaired table (`Registration.kept`) without `replace`. Never act on an Iceberg table
+  because of its name: replication may have made it (`_registered_iceberg`). On S3 the doctor did make queries faster: `docs/doctor.md`.
 - Full disk (2027-01-02, issue 81): `storage/disk_space.py`. The user's decision: wait and retry, never expire a version before its retention, and
   leave 100 MB (`KEEP_FREE`), because clean-up writes metadata first. `CDC._make_room` runs before `collecting()`: MySQL's collector stops below 5 GB, and
   only the run can make room. `DiskFull` is retried like `S3Unavailable`. What writes much asks `disk_space.check` first. A lock must work at 0 bytes free

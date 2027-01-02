@@ -59,10 +59,11 @@ The shared Parquet copy is never modified, so Delta tables and plain Parquet rea
 | TPC-H Q6, one year | 5.0 ms | 7.1 ms |
 | Lookup by `l_orderkey` | 6.4 ms | 11.9 ms |
 
-The file-count penalty should matter where each file is a separate request, as on object storage. That hasn't been measured with pg2lake.
+On S3 it did help. With the same rows there, read over a connection of about 4 MB/s, three analytics queries got 2.7 to 4.8 times faster after a repair, and one lookup by a column the table isn't sorted by got 2.3 times slower.
 
 ## Limits
 
 - Iceberg tables in pg2lake's own catalog only. It can't be pointed at an external catalog, and it doesn't check Delta.
 - A rewrite loads the whole table into memory.
-- Registering the table again returns it to the Parquet copy's layout.
+- `register` keeps a repaired table that is up to date. `register --replace` returns it to the Parquet copy's files.
+- The next `convert` to Parquet [keeps the repaired layout](copy-tables.html), but makes a new Iceberg table, without the older versions.

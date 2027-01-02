@@ -41,8 +41,18 @@ Proof and safety: the table is fingerprinted before and after the rewrite (a has
 min/max, text lengths and non-null counts, integers and decimals exact). If anything differs, the catalog is pointed
 back at the old metadata.json and the new files are deleted. The rewrite writes new files to
 `warehouse/<schema>/<table>/data/`; the Parquet copy in `out/`, which Parquet and Delta also read, is never changed.
-Delta is not rewritten: `optimize` would rewrite that shared folder. Re-registering the table goes back to the Parquet
-copy and deletes the rewritten files.
+Delta is not rewritten: `optimize` would rewrite that shared folder.
+
+### What happens to a repair later
+
+- **Converting to Parquet again** writes the new copy in the repaired layout: partitions, sort order and file size. Delta shares
+  those files, so it gets that layout too. Iceberg is then registered over them and no longer needs files of its own.
+  `--partition-by` or `--sort-by` replaces the repaired layout, and the command says so. `--target-file-size` changes only the size.
+  If the source no longer has the columns for it, the default layout is used instead, and the command says why. A copy that goes
+  to S3 isn't registered: Iceberg and Delta can't be made from one there yet.
+- **Registering again** keeps a repaired table that is up to date. `pg2lake register TABLE --replace` goes back to the Parquet
+  copy and deletes the rewritten files.
+- **Older versions of the table end** when it is replaced, by a conversion or by `--replace`: that makes a new Iceberg table.
 
 The table above (TPC-H SF 1 lineitem, exported naively with monthly partitions), on an M-series laptop:
 
@@ -63,6 +73,19 @@ The honest part: on a local SSD, query times **did not improve**. Medians of 5 r
 | TPC-H Q6 (one year) | 5.0 → 7.1 ms | 7.7 → 8.2 ms |
 | Monthly revenue | 24.9 → 26.6 ms | 17.4 → 17.7 ms |
 | Point lookup (`l_orderkey`) | 6.4 → 11.9 ms | 7.6 → 11.8 ms |
+
+**On S3 it did help.** The same rows in Amazon S3, read by DuckDB on a laptop over a connection of about 4 MB/s (2027-01-02,
+medians of 5 runs, a new connection each time):
+
+| Query | 85 monthly files → 8 | 500 files from 500 commits → 4 |
+|---|---|---|
+| TPC-H Q1 (full scan) | 37.0 → 11.2 s, 141 → 41 MB read | 56.3 → 14.1 s, 206 → 52 MB read |
+| TPC-H Q6 (one year) | 6.1 → 2.3 s, 22 → 6 MB | 56.3 → 13.0 s, 206 → 48 MB |
+| Monthly revenue | 37.5 → 9.5 s, 142 → 34 MB | 56.6 → 11.8 s, 206 → 43 MB |
+| Point lookup (`l_orderkey`) | **7.9 → 18.4 s**, 29 → 69 MB | 4.0 → 0.8 s, 3.2 → 1.5 MB |
+
+Nearly all of that time is downloading, so a machine inside AWS should gain less. The point lookup got slower for the reason
+given below. The 500 commits only added rows; updates and deletes weren't tried.
 
 84 files of 1.7 MB cost almost nothing to open from a local disk. The file-count penalty shows up where each file is
 a separate request (S3/GCS, ~10–100 ms of latency per GET) and where a table has thousands of partitions, not 84.

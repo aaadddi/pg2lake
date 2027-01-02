@@ -24,9 +24,11 @@ from ..connection import workspaces
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
 from ..connection.duck import load_extension
+from ..doctor.health import parse_size
 from ..storage import iceberg_files
 from . import date_limits, formats
 from .catalog import is_s3
+from .layout import Layout
 
 # pg2lake's --transform names -> PyIceberg partition transforms (same meaning as export.TRANSFORMS).
 ICEBERG_TRANSFORMS = {
@@ -135,12 +137,14 @@ def register_table(
     transform: str = "month",
     location: Path | str | None = None,
     in_s3: list[str] | None = None,
+    layout: Layout | None = None,
 ) -> RegisterResult:
     """Make an Iceberg table out of existing Parquet files, without rewriting them.
 
     Re-registering replaces the table definition (the Parquet files are untouched). `location` is the
     table's own folder, by default one in the warehouse folder. `in_s3` gives the addresses of files in S3 instead of a
-    `source_dir`; they must all have the same schema.
+    `source_dir`; they must all have the same schema. `layout` is given if the files were written in the layout of the
+    doctor's repair: the table then says so too, as the repaired one did.
     """
     if in_s3 is None:
         first, files = _local_files(settings, table, source_dir)
@@ -163,6 +167,14 @@ def register_table(
                 raise ValueError(f"transform must be one of {', '.join(ICEBERG_TRANSFORMS)}")
             with tbl.update_spec() as spec:
                 spec.add_field(partition_by, ICEBERG_TRANSFORMS[transform](), f"{partition_by}_{transform}")
+
+        if layout:
+            with tbl.transaction() as tx:
+                tx.set_properties({"write.target-file-size-bytes": str(parse_size(layout.target_file_size))})
+                if layout.sort_by:
+                    with tx.update_sort_order() as order:
+                        for column in layout.sort_by:
+                            order.asc(column, IdentityTransform())
 
         # Metadata-only: Iceberg manifests now point at the existing files.
         with formats.storable(table, "Iceberg"):

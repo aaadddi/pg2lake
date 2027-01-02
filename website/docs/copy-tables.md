@@ -36,9 +36,11 @@ Earlier versions also wrote ORC, Avro, Vortex, Lance and Arrow IPC. This version
 | Metadata location | `warehouse/<schema>/<table>/metadata/` | `_delta_log/` in the Parquet folder |
 | Min/max for text columns | yes | no, so string predicates can't skip files |
 
-Converting to Parquet again replaces the files, often under the same names. Old metadata would then describe files that no longer exist, and file skipping could return wrong results. pg2lake compares file sizes and conversion IDs, marks such tables `stale` or `broken`, and leaves them out of queries until you register again.
+Converting to Parquet again replaces the files, often under the same names. Old metadata would then describe files that no longer exist, and file skipping could return wrong results. pg2lake compares file sizes and conversion IDs, marks such tables `stale` or `broken`, and leaves them out of queries.
 
-Re-registering Iceberg also discards a [`doctor --apply`](doctor.html) rewrite.
+That is why `convert` registers Iceberg and Delta again by itself, if they were registered before. If that fails, the new Parquet copy stays and the command says what went wrong. A copy in S3 can't be registered yet, so the existing tables aren't updated then.
+
+After [`doctor --apply`](doctor.html), the next Parquet copy is written in the repaired layout, unless you give `--partition-by` or `--sort-by`, or the source no longer has those columns. `register` keeps an Iceberg table that was repaired and is up to date; `--replace` goes back to the Parquet files.
 
 ## S3
 

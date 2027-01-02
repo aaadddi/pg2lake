@@ -99,6 +99,11 @@ The `stale` state exists because DuckDB's COPY reuses file names (`data_0.parque
 re-convert, the old metadata would point at files with the right names but different contents.
 Its row counts and min/max would then be wrong, and file skipping could return wrong answers.
 
+Converting to Parquet therefore registers Iceberg and Delta again by itself, if they were registered before
+(`tableformats.registered`). A table is only left `stale` if that failed, or if the new copy is in S3. Replicated tables are
+left alone. `register` keeps an Iceberg table that the doctor repaired, if it is up to date
+([doctor.md](doctor.md#what-happens-to-a-repair-later)).
+
 Re-registering an Iceberg table drops the old table and deletes its metadata folder. That
 folder holds metadata only: the data files in `out/` are never touched. Otherwise, the
 dropped table's `00001-*.metadata.json` would sit next to the new one, and engines that pick the

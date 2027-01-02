@@ -42,7 +42,8 @@ Start it with `pg2lake ui`.
   again, choose the copies: those on this computer are chosen at first, and those in S3 only if there are no others.
 - The **Convert** page also has a **Table formats** section: Iceberg and Delta state for the table
   (ok / not registered / stale / broken), data and metadata files, versions, register time, and
-  Register / Re-register buttons.
+  Register / Re-register buttons. For a table the doctor repaired, the button is "Go back to the Parquet files". The form
+  says when a new copy will keep a repaired layout.
 - **Doctor:** each Iceberg table's health score, checks and recommendations; the fix plan and an **Apply** button
   (with a confirmation box), before/after table, earlier fixes, and the file-size histogram.
 

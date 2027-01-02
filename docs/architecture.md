@@ -53,6 +53,7 @@ stay at the top.
 | `storage/s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
 | `copies/disk_use.py` | Disk use and number of files per format, next to Postgres. |
 | `copies/export.py` | Source table → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
+| `copies/layout.py` | The layout a conversion uses: what the user chose, else the doctor's repaired one, else the default. |
 | `copies/formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
 | `copies/catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
 | `copies/lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
@@ -158,7 +159,7 @@ using absolute `file://` paths. Nothing is copied when a table is registered.
 The two main SQLite tables in `warehouse/pg2lake.db` (`source`, `benchmarks` and `maintenance` are the others):
 
 - **conversions**: one row per (table, format) written. It records the location, the layout options
-  (target file size, sort, partitioning), rows, data files and bytes, each file's size, metadata
+  (target file size, sort, partitioning, and whether the layout comes from a repair), rows, data files and bytes, each file's size, metadata
   files and bytes, write seconds, and the Postgres size at the time. Old rows are kept, so history
   survives re-conversion. The *current* copy is the latest row whose folder still exists.
 - **registrations**: one row per Iceberg or Delta registration. It records the id of the Parquet

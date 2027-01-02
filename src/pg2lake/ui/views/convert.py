@@ -93,9 +93,9 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
                 tooltip=["format", alt.Tooltip("write s:Q", format=",.1f")]).properties(height=260), width="stretch")
 
     st.subheader("Table formats")
-    st.caption("Iceberg and Delta use the Parquet copy's files: registering copies no data. Register again after "
-               "converting to Parquet again.")
-    from ...copies.tableformats import TABLE_FORMATS, register, status
+    st.caption("Iceberg and Delta use the Parquet copy's files: registering copies no data. Converting to Parquet "
+               "again registers them again.")
+    from ...copies.tableformats import TABLE_FORMATS, register, repaired_table, status
 
     has_parquet = any(c.source_table == table and c.format == "parquet" for c in conversions)
     tf_rows, statuses = [], {}
@@ -112,14 +112,19 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
     tdf["register s"] = pd.to_numeric(tdf["register s"])  # None → blank
     table_with_more(tdf, ["table format", "state", "data files", "versions"], key="table_format_columns",
                     column_config={"register s": st.column_config.NumberColumn(format="%.2f")})
+    repaired = repaired_table(settings, table) is not None
+    if repaired:
+        st.caption("The doctor repaired the Iceberg table, so it has files of its own. Going back to the Parquet copy's files "
+                   "deletes those.")
     cols = st.columns(len(["iceberg", "delta"]) + 1)
     for col, tf in zip(cols, ["iceberg", "delta"]):
         verb = "Register" if statuses[tf].state == "not registered" else "Re-register"
-        if col.button(f"{verb} as {TABLE_FORMATS[tf]}", key=f"reg_{tf}", disabled=not has_parquet,
+        back = repaired and tf == "iceberg"
+        if col.button("Go back to the Parquet files" if back else f"{verb} as {TABLE_FORMATS[tf]}", key=f"reg_{tf}", disabled=not has_parquet,
                       help=None if has_parquet else "Convert this table to Parquet first"):
             try:
                 with st.spinner(f"Registering {table} as {TABLE_FORMATS[tf]}…"):
-                    r = register(settings, table, tf)
+                    r = register(settings, table, tf, replace=back)
                 st.toast(f"✓ {table} registered as {TABLE_FORMATS[tf]} in {r.register_seconds:.2f}s")
                 reload_lake()
                 st.rerun()

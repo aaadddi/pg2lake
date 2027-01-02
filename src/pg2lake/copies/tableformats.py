@@ -19,18 +19,21 @@ import os
 import shutil
 import time
 from dataclasses import dataclass
+from dataclasses import replace as replace_fields
 from pathlib import Path
 
 from ..connection.config import Settings
 from ..storage import iceberg_files
 from . import catalog, date_limits, formats
 from .export import PART_COL
+from .layout import REPAIRED, of_conversion
 
 TABLE_FORMATS = {
     "iceberg": "Iceberg",
     "delta": "Delta Lake",
 }
 REGISTRABLE = ["iceberg", "delta"]
+REGISTER_AS = "register_as"        # in Conversion.options: what was to be registered again over that copy
 
 
 def _files_under(path: Path) -> tuple[int, int]:
@@ -83,11 +86,103 @@ def _parquet_conversion(settings: Settings, table: str) -> catalog.Conversion:
     return conv[0]
 
 
-def register(settings: Settings, table: str, table_format: str) -> catalog.Registration:
-    """Register the latest Parquet copy of `table` as `table_format`, reusing its partitioning."""
+def _registered_iceberg(settings: Settings, table: str):
+    """The Iceberg table that `register` made and that is there now, or None. Replication may have replaced it by one of its
+    own, which has CDC_SOURCE or is kept elsewhere. Raises if its metadata can't be read."""
+    from .lakehouse import CDC_SOURCE, get_catalog, versions
+
+    place = dict(versions(settings)).get(table, "")
+    if not place or catalog.is_s3(place) or not catalog.latest_registration(settings.warehouse, table, "iceberg"):
+        return None
+    if not Path(iceberg_files.plain(place)).resolve().is_relative_to(settings.warehouse.resolve()):
+        return None
+    tbl = get_catalog(settings).load_table((settings.namespace, table))
+    return None if CDC_SOURCE in tbl.properties else tbl
+
+
+def registered(settings: Settings, table: str) -> list[str]:
+    """The table formats a new Parquet copy should be registered as: those the earlier copies were, also if that is stale
+    or damaged now, or if registering the last copy failed and left no table behind."""
+    from .lakehouse import versions
+
+    try:
+        iceberg = _registered_iceberg(settings, table) is not None
+    except Exception:                                  # unreadable: register_again says so
+        iceberg = True
+    if not iceberg and table not in dict(versions(settings)):
+        last = catalog.latest(settings.warehouse, table, "parquet")
+        made = catalog.latest_registration(settings.warehouse, table, "iceberg")
+        iceberg = bool(last and "iceberg" in last[0].options.get(REGISTER_AS, []) and made and made.conversion_id != last[0].id)
+    delta = catalog.latest_registration(settings.warehouse, table, "delta") is not None
+    return [name for name, there in (("iceberg", iceberg), ("delta", delta)) if there]
+
+
+def register_again(settings: Settings, table: str, table_format: str) -> catalog.Registration:
+    """register, for a conversion, where nobody asked to replace this table. So an Iceberg table that is there must certainly
+    be one that `register` made: replication's can have older versions that would be lost."""
+    from .lakehouse import versions
+
+    if table_format == "iceberg" and table in dict(versions(settings)):
+        try:
+            ours = _registered_iceberg(settings, table) is not None
+        except Exception as error:
+            raise ValueError(f"its metadata can't be read ({type(error).__name__}), so it was left as it is. "
+                             f"`pg2lake register {table}` replaces it") from error
+        if not ours:
+            raise ValueError(f"it was made by replication, so it was left as it is. `pg2lake register {table}` replaces it")
+    return register(settings, table, table_format)
+
+
+def repaired_table(settings: Settings, table: str):
+    """The Iceberg table, if it was made from the current Parquet copy and has been rewritten since, as the doctor does. Else
+    None. Its files are then its own, and registering again would throw them away."""
+    try:
+        tbl = _registered_iceberg(settings, table)
+    except Exception:                                  # status() says what is wrong with it
+        return None
+    if tbl is None:
+        return None
+    now = status(settings, table, "iceberg")
+    return tbl if now.ok and now.data_files and not now.shares_parquet else None
+
+
+def _files_replaced(conv: catalog.Conversion) -> bool:
+    """Whether the files of a Parquet copy aren't the ones this conversion wrote: one that was killed can have replaced them."""
+    place = Path(conv.location)
+    now, saved = formats.written(place), conv.options.get("written")
+    if saved is None:                                  # recorded before 2027-01-02: always after its files were written
+        replaced = any(t > conv.created_at * 1e9 for t in now)
+    else:
+        replaced = now != saved
+    return replaced or formats.measure("parquet", place)["file_sizes"] != conv.file_sizes
+
+
+def _keep(settings: Settings, table: str) -> catalog.Registration | None:
+    """The registration of a repaired Iceberg table, with today's numbers; None if there is no such table. An error if the
+    Parquet files aren't the recorded ones: a conversion that was killed has replaced them, so the table is out of date, but
+    how the new files are laid out isn't known either."""
+    if not repaired_table(settings, table):
+        return None
+    if _files_replaced(_parquet_conversion(settings, table)):
+        raise ValueError(f"The last conversion of {table} was interrupted after it had replaced the Parquet files. Nothing was "
+                         f"registered. Run `pg2lake convert {table}` first.")
+    now = status(settings, table, "iceberg")
+    return replace_fields(catalog.latest_registration(settings.warehouse, table, "iceberg"), location=now.location,
+                          data_files=now.data_files, metadata_files=now.metadata_files, metadata_bytes=now.metadata_bytes,
+                          kept=True)
+
+
+def register(settings: Settings, table: str, table_format: str, replace: bool = False) -> catalog.Registration:
+    """Register the latest Parquet copy of `table` as `table_format`, reusing its partitioning.
+
+    An Iceberg table that the doctor repaired and that is still up to date is kept as it is (`kept` in the result), unless
+    `replace` asks to go back to the files of the Parquet copy.
+    """
     if table_format not in REGISTRABLE:
         raise ValueError(f"Can register as {', '.join(REGISTRABLE)}; {table_format!r} isn't one")
     conv = _parquet_conversion(settings, table)
+    if table_format == "iceberg" and not replace and (kept := _keep(settings, table)):
+        return kept
     if catalog.is_s3(conv.location):
         raise ValueError(f"The Parquet copy of {table} is in S3. Iceberg and Delta tables can only be made from a copy on "
                          "this computer for now.")
@@ -98,7 +193,8 @@ def register(settings: Settings, table: str, table_format: str) -> catalog.Regis
     if table_format == "iceberg":
         from .lakehouse import register_table
 
-        r = register_table(settings, table, source_dir=root, partition_by=part_by, transform=transform or "month")
+        r = register_table(settings, table, source_dir=root, partition_by=part_by, transform=transform or "month",
+                           layout=of_conversion(conv) if conv.options.get(REPAIRED) else None)
         seconds = time.perf_counter() - start
         location, files, meta_dir = r.metadata_location, r.files, None
         from .lakehouse import get_catalog

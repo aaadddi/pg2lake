@@ -129,11 +129,11 @@ def test_mismatch_rolls_everything_back(lake, monkeypatch):
     assert _check(tbl.metadata_location) == expected
 
 
-def test_register_again_removes_rewritten_files(lake):
+def test_going_back_to_the_parquet_copy_removes_rewritten_files(lake):
     s, expected = lake
     maintenance.apply(s, "t", _plan(s, retention_s=0), retention_s=0)
     data_dir = maintenance._data_dir(_iceberg(s))
     assert any(data_dir.rglob("*.parquet"))
-    tableformats.register(s, "t", "iceberg")                    # back to the Parquet copy, metadata only
+    tableformats.register(s, "t", "iceberg", replace=True)      # back to the Parquet copy, metadata only
     assert not data_dir.exists()
     assert _check(_iceberg(s).metadata_location) == expected

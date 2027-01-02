@@ -141,6 +141,12 @@ def measure(fmt: str, dest: Path) -> dict:
     }
 
 
+def written(dest: Path) -> list[int]:
+    """When each Parquet file of a copy was written, as the disk tells it. Saved with the copy, to notice files that were
+    replaced without being recorded: their sizes can be the same by chance."""
+    return [Path(p).stat().st_mtime_ns for p in parquet_files(dest)]
+
+
 # ---------------------------------------------------------------- reading in DuckDB
 
 def quote(name: str) -> str:

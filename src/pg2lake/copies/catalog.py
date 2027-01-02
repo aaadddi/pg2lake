@@ -217,12 +217,14 @@ class Registration:
     register_seconds: float
     created_at: float = field(default_factory=time.time)
     id: int | None = None
+    kept: bool = False          # not saved: nothing was registered, because the repaired table there is up to date
 
 
 def record_registration(warehouse: Path, r: Registration) -> Registration:
     """Insert a registration, set its id, and return it."""
     d = asdict(r)
     d.pop("id")
+    d.pop("kept")
     with _connect(warehouse) as con:
         con.executescript(REG_SCHEMA)
         r.id = con.execute(

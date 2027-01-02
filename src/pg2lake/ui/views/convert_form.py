@@ -6,9 +6,11 @@ import streamlit as st
 
 from ... import sources
 from ...connection.config import Settings, redact
+from ...copies import layout
 from ...copies.catalog import is_s3
 from ...copies.destination import check_unused, last_folder, resolve
 from ...copies.export import export_table
+from ...copies.tableformats import TABLE_FORMATS
 from ...formatting import counted, human
 from ..parts.folder_picker import folder_input
 from ..parts.s3_login import s3_login
@@ -23,13 +25,29 @@ def render(settings: Settings, source_tables: list[str]) -> bool:
     tables = st.multiselect("Tables", source_tables, default=source_tables[:1])
     folder = _folder(settings, tables)
     left, right = st.columns(2)
-    size = left.text_input("Target file size", "256MB")
+    size = left.text_input("Target file size", "", placeholder="256MB")
     sort_by = right.text_input("Sort by (comma-separated columns, optional)", "")
+    for table in tables:
+        _show_layout(settings, table, size, sort_by)
     ready = bool(tables and folder)
     if not st.button("Convert", type="primary", disabled=not ready, key="convert_start"):
         return False
     _convert(settings, tables, folder, size, sort_by)
     return True
+
+
+def _show_layout(settings: Settings, table: str, size: str, sort_by: str) -> None:
+    """Say what converting does to a repaired layout. A table that can't be read, such as one that was deleted after the
+    page was opened, gets an error and doesn't stop the others."""
+    try:
+        types = dict(sources.columns(settings, table))
+        wanted = layout.sort_columns(sort_by, types)
+        note = layout.choose(settings, table, types, size.strip() or None, sort_by=wanted).note
+    except Exception as error:
+        st.error(f"{table}: {redact(str(error), settings.dsn, settings.kind)}")
+        return
+    if note:
+        st.caption(f"`{table}` {note}.")
 
 
 def _folder(settings: Settings, tables: list[str]) -> Path | str | None:
@@ -59,11 +77,16 @@ def _convert(settings: Settings, tables: list[str], folder: Path | str, size: st
     for i, table in enumerate(tables):
         bar.progress(i / len(tables), text=f"{table} → Parquet…")
         try:
-            columns = {c for c, _ in sources.columns(settings, table)}
-            sort_columns = [c.strip() for c in sort_by.split(",") if c.strip() in columns] or None
-            made = export_table(settings, table, target_file_size=size, sort_by=sort_columns, folder=str(folder))
+            sort_columns = layout.sort_columns(sort_by, dict(sources.columns(settings, table)))
+            made = export_table(settings, table, target_file_size=size.strip() or None, sort_by=sort_columns, folder=str(folder))
             st.write(f"✓ {table} → Parquet: {made.rows:,} rows, {counted(made.files, 'file')}, {human(made.bytes)} "
-                     f"in {made.seconds:.1f}s")
+                     f"in {made.seconds:.1f}s"
+                     + (f". Registered {' and '.join(TABLE_FORMATS[t] for t in made.registered)} again" if made.registered else ""))
+            if made.left_as_is:
+                st.caption(f"{' and '.join(TABLE_FORMATS[t] for t in made.left_as_is)} can't be made from a copy in S3 yet, so "
+                           "they weren't updated.")
+            for table_format, why in made.not_registered.items():
+                st.error(f"{table} couldn't be registered as {TABLE_FORMATS[table_format]} again: {why}")
         except Exception as error:
             st.error(f"{table} → Parquet: {redact(str(error), settings.dsn, settings.kind)}")
     bar.empty()
