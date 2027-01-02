@@ -4,6 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 
+import parts
 import pytest
 
 # The tests must never pick up the pg2lake.toml of whoever runs them: it points at a real database.
@@ -11,6 +12,26 @@ _NO_SETTINGS = Path(tempfile.mkdtemp(prefix="pg2lake-tests-")) / "empty.toml"
 _NO_SETTINGS.touch()
 os.environ["PG2LAKE_CONFIG"] = str(_NO_SETTINGS)
 os.environ.pop("PG2LAKE_PASSWORD", None)
+
+
+def pytest_addoption(parser):
+    """--part: only the tests of one job on GitHub."""
+    parser.addoption("--part", choices=list(parts.PARTS), help="run one part of the tests: see tests/parts.py")
+
+
+def pytest_ignore_collect(collection_path, config):
+    """Don't read files without tests of the part."""
+    part = config.getoption("--part")
+    if part and collection_path.suffix == ".py" and not parts.may_have(part, collection_path.name):
+        return True
+
+
+def pytest_collection_modifyitems(config, items):
+    """Leave out the other tests of a file that two parts share."""
+    if part := config.getoption("--part"):
+        others = [i for i in items if parts.part_of(i.path.name, i.originalname) != part]
+        config.hook.pytest_deselected(items=others)
+        items[:] = [i for i in items if i not in others]
 
 
 @pytest.fixture
