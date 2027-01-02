@@ -49,7 +49,7 @@ from ..storage import disk_space, s3
 from . import change_log, history, iceberg, move_record, out_of_date, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
 from .destination import check_unused, prepare, resolve_folder, saved_folder
-from .recorder import Recorder, record_first_snapshot, recover
+from .recorder import Recorder, delete_unapplied, record_first_snapshot, recover
 
 FORMATS = ("iceberg",)
 # Where tables can go -> (seconds between snapshots, target file size) unless the user chooses. Changing one row rewrites
@@ -477,7 +477,7 @@ class CDC:
                 applied = {t: iceberg.position(s, t) for t in p.tables}
             except iceberg.Released as e:
                 raise NeedsNewCopy(str(e), self._start_over()) from None
-            self._make_room(p)                               # only now: the tables are still ours
+            self._make_room(p, applied)                      # only now: the tables are still ours
             held.enter_context(self.source.collecting(s, p))         # only now: without room it would only wait for some
             recover(s, p.tables, applied)
             before = self.source.unlogged(s, conn, p)[0] if p.cascades else []
@@ -655,7 +655,7 @@ class CDC:
                 totals[name] += result[name]
             self.logger.info("%s: %s", table, result)
 
-    def _make_room(self, p: state.Pipeline) -> None:
+    def _make_room(self, p: state.Pipeline, applied: dict[str, int]) -> None:
         """Before anything is read or written: delete what the settings no longer keep. Without this, a full disk would stay full, as
         every run would fail before its _clean_up(). Tables in S3 take no room here. What needs no room itself comes first, and where
         there is too little for one table, the others can still make some."""
@@ -666,7 +666,7 @@ class CDC:
             if failed or disk_space.short(folder):
                 steps = [partial(iceberg.remove_leftovers, s, t) for t in p.tables] + steps
             steps += [partial(iceberg.tidy, s, t, p.retention_s) for t in p.tables]
-        for step in steps:
+        for step in [partial(delete_unapplied, s, p.tables, applied), *steps]:
             try:
                 step()
             except Exception as e:
