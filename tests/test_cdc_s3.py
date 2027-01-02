@@ -282,6 +282,8 @@ def test_no_page_uses_s3_before_it_is_asked_to(in_both_places, monkeypatch):
         assert not at.exception and not at.error, path
         assert used == [], path
     go_to(at, "doctor")
+    next(b for b in at.selectbox if b.label == "Iceberg table").select_index(1).run()      # the one on this computer comes first
+    assert used == []
     at.toggle[0].set_value(True).run()
     assert used and not at.error and not at.exception
 
