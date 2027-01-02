@@ -1,11 +1,10 @@
-"""Every file format round-trips exactly through DuckDB, with types preserved.
+"""Parquet round-trips exactly through DuckDB, with types preserved.
 
 No Postgres needed: the source is a DuckDB table with the column types Postgres tables
 produce (integers, decimals, dates, timestamps with and without zone, text with NULLs
 and non-ASCII, booleans, floats).
 """
 
-import re
 from pathlib import Path
 
 import duckdb
@@ -57,12 +56,10 @@ def test_round_trip_exact(con, tmp_path, fmt):
     rows = formats.write(con, "SELECT * FROM src", fmt, dest, target_bytes=64 * 1024)
     assert rows == ROWS
 
-    src = formats.duckdb_source(con, fmt, dest, alias=f"__{fmt}")
+    src = formats.duckdb_source(dest)
     src_types = con.execute("DESCRIBE src").fetchall()
     got_types = con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall()
-    changes = formats.TYPE_CHANGES.get(fmt, {})
-    expected = [(c, changes.get(t, t)) for c, t, *_ in src_types]
-    assert [(c, t) for c, t, *_ in got_types] == expected  # only the documented type changes
+    assert [(c, t) for c, t, *_ in got_types] == [(c, t) for c, t, *_ in src_types]
     assert con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] == ROWS
     assert _diff_rows(con, src) == 0
 
@@ -81,10 +78,7 @@ def test_target_size_rolls_files_and_measure(con, tmp_path, fmt):
     assert big_m["data_files"] == 1
     assert small_m["data_files"] > 1, "a small target should split the table into several files"
     assert small_m["data_bytes"] == sum(small_m["file_sizes"])
-    if fmt == "lance":
-        assert small_m["metadata_files"] > 0      # _versions/, _transactions/
-    else:
-        assert small_m["metadata_files"] == 0     # plain files: everything is data
+    assert small_m["metadata_files"] == 0     # everything is data
 
 
 def test_partitioned_parquet(con, tmp_path):
@@ -93,49 +87,15 @@ def test_partitioned_parquet(con, tmp_path):
     formats.write(con, q, "parquet", dest, target_bytes=1024**3, partition_col="__pg2lake_part")
     years = sorted(p.name for p in dest.iterdir())
     assert years[0] == "__pg2lake_part=1992" and len(years) == 7   # 2500 days from 1992-01-01
-    src = formats.duckdb_source(con, "parquet", dest, alias="p")
+    src = formats.duckdb_source(dest)
     assert _diff_rows(con, src) == 0   # helper column isn't written into the files
-
-
-def test_partitioning_rejected_for_other_formats(con, tmp_path):
-    with pytest.raises(ValueError, match="only supported for parquet"):
-        formats.write(con, "SELECT * FROM src", "orc", tmp_path / "x", 1024, partition_col="day")
 
 
 @pytest.mark.parametrize("fmt", list(formats.FORMATS))
 def test_any_column_name_survives(con, tmp_path, fmt):
-    # Known limits (K34): characters Lance can't have in a name, and those DuckDB's Vortex writer changes.
-    names = [n for n in ODD_NAMES if not set({"lance": '."', "vortex": '"\\'}.get(fmt, "")) & set(n)]
-    src = formats.duckdb_source(con, fmt, write_odd_names(con, tmp_path, fmt, names), alias="__odd")
+    src = formats.duckdb_source(write_odd_names(con, tmp_path, fmt))
     res = con.execute(f"SELECT * FROM {src}")
-    assert [d[0] for d in res.description] == names and res.fetchall() == [tuple(range(len(names)))]
-
-
-def test_avro_file_names():
-    names = formats.avro_safe_names(ODD_NAMES)
-    assert [names[i] for i in (0, 2, 4, 9)] == ["id", "a_b", "A_b_", "select"]          # valid ones stay as they are
-    assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n) for n in names)
-    assert len({n.lower() for n in names}) == len(names)                                # DuckDB ignores case
-
-
-def test_avro_files_open_in_other_tools(con, tmp_path):
-    fastavro = pytest.importorskip("fastavro")
-    path = next(write_odd_names(con, tmp_path, "avro").glob("*.avro"))
-    with open(path, "rb") as f:
-        reader = fastavro.reader(f)
-        assert [x["pg2lake_name"] for x in reader.writer_schema["fields"] if "pg2lake_name" in x] == \
-            [n for n in ODD_NAMES if not re.fullmatch(r"[A-Za-z_]\w*", n, re.ASCII)]
-        assert list(next(reader).values()) == list(range(len(ODD_NAMES)))
-
-
-def test_avro_schema_mapping():
-    import pyarrow as pa
-
-    s = formats.avro_schema(pa.schema([("d", pa.decimal128(15, 2)), ("t", pa.timestamp("us", tz="UTC"))]))
-    assert s["fields"][0]["type"][1] == {"type": "bytes", "logicalType": "decimal", "precision": 15, "scale": 2}
-    assert s["fields"][1]["type"][1]["logicalType"] == "timestamp-micros"
-    with pytest.raises(ValueError, match="No Avro mapping"):
-        formats.avro_schema(pa.schema([("l", pa.list_(pa.int32()))]))
+    assert [d[0] for d in res.description] == ODD_NAMES and res.fetchall() == [tuple(range(len(ODD_NAMES)))]
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -155,9 +115,9 @@ def test_catalog_current_and_connect_all(con, tmp_path):
             metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"], write_seconds=0.1))
 
     # A newer conversion replaces the older one; history keeps both.
-    first = catalog.current(s.warehouse, "src", "orc")[0]
+    first = catalog.current(s.warehouse, "src", "parquet")[0]
     catalog.record(s.warehouse, catalog.Conversion(**{**first.__dict__, "id": None, "write_seconds": 9.0}))
-    assert catalog.current(s.warehouse, "src", "orc")[0].write_seconds == 9.0
+    assert catalog.current(s.warehouse, "src", "parquet")[0].write_seconds == 9.0
     assert len(catalog.history(s.warehouse, "src")) == len(formats.FORMATS) + 1
 
     lake, targets = lakehouse.connect_all(s)
@@ -169,8 +129,8 @@ def test_catalog_current_and_connect_all(con, tmp_path):
 
     # Datasets whose files are gone drop out of `current`.
     import shutil
-    shutil.rmtree(formats.location(s.out_dir, "avro", "src"))
-    assert "avro" not in {c.format for c in catalog.current(s.warehouse)}
+    shutil.rmtree(formats.location(s.out_dir, "parquet", "src"))
+    assert catalog.current(s.warehouse) == []
 
 
 def test_failed_write_keeps_previous_copy(con, tmp_path):
@@ -185,11 +145,10 @@ def test_failed_write_keeps_previous_copy(con, tmp_path):
 
 @pytest.mark.parametrize("fmt", formats.FORMATS)
 def test_a_replaced_copy_is_read_anew_in_the_same_process(tmp_path, fmt):
-    """DuckDB's Vortex reader remembers a file by its path, and couldn't read another one in its place."""
     dest = formats.location(tmp_path, fmt, "t")
     for rows in (60_000, 59_000, 61_000):
         con = duckdb.connect()
         formats.write(con, f"SELECT range::INTEGER AS id, 'row ' || (range * 7919 % {rows}) AS v FROM range({rows})", fmt, dest, 1 << 20)
-        found = con.sql(f"SELECT count(*), max(id) FROM {formats.duckdb_source(con, fmt, dest, 'copy')}").fetchall()
+        found = con.sql(f"SELECT count(*), max(id) FROM {formats.duckdb_source(dest)}").fetchall()
         con.close()
         assert found == [(rows, rows - 1)]

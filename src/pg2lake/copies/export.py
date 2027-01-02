@@ -1,9 +1,9 @@
-"""Source database -> any supported file format, using DuckDB's attach as the reader
+"""Source database -> Parquet, using DuckDB's attach as the reader
 (sources.attach: postgres_scanner or mysql_scanner, depending on Settings.kind).
 
 The interesting decisions are about layout, not about moving bytes:
   * target file size   -> avoid thousands of tiny files
-  * partitioning       -> each file holds one month/day/year of a date column (Parquet)
+  * partitioning       -> each file holds one month/day/year of a date column
   * sorting            -> tighter min/max stats, so engines skip more data
 
 Each conversion is recorded in the pg2lake catalog with what it cost (files, bytes,
@@ -23,7 +23,7 @@ from ..doctor.health import parse_size
 from ..storage import s3, s3_copies
 from ..storage.folders import create_folder
 from ..verify.fingerprint import Tap
-from . import catalog, destination, formats, layout
+from . import catalog, destination, dropped, formats, layout
 from .destination import check_unused, choose_folder
 
 TRANSFORMS = {
@@ -65,11 +65,10 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-# DuckDB types that at least one file or table format can't store. They are written as text in
-# every format, so all copies of a table have the same columns and answer the same SQL.
+# DuckDB types that Iceberg, Delta or Parquet can't store. They are written as text, so all copies of a table have the same columns and answer the same SQL.
 _AS_TEXT = ("UUID", "ENUM", "INTERVAL", "TIME", "BIT", "HUGEINT", "UHUGEINT", "BIGNUM")
 _AS_JSON = ("STRUCT", "MAP", "UNION")
-# Unsigned integers (MySQL) -> the smallest signed type that holds every value: ORC, Avro and Iceberg have no
+# Unsigned integers (MySQL) -> the smallest signed type that holds every value: Iceberg has no
 # unsigned ones.
 _SIGNED = {"UTINYINT": "SMALLINT", "USMALLINT": "INTEGER", "UINTEGER": "BIGINT", "UBIGINT": "DECIMAL(20,0)"}
 
@@ -150,7 +149,7 @@ def export_table(
         raise ValueError(f"Can't convert {table!r}: the table name becomes a folder name")
     src_types = dict(sources.columns(settings, table))
     cols = list(src_types)
-    chosen = layout.choose(settings, table, fmt, src_types, target_file_size, partition_by, transform, sort_by)
+    chosen = layout.choose(settings, table, src_types, target_file_size, partition_by, transform, sort_by)
     for c in [chosen.partition_by, *(chosen.sort_by or [])]:
         if c and c not in cols:
             raise ValueError(f"Column {c!r} not in {table}. Columns: {', '.join(cols)}")
@@ -159,7 +158,7 @@ def export_table(
 
     from . import tableformats
 
-    registered = tableformats.registered(settings, table) if fmt == "parquet" else []      # converting removes Delta's log
+    registered = tableformats.registered(settings, table)      # converting removes Delta's log
     claimed = catalog.claim(settings.warehouse, source_id(settings), connection_id(settings))
     try:
         result = _convert(settings, table, src_types, fmt, chosen, folder, registered)
@@ -213,7 +212,7 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
         options={"target_file_size": chosen.target_file_size, "sort_by": chosen.sort_by,
                  "partition_by": chosen.partition_by, "transform": chosen.transform if chosen.partition_by else None,
                  **({layout.REPAIRED: True} if chosen.repaired else {}),
-                 **({"written": formats.written(dest)} if fmt == "parquet" and not in_s3 else {}),
+                 **({"written": formats.written(dest)} if not in_s3 else {}),
                  **({REGISTER_AS: registered} if registered else {}),
                  "conversions": notes, "fingerprint": fingerprint,
                  **({"folder": str(root)} if root != settings.out_dir else {}),
@@ -224,6 +223,8 @@ def _convert(settings: Settings, table: str, src_types: dict[str, str], fmt: str
     ))
     if replaced:
         s3.delete(dest, replaced)
+    if in_s3:
+        dropped.clean_s3(settings)
     return ExportResult(
         table=table, format=fmt, dest=dest, rows=rows,
         files=m["data_files"], bytes=m["data_bytes"], seconds=seconds,

@@ -86,12 +86,12 @@ def _cannot_keep(repair: Layout, types: dict[str, str]) -> str:
     return ""
 
 
-def choose(settings: Settings, table: str, fmt: str, types: dict[str, str], target_file_size: str | None = None,
+def choose(settings: Settings, table: str, types: dict[str, str], target_file_size: str | None = None,
            partition_by: str | None = None, transform: str | None = None, sort_by: list[str] | None = None) -> Layout:
     """The layout for a conversion of a table with these columns ({name: type in the source}). Without a choice of partitions
-    or sorting, a Parquet copy gets the repaired layout, if there is one. Such a choice replaces that layout completely, so
+    or sorting, the copy gets the repaired layout, if there is one. Such a choice replaces that layout completely, so
     that it means the same with and without a repair."""
-    repair = of_repair(settings, table) if fmt == "parquet" else None
+    repair = of_repair(settings, table)
     part = None if partition_by == NONE and NONE not in types else partition_by
     order = None if sort_by == [NONE] and NONE not in types else sort_by
     own = Layout(target_file_size or DEFAULT_FILE_SIZE, part, transform or DEFAULT_TRANSFORM, order)

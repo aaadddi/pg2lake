@@ -38,7 +38,7 @@ computes the reference totals too, because MySQL can't run the same SQL.
 
 `pg2lake verify` exits 1 if any copy differs or fails (4 if the source only changed after the copy was made, see below), and also if a registered table was left
 out as broken or stale. `--formats` and `--engines` narrow what is checked (`targets` and `engines` in Python), and only the chosen copies are read:
-with `--formats orc`, a copy in S3 isn't touched. The Verify page has the same choice.
+with `--formats iceberg`, a Parquet copy in S3 isn't touched. The Verify page has the same choice.
 
 ### Copies made once: which side changed?
 
@@ -179,8 +179,6 @@ For each engine × target (and for Postgres):
 - Everything runs on one machine, from local disk, with warm OS caches after the first run.
 - DuckDB and ClickHouse run inside the Python process. Spark runs in a container and is reached
   over the network, so its times include a round trip and Spark's per-query overhead.
-- DuckDB reads ORC and Arrow IPC through pyarrow (labelled "via pyarrow"), so for those formats
-  you are partly timing pyarrow.
 - Postgres is tuned for single-row lookups and writes. With an index
   (`sql/03_postgres_indexes.sql`), it wins the point-lookup preset by 20× or more. Keep that
   counterexample next to the analytics numbers.
@@ -267,7 +265,7 @@ mtime) are identical after `--apply`, and that Delta on the same files still rea
 
 Every session (Postgres, DuckDB, ClickHouse, Spark) runs in UTC, because `date_trunc` or a cast to `date` on a
 `timestamptz` depends on the session's time zone. Results are compared as moments in time: `06:30+05:30` equals
-`01:00Z`, and a value that an engine returns without a zone (Avro does) is read as UTC.
+`01:00Z`, and a value that an engine returns without a zone is read as UTC.
 
 ## One query on the source and a copy (Tables page)
 

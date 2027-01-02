@@ -115,13 +115,6 @@ def test_none_asks_for_no_partitions(repaired):
     all_rows_match(repaired)
 
 
-def test_other_formats_keep_their_own_layout(repaired):
-    export_table(repaired, "t", "orc")
-    assert catalog.current(repaired.warehouse, "t", "orc")[0].options["sort_by"] is None
-    assert states(repaired) == ["ok", "ok"]
-    all_rows_match(repaired, "parquet", "orc", "iceberg", "delta")
-
-
 def test_a_column_that_is_gone_does_not_stop_the_conversion(repaired):
     change_source(repaired, "ALTER TABLE s.t DROP COLUMN day")
     made = export_table(repaired, "t")

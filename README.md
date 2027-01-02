@@ -15,11 +15,11 @@ the copies up to date. Run your analytics on the copy instead of on your product
 
 | | Postgres | MySQL, MariaDB |
 |---|:---:|:---:|
-| Copy tables to Parquet, ORC, Avro, Vortex, Lance or Arrow IPC | ✅ | ✅ |
+| Copy tables to Parquet | ✅ | ✅ |
 | Make Iceberg and Delta tables from the Parquet copy | ✅ | ✅ |
 | Check that every row of a copy is identical | ✅ | ✅ |
 | Compare disk use per format | ✅ | ✅ |
-| Keep copies in Amazon S3 (not Vortex or Delta) | ✅ | ✅ |
+| Keep copies in Amazon S3 (not Delta) | ✅ | ✅ |
 | Find and fix badly laid out Iceberg tables (the doctor) | ✅ | ✅ |
 | Keep Iceberg copies up to date, on this computer or in S3 | ✅ | ✅ MySQL only |
 | See what changed, row by row, and go back to older snapshots | ✅ | ✅ MySQL only |

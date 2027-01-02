@@ -21,6 +21,9 @@ def render(state: State, actions: list[tuple]) -> None:
     if lake_error:
         st.error(f"The copies can't be opened: {lake_error}")
 
+    if said := st.session_state.get("old_copies", {}).get("said"):
+        st.info(said)
+
     pipeline = home.replicated(settings)
     figures({f"Tables in {label}": f"{len(source_tables):,}" if not source_error else "—",
              "Tables copied": f"{len({t for ts in targets.values() for t in ts}):,}",

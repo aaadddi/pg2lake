@@ -6,7 +6,6 @@
             Databricks' CONVERT TO DELTA), with per-file row counts and min/max stats. delta-rs
             records no min/max for text columns, so Delta can't skip files on string filters
             (Iceberg can).
-  lance     a Lance dataset already is a table format (versions, manifests); nothing to register.
 
 Both Iceberg and Delta only take Parquet files (PyIceberg add_files and delta-rs read Parquet
 footers), so they register the latest Parquet conversion. Both can share the same files.
@@ -32,7 +31,6 @@ from .layout import REPAIRED, of_conversion
 TABLE_FORMATS = {
     "iceberg": "Iceberg",
     "delta": "Delta Lake",
-    "lance": "Lance",
 }
 REGISTRABLE = ["iceberg", "delta"]
 REGISTER_AS = "register_as"        # in Conversion.options: what was to be registered again over that copy
@@ -181,8 +179,7 @@ def register(settings: Settings, table: str, table_format: str, replace: bool = 
     `replace` asks to go back to the files of the Parquet copy.
     """
     if table_format not in REGISTRABLE:
-        raise ValueError(f"Can register as {', '.join(REGISTRABLE)}; {table_format!r} isn't one "
-                         "(Lance datasets are already tables)")
+        raise ValueError(f"Can register as {', '.join(REGISTRABLE)}; {table_format!r} isn't one")
     conv = _parquet_conversion(settings, table)
     if table_format == "iceberg" and not replace and (kept := _keep(settings, table)):
         return kept
@@ -237,7 +234,7 @@ class Status:
     broken (files missing or resized); detail explains it in one sentence.
     """
     table_format: str
-    state: str                 # "ok", "not registered", "stale", "broken" ("not converted" for lance; "in S3" if S3 wasn't asked)
+    state: str                 # "ok", "not registered", "stale", "broken" ("in S3" if S3 wasn't asked)
     detail: str = ""
     location: str = ""
     data_files: int = 0
@@ -298,11 +295,7 @@ def _place_in_s3(settings: Settings, table: str, table_format: str) -> str:
     """Where in S3 this table is kept; empty if it isn't. S3 isn't asked."""
     from .lakehouse import in_s3
 
-    if table_format == "iceberg":
-        return in_s3(settings).get(table, "")
-    if table_format == "lance":
-        return next((c.location for c in catalog.current(settings.warehouse, table, "lance") if catalog.is_s3(c.location)), "")
-    return ""
+    return in_s3(settings).get(table, "") if table_format == "iceberg" else ""
 
 
 def _status(settings: Settings, table: str, table_format: str) -> Status:
@@ -341,31 +334,6 @@ def _status(settings: Settings, table: str, table_format: str) -> Status:
                  for a in adds]
         meta_dir = root / "_delta_log"
         s.location, s.data_files, s.versions = str(root), len(files), dt.version() + 1
-    elif table_format == "lance":
-        conv = catalog.current(settings.warehouse, table, "lance")
-        if not conv:
-            return Status("lance", "not converted")
-        import lance
-
-        if catalog.is_s3(conv[0].location):
-            from ..storage import s3
-
-            place = conv[0].location
-            s.location, s.state = place, "ok"
-            s.versions = len(lance.dataset(place, storage_options=s3.lance_options(place)).versions())
-            s.data_files, s.metadata_files, s.metadata_bytes = (conv[0].data_files, conv[0].metadata_files,
-                                                                conv[0].metadata_bytes)
-            s.detail = f"{s.versions} version(s); a Lance dataset is its own table format"
-            return s
-        ds = lance.dataset(conv[0].location)
-        root = Path(conv[0].location)
-        s.location, s.versions = str(root), len(ds.versions())
-        s.data_files = len(list((root / "data").glob("*"))) if (root / "data").exists() else 0
-        s.metadata_files, s.metadata_bytes = (sum(x) for x in zip(*[
-            _files_under(root / d) for d in ("_versions", "_transactions", "_indices")]))
-        s.state = "ok"
-        s.detail = f"{s.versions} version(s); a Lance dataset is its own table format"
-        return s
     else:
         raise ValueError(f"Unknown table format {table_format!r}")
 

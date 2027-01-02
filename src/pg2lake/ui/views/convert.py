@@ -8,7 +8,7 @@ import streamlit as st
 
 from ... import sources
 from ...copies import catalog, destination
-from ...copies.formats import FORMATS, TYPE_CHANGES
+from ...copies.formats import FORMATS
 from ...formatting import human
 from ...query.runner import read_via
 from ..parts.charts import main_color
@@ -56,7 +56,7 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
             opts.append("sorted by " + ", ".join(c.options["sort_by"]))
         if c.options.get("partition_by"):
             opts.append(f"{c.options['transform']}({c.options['partition_by']})")
-        rows.append({"format": f.label, "layout": f.layout, "read via": read_via(c.format), "rows": c.rows,
+        rows.append({"format": f.label, "layout": "columnar", "read via": read_via(c.format), "rows": c.rows,
                      "data files": c.data_files, "data": c.data_bytes,
                      "avg file": c.data_bytes / max(c.data_files, 1),
                      "metadata files": c.metadata_files, "metadata": c.metadata_bytes,
@@ -91,7 +91,6 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
             st.altair_chart(alt.Chart(wt).mark_bar(color=main_color()).encode(
                 y=alt.Y("format:N", sort="x", title=None), x=alt.X("write s:Q"),
                 tooltip=["format", alt.Tooltip("write s:Q", format=",.1f")]).properties(height=260), width="stretch")
-            st.caption("Avro is written by fastavro one row at a time in Python, so its time measures that writer.")
 
     st.subheader("Table formats")
     st.caption("Iceberg and Delta use the Parquet copy's files: registering copies no data. Converting to Parquet "
@@ -138,10 +137,7 @@ def render(state: State, open_verify: Callable[[], None]) -> None:
     if st.button("Check the copies", icon=":material/fact_check:", help="Opens the Verify page"):
         open_verify()
 
-    with st.expander("Type changes"):
-        if changed.get(table):
+    if changed.get(table):
+        with st.expander("Type changes"):
             st.markdown(f"`{table}` is stored differently from {source_label}, because not every format has the type: "
                         + "; ".join(f"`{c}` {note}" for c, note in changed[table].items()))
-        st.markdown("Values are identical in every format, but some types come back different:")
-        for fmt, changes in TYPE_CHANGES.items():
-            st.markdown(f"- **{FORMATS[fmt].label}:** " + "; ".join(f"`{a}` → `{b}`" for a, b in changes.items()))

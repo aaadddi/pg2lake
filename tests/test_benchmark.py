@@ -59,13 +59,13 @@ def test_every_pair_runs_and_matches(bench):
     assert b.mismatches == []
     if "clickhouse" in engines:
         ns = {q["key"] for q in b.queries if q["match"] == "not supported"}
-        assert ns == {"clickhouse:lance", "clickhouse:vortex", "clickhouse:delta"}
+        assert ns == {"clickhouse:delta"}
 
 
 def test_storage_rows(bench):
     _, _, b = bench
     by = {(r["table"], r["format"]): r for r in b.storage}
-    assert {f for _, f in by} >= {"parquet", "orc", "avro", "vortex", "lance", "arrow", "iceberg", "delta"}
+    assert {f for _, f in by} >= {"parquet", "iceberg", "delta"}
     parquet, ice, delta = by[("t", "parquet")], by[("t", "iceberg")], by[("t", "delta")]
     assert parquet["rows"] == ROWS and parquet["metadata_files"] == 0
     # Table formats reuse the Parquet files: same data, their own metadata on top.

@@ -4,7 +4,7 @@
 
     lake = pg2lake.connect("postgresql://me@db.example.com:5432/shop", password="...")
     lake.tables()                                   # what is in the source database
-    lake.convert("orders", formats="all")           # write every format
+    lake.convert("orders")                          # write a Parquet copy
     lake.register("orders")                         # Iceberg + Delta over the Parquet copy
     lake.storage("orders")                          # bytes and files per format, vs the source
     lake.verify("orders")                           # is every copy identical?
@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import sources
 from .connection.config import Settings, describe, make_settings
+from .copies import dropped
 
 
 def connect(url: str | None = None, *, password: str | None = None, schema: str | None = None,
@@ -45,6 +46,7 @@ class Lake:
         self.settings = settings
         self._engines: dict = {}
         self._copies: tuple | None = None         # the versions the engines were opened with
+        dropped.clean(settings).tell()
 
     def __repr__(self) -> str:
         return f"<pg2lake.Lake {describe(self.settings)} schema={self.settings.schema!r} home={str(self.settings.home)!r}>"
@@ -97,29 +99,24 @@ class Lake:
     def convert(self, tables: str | list[str] | None = None, formats: str | list[str] = "parquet", *,
                 target_file_size: str | None = None, partition_by: str | None = None, transform: str | None = None,
                 sort_by: str | list[str] | None = None, folder: str = "") -> list[dict]:
-        """Copy tables (default: all) into file formats ("all", "parquet,orc" or a list). `folder` is where to
+        """Copy tables (default: all) into files. `formats` can only be "parquet". `folder` is where to
         keep the copies: a full path or "s3://bucket/folder", by default where they are now, or the project's out folder.
-        "all" leaves out formats that can't be kept in S3.
 
-        Files are 256MB and partitions monthly unless you say otherwise. Without partition_by and sort_by, a Parquet copy keeps
-        the layout the doctor gave its Iceberg table; "none" asks for no partitions or no sorting. Iceberg and Delta tables made
-        from the previous Parquet copy are registered again: see "registered" and "not_registered" in the result."""
+        Files are 256MB and partitions monthly unless you say otherwise. Without partition_by and sort_by, a copy keeps the
+        layout the doctor gave its Iceberg table; "none" asks for no partitions or no sorting. Iceberg and Delta tables made
+        from the previous copy are registered again: see "registered" and "not_registered" in the result."""
         from dataclasses import asdict
 
-        from .copies.destination import formats_for
         from .copies.export import export_table
-        from .copies.formats import get_format, parse_formats
+        from .copies.formats import parse_formats
 
         fmts = parse_formats(formats if isinstance(formats, str) else ",".join(formats))
-        if formats == "all":
-            fmts, _ = formats_for(folder, fmts)
         sort = [sort_by] if isinstance(sort_by, str) else sort_by
         out = []
         for t in self._targets(tables):
             for f in fmts:
-                part = partition_by if get_format(f).supports_partitioning else None
                 out.append(asdict(export_table(self.settings, t, fmt=f, target_file_size=target_file_size,
-                                               partition_by=part, transform=transform, sort_by=sort, folder=folder)))
+                                               partition_by=partition_by, transform=transform, sort_by=sort, folder=folder)))
         self.close()   # engines hold views over the previous copies
         return out
 

@@ -108,13 +108,18 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 Design docs live in `docs/` (architecture, formats, engines, verification); keep them in step with the code.
 `docs/PROJECT.md` is the overview and holds the numbered known-issues list (K1...): update it when one is fixed or found.
 
+- Parquet only (2027-01-02, issue 114): ORC, Avro, Vortex, Lance and Arrow IPC are gone; older entries here still name them. `formats.FORMATS` has one
+  entry. `copies/dropped.py` deletes the copies earlier versions made: local ones when a project is opened (`Lake`, `cli.common.get_settings`, `state.load`),
+  those in S3 after the user used S3 (`clean_s3`). Only files with the recorded ending and size. Every query on `conversions` needs `catalog.KNOWN`, or old
+  records show up. Saved benchmarks still name those formats: `formats.DROPPED` has their labels. Tests: `tests/test_dropped_formats.py`.
+
 - Settings file (2026-12-25): `connection/config_file.py` reads `pg2lake.toml` (ignored by Git; `pg2lake config --init`). Order: options,
   `PG2LAKE_*`, file. No login or address of a database in the code: new secrets (S3, Snowflake) go in the file too. Its password
   is only used with its own `url`. The tests point `PG2LAKE_CONFIG` at an empty file (`tests/conftest.py`).
 
 - S3 copies (2026-12-25): `storage/s3.py` (pyarrow client, `config.s3_login()`: `AWS_*`, then `[s3]` in pg2lake.toml, then the `aws` tool, then AWS's own chain) and
   `storage/s3_copies.py`. `Conversion.location` is then the text `s3://...`: never `Path()` it (it becomes `s3:/`), test `catalog.is_s3` first.
-  Its files are in `options["files"]`. Only DuckDB reads them (`Engine.skipped` holds why the others don't); no Vortex or
+  Its files are in `options["files"]`. Only DuckDB reads them (`Engine.skipped` holds why the others don't); no
   Delta there yet. Tests: `tests/test_s3.py` with `PG2LAKE_TEST_S3`.
 - CDC to S3 (2026-12-25): `cdc init --folder s3://...`. `storage/iceberg_files.py` is the only way to an Iceberg table's files (`TableIO`,
   `plain`, `let_read`, `sizes`, `listing`): never strip `file://` by hand. Catalog, plan and change log stay in `warehouse/`, so a
@@ -281,9 +286,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Tests connect to `127.0.0.1`, not `localhost`: that tries `::1` first, and on a port macOS also gives to outgoing connections (49152
   and up, e.g. 55433) an attempt can connect to itself: "invalid response to SSL negotiation", a few times in a million.
 - Never name a folder `pages/` next to `ui/app.py`: Streamlit treats its files as pages of its own.
-- DuckDB's Vortex reader remembers a file by its path for the whole process: never reuse a Vortex file name.
 - DuckDB's `mysql_query` can't be interrupted while MySQL works: the time limit is a `MAX_EXECUTION_TIME` hint (MariaDB ignores it).
-- DuckDB's Vortex and Lance extensions ignore DuckDB's S3 secrets. Lance is read through `lance.dataset(storage_options=...)`.
 - CDC values arrive as Postgres text and must equal what DuckDB's scanner stored: `char(n)` is trimmed, `inet` gets `/32`,
   arrays become JSON. A new type goes into `sources/postgres/replication.py` `CONVERTERS` only with a case in `tests/test_cdc_postgres.py`.
 - Streamlit reloads edited modules in the running UI, so process-wide objects can't live in a module global: the chDB
@@ -313,7 +316,6 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Monthly partitioning on small data → many sub-MB files. Prefer `--transform year` at SF ≤ 1.
 - DuckDB 2.0: an unfinished result (`fetchone`/`fetchmany`) blocks the next statement on that connection: use
   `fetchall()` or `result.abort()`. Relations have no `fetchone()`. Use `con.sql(q).to_arrow_reader(n)` for batches.
-- ORC and Arrow IPC are pyarrow datasets registered on the connection: invisible from `con.cursor()`.
 - DuckDB COPY reuses file names (`data_0.parquet`), so "files exist" is not enough to trust old table metadata:
   compare sizes and the conversion id.
 - delta-rs `convert_to_deltalake` wants `deltalake.Schema`, not a pyarrow schema, and records no min/max for strings.
@@ -352,9 +354,8 @@ Run: `uv sync`, `uv run pg2lake sync lineitem --partition-by l_shipdate --transf
 `uv run pg2lake sync orders customer`, `uv run pg2lake ui`.
 
 ## Next (in order)
-Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables into six file formats (Parquet, ORC, Avro, Vortex,
-Lance, Arrow IPC), register them (one pg2lake catalog + Iceberg/Delta/Lance table formats), run the same query on every
-format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
+Scope agreed 2026-12-14, see **SCOPE.md**: convert Postgres tables to Parquet (the only file format since
+2027-01-02), register them (one pg2lake catalog + Iceberg and Delta), run the same query on every format × engine (DuckDB, ClickHouse via chDB, Spark) with N runs → median/min/p95 and result match vs Postgres, and
 record files/metadata/time metrics. Phases 1–8 and CDC v1 are done. Next: publish to PyPI
 (licence needed), then CDC from MySQL and Google Cloud Storage. Later: naive-vs-smart export benchmark.
 

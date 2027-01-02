@@ -157,7 +157,7 @@ def test_postgres_changing_during_the_copy(src, monkeypatch):  # noqa: F811
         src.lake.register("t", ["iceberg", "delta"])
         return src.lake.verify("t", engines=["duckdb", "clickhouse"])
     results = _while_writing(connect, CHANGES, work)
-    assert len(results) == 8 + 5 and {r["status"] for r in results} == {"outdated"}, results
+    assert len(results) == 3 + 2 and {r["status"] for r in results} == {"outdated"}, results
     src.lake.convert("t", "all")
     src.lake.register("t", ["iceberg", "delta"])
     results = src.lake.verify("t", engines=["duckdb", "clickhouse"])
@@ -215,11 +215,11 @@ def test_mysql_changing_during_the_copy(tmp_path, engine):
     try:
         with pg2lake.connect(MYSQL, schema=db, kind="mysql", home=tmp_path) as lake:  # noqa: F811
             def work():
-                lake.convert("t", ["parquet", "orc", "arrow"])
+                lake.convert("t")
                 return lake.verify("t")
             results = _while_writing(connect, CHANGES, work)
             assert {r["status"] for r in results} == {"outdated"}, results
-            lake.convert("t", ["parquet", "orc", "arrow"])
+            lake.convert("t")
             assert {r["status"] for r in lake.verify("t")} == {"matched"}
     finally:
         _run(f"DROP DATABASE {db}")

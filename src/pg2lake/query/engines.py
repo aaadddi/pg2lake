@@ -1,15 +1,13 @@
 """Query engines over the converted copies.
 
 Each engine exposes every copy it can read as `<target>.<table>`, where a target is a file
-format (parquet, orc, ...) or a table format (iceberg, delta, or iceberg@<name> for the tables of
+format (parquet) or a table format (iceberg, delta, or iceberg@<name> for the tables of
 another replication than the main one), so the same unqualified SQL
 runs against any target after switching the default schema/database.
 
   duckdb      embedded DuckDB (lakehouse.connect_all): every file format and table format
-  clickhouse  embedded ClickHouse (chDB): Parquet, ORC, Avro, Arrow IPC, Iceberg.
-              No Lance or Vortex reader, and the chDB build has no Delta table function.
-  spark       Spark 4.1 in Docker (docker-compose.yml), over Spark Connect: Parquet, ORC, Avro,
-              Iceberg, Delta. No Arrow IPC, Lance or Vortex reader.
+  clickhouse  embedded ClickHouse (chDB): Parquet, Iceberg. The chDB build has no Delta table function.
+  spark       Spark 4.1 in Docker (docker-compose.yml), over Spark Connect: Parquet, Iceberg, Delta.
 
 A target an engine can't read is reported by `unsupported()` with the reason, so the
 comparison can show "not supported" instead of silently leaving it out.
@@ -17,6 +15,7 @@ comparison can show "not supported" instead of silently leaving it out.
 
 import contextlib
 import json
+import math
 import os
 import tempfile
 import threading
@@ -25,9 +24,9 @@ from pathlib import Path
 
 from ..connection import workspaces
 from ..connection.config import LOCAL_SPARK, Settings, spark_url
-from ..copies import catalog
+from ..copies import catalog, dropped
 from ..copies.export import PART_COL
-from ..copies.formats import FORMATS, avro_renames, parquet_files
+from ..copies.formats import DROPPED, FORMATS, parquet_files
 from ..storage import s3
 from ..storage.s3_copies import ONLY_DUCKDB
 from .compare import MAX_ROWS, RunResult, check_sql, run_lakehouse
@@ -103,6 +102,9 @@ def _tables_in(tree):
             yield from _tables_in(part)
 
 
+CLEAN_AGAIN_S = 300                 # after a problem with deleting old copies in S3
+
+
 class DuckDBEngine(Engine):
     """Embedded DuckDB, reading every target: one schema per target (lakehouse.connect_all),
     selected per query with SET search_path.
@@ -113,6 +115,7 @@ class DuckDBEngine(Engine):
 
     def __init__(self, settings: Settings):
         super().__init__(settings)
+        self.clean_again = 0.0                    # when to look for old copies in S3, by time.monotonic()
         self._connect()
 
     def _connect(self) -> None:
@@ -151,6 +154,12 @@ class DuckDBEngine(Engine):
             if not opened:
                 raise ValueError(f"The copy of {table} in S3 can't be opened. {next(iter(why.values()))}")
             self.waiting.discard((target, table))
+        self._clean_old()
+
+    def _clean_old(self) -> None:
+        """Delete the project's old copies in S3, now that S3 is used. After a problem again, but not with every query."""
+        if time.monotonic() >= self.clean_again:
+            self.clean_again = time.monotonic() + CLEAN_AGAIN_S if dropped.clean_s3(self.settings).problems else math.inf
 
     def _in_s3_for(self, sql: str, target: str) -> set:
         """The copies in S3 a query on `target` reads. Empty if it can't be parsed: running it then gives the error."""
@@ -185,13 +194,7 @@ class DuckDBEngine(Engine):
             return run_lakehouse(self.con, sql, runs=runs, target=target, engine=engine_label, warmup=warmup)
 
 
-# File formats ClickHouse reads with file(); Lance and Vortex have no ClickHouse input format.
-CLICKHOUSE_FORMATS = {"parquet": "Parquet", "orc": "ORC", "avro": "Avro", "arrow": "Arrow"}
-CLICKHOUSE_UNSUPPORTED = {
-    "lance": "ClickHouse has no Lance input format",
-    "vortex": "ClickHouse has no Vortex input format",
-    "delta": "this chDB build has no deltaLake table function",
-}
+CLICKHOUSE_UNSUPPORTED = {"delta": "this chDB build has no deltaLake table function"}
 
 
 @contextlib.contextmanager
@@ -211,11 +214,6 @@ def _fs_root():
 def _ch_str(s: str) -> str:
     """A ClickHouse string literal (backslashes and single quotes escaped)."""
     return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-def _ch_name(name: str) -> str:
-    """A ClickHouse identifier (backslashes and backquotes escaped)."""
-    return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
 
 # chDB runs one embedded server per process, bound to the path of the first session, so every
@@ -239,7 +237,7 @@ def _ch_session():
 class ClickHouseEngine(Engine):
     """Embedded ClickHouse (chDB): one database per target, with a view per table.
 
-    Views read the files directly: file(glob, Format) for Parquet/ORC/Avro/Arrow IPC and
+    Views read the files directly: file(glob, Parquet) for Parquet and
     icebergLocal(table folder) for Iceberg. A query runs after `USE <target>`.
     """
     name = "clickhouse"
@@ -254,29 +252,19 @@ class ClickHouseEngine(Engine):
             self.session.query("SET session_timezone = 'UTC'")
             old = self.session.query("SELECT name FROM system.databases WHERE startsWith(name, 'iceberg@')", "TabSeparated")
             others = str(old.bytes(), "utf-8").split() if old.bytes() else []
-            for target in ["iceberg", *others, "delta", *FORMATS]:   # views from an earlier engine on this session
+            for target in ["iceberg", *others, "delta", *FORMATS, *DROPPED]:   # views from an earlier engine on this session
                 self.session.query(f"DROP DATABASE IF EXISTS `{target}`")
 
         for c in catalog.current(settings.warehouse):
-            if c.format not in CLICKHOUSE_FORMATS:
-                continue
             if catalog.is_s3(c.location):
                 self.skipped[f"{c.format}.{c.source_table}"] = ONLY_DUCKDB
                 continue
             root = Path(c.location)
-            if c.format == "parquet":
-                # Only the data files: skip _delta_log/ (its checkpoints are Parquet) by matching
-                # the layout pg2lake writes, and don't turn hive folders into a column.
-                partitioned = any(Path(f).parent != root for f in parquet_files(root))
-                pattern = f"{root}/{PART_COL}=*/*.parquet" if partitioned else f"{root}/*.parquet"
-            else:
-                pattern = f"{root}/*{FORMATS[c.format].extension}"
-            columns = "*"
-            if c.format == "avro" and (renames := avro_renames(root)):
-                columns = ", ".join(f"{_ch_name(a)} AS {_ch_name(b)}" for a, b in renames)
-            self._view(c.format, c.source_table,
-                       f"SELECT {columns} FROM file({_ch_str(pattern)}, {CLICKHOUSE_FORMATS[c.format]}) "
-                       "SETTINGS use_hive_partitioning = 0")
+            # Only the data files: skip _delta_log/ (its checkpoints are Parquet) by matching
+            # the layout pg2lake writes, and don't turn hive folders into a column.
+            partitioned = any(Path(f).parent != root for f in parquet_files(root))
+            pattern = f"{root}/{PART_COL}=*/*.parquet" if partitioned else f"{root}/*.parquet"
+            self._view(c.format, c.source_table, f"SELECT * FROM file({_ch_str(pattern)}, Parquet) SETTINGS use_hive_partitioning = 0")
 
         for target, name, tbl in self._iceberg_here():
             self._iceberg_view(target, name, tbl.metadata_location, tbl.current_snapshot().snapshot_id)
@@ -342,13 +330,6 @@ class ClickHouseEngine(Engine):
         """Nothing to release: the chDB session is shared for the life of the process."""
 
 
-SPARK_UNSUPPORTED = {
-    "arrow": "Spark has no Arrow IPC file reader",
-    "lance": "needs the lance-spark connector (not installed)",
-    "vortex": "Spark has no Vortex reader",
-}
-
-
 def spark_mounts(container: str = "pg2lake-spark") -> list[str] | None:
     """Host folders the Spark container sees at the same path (bind mounts), or None if unknown
     (no docker CLI, or a Spark server that isn't this compose container)."""
@@ -402,32 +383,22 @@ class SparkEngine(Engine):
         # Postgres semantics for "quoted" identifiers (verify_sql and user SQL quote that way).
         self.spark.conf.set("spark.sql.ansi.doubleQuotedIdentifiers", "true")
         self.spark.conf.set("spark.sql.session.timeZone", "UTC")
-        self.unsupported = dict(SPARK_UNSUPPORTED)
         self._mounts = spark_mounts() if url == LOCAL_SPARK else None
         self._sources: dict[str, dict[str, callable]] = {}
         self._active: str | None = None
         read = self.spark.read
 
-        def load_avro(folder: str):
-            """The Avro files, with the columns' real names (formats.avro_renames)."""
-            df, renames = read.format("avro").load(folder), avro_renames(Path(folder))
-            return df.toDF(*(real for _, real in renames)) if renames else df
-
         for c in catalog.current(settings.warehouse):
-            loader = {"parquet": read.parquet, "orc": read.orc,
-                      "avro": load_avro}.get(c.format)
-            if loader and catalog.is_s3(c.location):
+            if catalog.is_s3(c.location):
                 self.skipped[f"{c.format}.{c.source_table}"] = ONLY_DUCKDB
-            elif loader:
-                self._add(c.format, c.source_table, lambda p=c.location, f=loader: f(p), c.location)
+            else:
+                self._add(c.format, c.source_table, lambda p=c.location: read.parquet(p), c.location)
 
         from ..copies import tableformats
 
         for target, name, tbl in self._iceberg_here():
             self._add(target, name, lambda m=tbl.metadata_location: read.format("iceberg").load(m), tbl.metadata_location)
         for c in catalog.current(settings.warehouse):
-            if c.format != "parquet":
-                continue
             st = tableformats.status(settings, c.source_table, "delta")
             if st.state == "not registered":
                 continue
@@ -451,10 +422,7 @@ class SparkEngine(Engine):
         try:
             load().columns   # resolves the schema now: one unreadable copy must not stop the target's others
         except Exception as e:
-            why = str(e).strip().splitlines()[0]
-            if target == "orc" and "at or near 'with'" in why:
-                why = "Spark's ORC reader has no time-zone timestamps (a timestamptz column)"
-            self.problems[f"{target}.{table}"] = why
+            self.problems[f"{target}.{table}"] = str(e).strip().splitlines()[0]
             return
         self._sources.setdefault(target, {})[table] = load
         self.targets.setdefault(target, []).append(table)

@@ -31,15 +31,15 @@ def test_sql_sources(tmp_path):
 def test_query_rows_sorted_with_stats():
     pg = RunResult("Postgres", times=[0.100, 0.200, 0.300], cold=0.5)
     fast = RunResult("Parquet", times=[0.010, 0.020, 0.030], cold=0.05)
-    broken = RunResult("ORC", error="boom")
-    wrong = RunResult("Avro", times=[1.0])
+    broken = RunResult("Iceberg (Parquet)", error="boom")
+    wrong = RunResult("Delta Lake (Parquet)", times=[1.0])
     rows = query_rows([
         TargetRun("postgres", pg),
-        TargetRun("orc", broken, match=None, match_msg="boom"),
+        TargetRun("iceberg", broken, match=None, match_msg="boom"),
         TargetRun("parquet", fast, match=True),
-        TargetRun("avro", wrong, match=False, match_msg="First difference: ..."),
+        TargetRun("delta", wrong, match=False, match_msg="First difference: ..."),
     ])
-    assert [r["target"] for r in rows] == ["Parquet", "Postgres", "Avro", "ORC"]  # by median, errors last
+    assert [r["target"] for r in rows] == ["Parquet", "Postgres", "Delta Lake (Parquet)", "Iceberg (Parquet)"]  # by median, errors last
     p = rows[0]
     assert (p["median_ms"], p["min_ms"], p["first_ms"], p["vs_postgres"]) == (20.0, 10.0, 50.0, 10.0)
     assert p["runs_ms"] == [10.0, 20.0, 30.0]

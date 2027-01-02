@@ -39,10 +39,10 @@ Accepted by every command:
 
 | Option | Meaning |
 |---|---|
-| `--formats` | `convert` only: `parquet`, `orc`, `avro`, `vortex`, `lance`, `arrow`, or `all` |
+| `--formats` | `convert` only: `parquet`, the default and only format |
 | `--as` | `sync` and `register`: `iceberg`, `delta`, or `all` |
 | `--sort-by` | Comma-separated sort columns, or `none` |
-| `--partition-by` | Partition column, or `none`. Parquet only |
+| `--partition-by` | Partition column, or `none` |
 | `--transform` | `year`, `month` (default), `day` or `identity` |
 | `--target-file-size` | Roll to a new file at this size. Default `256MB` |
 | `--replace` | `register` only: also replace an Iceberg table that [`doctor --apply`](doctor.html) repaired |

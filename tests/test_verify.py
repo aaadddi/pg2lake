@@ -66,7 +66,7 @@ def _overwrite(s, select, fmt="parquet", source="FROM good"):
     """Replace the copy with `select` over the good one."""
     dest = formats.location(s.out_dir, fmt, "t")
     con = duckdb.connect()
-    con.execute(f"SET TimeZone = 'UTC'; CREATE TABLE good AS FROM {formats.duckdb_source(con, fmt, dest, 'good_src')}")
+    con.execute(f"SET TimeZone = 'UTC'; CREATE TABLE good AS FROM {formats.duckdb_source(dest)}")
     formats.write(con, f"SELECT {select} {source}", fmt, dest, 1024**3)
     return con
 

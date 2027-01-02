@@ -179,7 +179,7 @@ def test_switching_the_source_on_a_page(press):
                 s = make_settings(PG, schema=schema)
                 connections.add(s, name)
                 with pg2lake.connect(PG, schema=schema, home=s.home) as lake:
-                    lake.convert(f"{name}_t", "orc")
+                    lake.convert(f"{name}_t")
             one, two = (c.id for c in connections.load())
             at = app()
             press(at)
