@@ -47,7 +47,7 @@ jobs:
         run: |
           code=true
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only HEAD^1 HEAD)
+            files=$(git diff --no-renames --name-only HEAD^1 HEAD)     # code moved into docs/ is a change of code
             echo "$files"
             if [ -n "$files" ] && ! grep -qvE '^(docs/|website/|[^/]+\.md$)' <<< "$files"; then code=false; fi
           fi
@@ -92,7 +92,7 @@ jobs:
       fail-fast: false
       matrix:
         include:                       # the parts of tests/parts.py, and replication once more with its tables in S3
-          - name: MySQL, random and killed
+          - name: MySQL, random tests and pages
           - name: MySQL, foreign keys
           - name: MySQL, changes
           - name: MySQL, verify

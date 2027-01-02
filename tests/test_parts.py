@@ -41,7 +41,7 @@ def test_no_file_with_tests_of_a_part_is_left_out():
     assert not may_have(ELSE, "test_cdc_s3.py") and not may_have("replication", "test_spark.py")
 
 
-@pytest.mark.parametrize("part", ["MySQL, random and killed", "MySQL, changes"])
+@pytest.mark.parametrize("part", ["MySQL, random tests and pages", "MySQL, changes"])
 def test_pytest_collects_a_part(part):
     """Two parts that share files."""
     done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "--part", part, str(TESTS)],

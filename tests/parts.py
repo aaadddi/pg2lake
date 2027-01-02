@@ -11,11 +11,11 @@ from fnmatch import fnmatchcase
 
 ELSE = "everything else"
 PARTS = {                                      # a pattern is a file, or a file::test
-    "MySQL, random and killed": ["test_mysql_*.py::test_random_*", "test_mysql_*.py::test_killed_*"],
+    "MySQL, random tests and pages": ["test_mysql_*.py::test_random_*", "test_mysql_*.py::test_killed_*", "test_app_mysql_*.py"],
     "MySQL, foreign keys": ["test_mysql_cascades.py"],
     "MySQL, changes": ["test_mysql_cdc.py", "test_mysql_collector.py"],
     "MySQL, verify": ["test_mysql_verify.py", "test_mysql_hidden.py"],
-    "replication, S3 and moving": ["test_cdc_s3.py", "test_cdc_move.py", "test_app_mysql_*.py"],
+    "replication, S3 and moving": ["test_cdc_s3.py", "test_cdc_move.py"],
     "replication": ["test_cdc_*.py", "test_app_*.py"],
     ELSE: [],
 }
