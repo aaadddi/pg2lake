@@ -109,7 +109,7 @@ def registered(settings: Settings, table: str) -> list[str]:
 
     try:
         iceberg = _registered_iceberg(settings, table) is not None
-    except Exception:                                  # unreadable: registering makes a new one, or says why it can't
+    except Exception:                                  # unreadable: register_again says so
         iceberg = True
     if not iceberg and table not in dict(versions(settings)):
         last = catalog.latest(settings.warehouse, table, "parquet")
@@ -117,6 +117,22 @@ def registered(settings: Settings, table: str) -> list[str]:
         iceberg = bool(last and "iceberg" in last[0].options.get(REGISTER_AS, []) and made and made.conversion_id != last[0].id)
     delta = catalog.latest_registration(settings.warehouse, table, "delta") is not None
     return [name for name, there in (("iceberg", iceberg), ("delta", delta)) if there]
+
+
+def register_again(settings: Settings, table: str, table_format: str) -> catalog.Registration:
+    """register, for a conversion, where nobody asked to replace this table. So an Iceberg table that is there must certainly
+    be one that `register` made: replication's can have older versions that would be lost."""
+    from .lakehouse import versions
+
+    if table_format == "iceberg" and table in dict(versions(settings)):
+        try:
+            ours = _registered_iceberg(settings, table) is not None
+        except Exception as error:
+            raise ValueError(f"its metadata can't be read ({type(error).__name__}), so it was left as it is. "
+                             f"`pg2lake register {table}` replaces it") from error
+        if not ours:
+            raise ValueError(f"it was made by replication, so it was left as it is. `pg2lake register {table}` replaces it")
+    return register(settings, table, table_format)
 
 
 def repaired_table(settings: Settings, table: str):

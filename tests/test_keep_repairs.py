@@ -170,7 +170,18 @@ def test_unreadable_metadata_does_not_stop_the_conversion(repaired):
     Path(iceberg(repaired).metadata_location.removeprefix("file://")).write_text("{}")
     assert tableformats.repaired_table(repaired, "t") is None
     made = export_table(repaired, "t")
-    assert made.rows == 1000 and made.registered == ["delta"] and "iceberg" in made.not_registered
+    assert made.rows == 1000 and made.registered == ["delta"] and "can't be read" in made.not_registered["iceberg"]
+
+
+def test_a_table_of_replication_is_never_replaced_by_a_conversion(repaired, monkeypatch):
+    with iceberg(repaired).transaction() as tx:
+        tx.set_properties({lakehouse.CDC_SOURCE: "postgres"})              # as `cdc drop` leaves it
+    place = iceberg(repaired).metadata_location
+    assert export_table(repaired, "t").registered == ["delta"]
+    # Even if the table couldn't be read for a moment when the conversion began.
+    monkeypatch.setattr(tableformats, "registered", lambda *_: ["iceberg"])
+    assert "made by replication" in export_table(repaired, "t").not_registered["iceberg"]
+    assert iceberg(repaired).metadata_location == place
 
 
 def test_registering_again_keeps_an_up_to_date_repair(repaired):

@@ -171,7 +171,7 @@ def export_table(
         result.left_as_is, registered = registered, []
     for table_format in registered:
         try:
-            tableformats.register(settings, table, table_format)
+            tableformats.register_again(settings, table, table_format)
             result.registered.append(table_format)
         except Exception as error:                 # the copy itself is fine
             result.not_registered[table_format] = redact(str(error), settings.dsn, settings.kind)
