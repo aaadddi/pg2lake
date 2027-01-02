@@ -18,6 +18,7 @@ from ..connection.duck import connect as connect_duckdb
 from ..copies.export import _quote
 from ..sources import logs
 from ..sources.changes import Delete, Insert, Truncate, Update
+from ..storage import disk_space
 from . import history
 from .batch import LoggedChange, TableBatch
 from .history import ChangeFile
@@ -344,7 +345,8 @@ def explain_message(change: Change, kind: str = DEFAULT_KIND) -> dict:
 # ---------------------------------------------------------------- housekeeping
 
 def merge_small_files(settings: Settings, table: str) -> None:
-    """Join the newest small files into one, so a short schedule doesn't leave thousands of them."""
+    """Join the newest small files into one, so a short schedule doesn't leave thousands of them. disk_space.NoRoom if that can't be
+    done now."""
     small = []
     for file in history.change_files(settings.warehouse, table):
         if file.bytes >= SMALL_FILE_BYTES:
@@ -355,6 +357,7 @@ def merge_small_files(settings: Settings, table: str) -> None:
     newest, oldest = small[0], small[-1]
     path = folder(settings, table) / f"merged-{oldest.first_snapshot}-{newest.end_position}.parquet"
     destination = str(path).replace("'", "''")
+    disk_space.check({path.parent: sum(f.bytes for f in small)})
     with connect_duckdb() as con:
         con.execute("COPY (SELECT * FROM read_parquet(?, union_by_name = true) ORDER BY commit_lsn, number) "
                     f"TO '{destination}' (FORMAT parquet, COMPRESSION zstd)", [[f.path for f in small]])

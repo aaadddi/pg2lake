@@ -89,23 +89,39 @@ def recover(settings: Settings, tables: list[str], positions: dict[str, int]) ->
     Any other unlisted file was never applied: its changes will be read from Postgres again.
     """
     unfinished = {s.id: s for s in history.snapshots(settings.warehouse, status=RUNNING)}
-    listed = {f.path for f in history.change_files(settings.warehouse)}
-    for table in tables:
-        for path in sorted(change_log.folder(settings, table).glob("*.parquet")):
-            if str(path) in listed:
-                continue
-            name = re.fullmatch(r"(\d+)-(\d+)", path.stem)
-            snapshot = unfinished.get(int(name[1])) if name else None
-            if snapshot and int(name[2]) <= positions[table]:
-                _adopt(settings, snapshot, table, path, int(name[2]))
-            else:
-                path.unlink()
+    for table, path, snapshot_id, end_position in _unlisted(settings, tables, positions, unfinished):
+        if snapshot_id is None:
+            path.unlink()
+        else:
+            _adopt(settings, unfinished[snapshot_id], table, path, end_position)
     for snapshot in unfinished.values():
         _settle(settings, snapshot)
         if _did_something(snapshot):
             _complete(settings, snapshot, tables, INTERRUPTED)
         else:
             history.delete_snapshot(settings.warehouse, snapshot.id)
+
+
+def delete_unapplied(settings: Settings, tables: list[str], positions: dict[str, int]) -> None:
+    """Only the part of recover() that deletes change files that were never applied. It writes nothing, so a full disk doesn't stop it."""
+    unfinished = {s.id for s in history.snapshots(settings.warehouse, status=RUNNING)}
+    for _, path, snapshot_id, _ in _unlisted(settings, tables, positions, unfinished):
+        if snapshot_id is None:
+            path.unlink()
+
+
+def _unlisted(settings: Settings, tables: list[str], positions: dict[str, int], unfinished) -> list[tuple]:
+    """Change files that aren't in the history: (table, path, snapshot id, end position). The last two are None if it was never applied.
+    `unfinished` has the ids of the snapshots that were cut short."""
+    listed, found = {f.path for f in history.change_files(settings.warehouse)}, []
+    for table in tables:
+        for path in sorted(change_log.folder(settings, table).glob("*.parquet")):
+            if str(path) in listed:
+                continue
+            name = re.fullmatch(r"(\d+)-(\d+)", path.stem)
+            applied = name and int(name[1]) in unfinished and int(name[2]) <= positions[table]
+            found.append((table, path, int(name[1]), int(name[2])) if applied else (table, path, None, None))
+    return found
 
 
 def _settle(settings: Settings, snapshot: Snapshot) -> None:
