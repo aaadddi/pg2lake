@@ -39,6 +39,8 @@ orders: 60/100   3,000,000 rows, 36 files, 27.9 MB, partitioning month(ordered_o
     ✓ rewrite: data identical before and after (fingerprint)
 ```
 
+In the web UI, the Table maintenance page also names the small files that the plan would merge.
+
 ## What `--apply` does
 
 1. **Rewrites** the current snapshot with deletes applied, sorted, near the target file size. The new partition spec, sort order and data go into one Iceberg transaction.

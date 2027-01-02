@@ -54,6 +54,7 @@ class DataFile:
     size: int
     records: int
     bounds: dict[str, tuple[Any, Any]] = field(default_factory=dict)  # column -> (lower, upper)
+    spec_id: int = 0            # the table's partitioning when the file was written
 
 
 @dataclass
@@ -115,6 +116,7 @@ def gather(tbl, name: str | None = None) -> TableFacts:
                     size=f["file_size_in_bytes"],
                     records=f["record_count"],
                     bounds=bounds,
+                    spec_id=f["spec_id"],
                 ))
             else:
                 delete_files.append(DeleteFile(f["file_path"], f["content"], f["file_size_in_bytes"], f["record_count"]))

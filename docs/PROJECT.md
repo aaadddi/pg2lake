@@ -72,7 +72,7 @@ same SQL on the source and on every engine × copy ─▶ results compared, medi
 | `query/engines.py` | DuckDB, ClickHouse and Spark behind one interface |
 | `query/compare.py`, `verify/rowcheck.py`, `query/runner.py` | Run, time, compare; totals per column; row-by-row check |
 | `verify/fingerprint.py` | The fingerprint of a table's rows, saved with each copy |
-| `maintenance/health.py`, `maintenance/repair.py` | Health score; plan, apply, verify, roll back |
+| `maintenance/health.py`, `maintenance/mergeable.py`, `maintenance/repair.py` | Health score; which files can be merged; plan, apply, verify, roll back |
 | `copies/disk_use.py`, `query/benchmark.py`, `query/presets.py` | Size report, saved benchmarks, example queries |
 | `api.py`, `cli/main.py`, `ui/app.py` | Python API, command line, Streamlit UI |
 

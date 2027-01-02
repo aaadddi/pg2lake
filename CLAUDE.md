@@ -275,6 +275,9 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Table maintenance (2027-01-02, issue 116) is the new name of "the doctor", in this file too. Where the old name still works, until the first release
   on PyPI: `OLD_NAME` in `cli/maintenance.py` (note on stderr), `Lake.doctor`, `PAGE_PATHS` in `ui/app.py`, `RENAMED` in `website/build.py`.
   Tests: `tests/test_old_names.py`.
+- Files that can be merged (2027-01-02, issue 116): `maintenance/mergeable.py`. The user's decisions: only small files that the plan really combines with
+  others, one row per file, ordered by date, only on the page (not in the command). `inspect.files()` gives months, years and hours as numbers since 1970, days as
+  dates, and after a change of partitioning the old fields too, as None. Tests: `tests/test_mergeable.py`.
 - Full disk (2027-01-02, issue 81): `storage/disk_space.py`. The user's decision: wait and retry, never expire a version before its retention, and
   leave 100 MB (`KEEP_FREE`), because clean-up writes metadata first. `CDC._make_room` runs before `collecting()`: MySQL's collector stops below 5 GB, and
   only the run can make room. `DiskFull` is retried like `S3Unavailable`. What writes much asks `disk_space.check` first. A lock must work at 0 bytes free

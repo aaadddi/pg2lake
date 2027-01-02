@@ -70,6 +70,7 @@ stay at the top.
 | `query/runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
 | `query/presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
 | `maintenance/health.py` | Iceberg table health score from metadata only ([maintenance.md](maintenance.md)). |
+| `maintenance/mergeable.py` | Which small files the plan would combine, by name ([maintenance.md](maintenance.md#which-files-it-merges)). |
 | `maintenance/repair.py` | `maintenance --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `connection/workspaces.py` | The folder each replication works in, and the name of its copies (`iceberg@backup`). |
 | `cdc/out_of_date.py` | Which copies may be out of date because the source changed rows without logging it, when they may be copied again, and what the user is told. |

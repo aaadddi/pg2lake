@@ -8,13 +8,38 @@ from ...connection import workspaces
 from ...connection.config import Settings
 from ...copies import lakehouse
 from ...copies.catalog import is_s3
-from ...maintenance import health, repair
 from ...formatting import human, local_time
+from ...maintenance import health, mergeable, repair
+from ...storage import iceberg_files
 from ..parts.charts import main_color
 from ..parts.places import IN_S3
 from ..parts.s3_login import show_s3_error
 from ..parts.state import reload_lake
-from ..parts.utils import figures, ms
+from ..parts.utils import figures, ms, table_with_more
+
+
+def show_mergeable(settings: Settings, tbl, facts: health.TableFacts, actions: list[repair.Action], small: int) -> None:
+    """The small files that the plan combines with others, one per row, oldest first. Nothing if there are none."""
+    try:
+        found = mergeable.of_table(tbl, facts, actions, small)
+    except Exception as error:
+        show_s3_error(error, settings, "mergeable_s3_login")
+        return
+    unknown = (f"{found.unknown:,} small files were written with an older partitioning. They are rewritten too, but what they "
+               "are merged with is only known then.") if found.unknown else ""
+    if not found.files:
+        if unknown:
+            st.caption(unknown)
+        return
+    with st.expander(f"Files that can be merged ({len(found.files):,})"):
+        st.caption("The small files that the plan below combines with others. This can be more than the number in the check "
+                   "above, which counts only the files that are too many. Applying the plan rewrites the whole table, not "
+                   "only these files." + (f" {unknown}" if unknown else ""))
+        frame = pd.DataFrame([{"file": f.path.rpartition("/")[2], "partition": f.partition,
+                               "added": local_time(f.added) if f.added else "", "size": human(f.size), "rows": f"{f.records:,}",
+                               "merged with": f.merged_with, "path": iceberg_files.plain(f.path)} for f in found.files])
+        columns = [c for c in frame.columns if c != "path" and frame[c].any()]       # no dates, or no partitions: no column
+        table_with_more(frame[[*columns, "path"]], columns, "mergeable")
 
 
 def render(settings: Settings) -> None:
@@ -59,6 +84,7 @@ def render(settings: Settings) -> None:
         st.markdown(f"{i}. {rec}")
 
     actions = repair.plan(facts, rep, retention_s=retention_s, small_file_size=small)
+    show_mergeable(settings, tbl, facts, actions, small)
     st.subheader("Fix it")
     if not actions:
         st.success("Nothing to do.")
