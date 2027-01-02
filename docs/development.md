@@ -25,7 +25,8 @@ website/        homepage and user guide for GitHub Pages (docs/*.md, put into la
 tests/          pytest (`uv run pytest`)
 sql/            setup scripts (sample data, Postgres indexes)
 scripts/        test_database.py (a test Postgres or MySQL in Docker), load_tpch.py (test data for any supported
-                database), load_tpch_cli.py (the same two, but it asks for everything), cdc_sandbox.py (a busy test Postgres)
+                database), load_tpch_cli.py (the same two, but it asks for everything), cdc_sandbox.py (a busy test Postgres),
+                ci_summary.py (the summary of a test run on GitHub)
 ```
 
 ## Run it and test it
@@ -48,6 +49,9 @@ uv sync --extra mongodb
 PG2LAKE_TEST_NO_SKIPS=1 uv run --no-sync pytest
 docker compose -f tests/services/docker-compose.yml down
 ```
+
+On GitHub, the page of a run shows a summary of each job: failures, the slowest tests and the time per file. Its log shows
+every test as it finishes, and the results can be downloaded there as JUnit files for 30 days.
 
 [PROJECT.md](PROJECT.md#14-tests) lists what the skipped tests need. To test replication under load, use the
 [sandbox](cdc-sandbox.md).
