@@ -36,6 +36,7 @@ import pyarrow as pa
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
 from ..connection.duck import load_extension
+from ..copies import date_limits
 from ..copies.catalog import is_s3
 from ..query.compare import RunResult, compare
 from ..storage import iceberg_files
@@ -238,7 +239,15 @@ def _rewrite(tbl, params: dict) -> None:
             "write.parquet.compression-codec": "zstd",
             "write.parquet.compression-level": "3",
         })
+        # Only for the files written here: the table's own settings are the same afterwards.
+        for_dates = date_limits.without_ends(date_limits.in_rows(data))
+        before = {name: tbl.properties[name] for name in for_dates if name in tbl.properties}
+        if for_dates:
+            tx.set_properties(for_dates)
         tx.overwrite(data)
+        if for_dates:
+            tx.remove_properties(*for_dates)
+            tx.set_properties(before)
 
 
 def _referenced(tbl) -> set[str]:

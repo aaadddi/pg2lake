@@ -23,7 +23,7 @@ summary: What pg2lake can touch, what it stores, and what doesn't work yet.
 | CDC | Postgres to Iceberg only. Copy-on-write, no partitioned tables, no automatic schema changes |
 | MySQL, MariaDB | Export, register, verify and storage only. No CDC, live queries or benchmarks |
 | Doctor | Iceberg only. Loads the table into memory to rewrite it |
-| Types | Unconstrained `numeric` becomes double. Infinite dates fail in Iceberg and Avro, infinite timestamps in Iceberg and ORC |
+| Types | Unconstrained `numeric` becomes double. Infinite dates are exact in Parquet, Iceberg and Delta, but ClickHouse and Spark can't show them. They fail in Avro, and infinite timestamps in ORC |
 | Concurrency | Nothing prevents two exports of the same table at once |
 | Spark | Sees only copies inside the repository clone |
 

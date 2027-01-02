@@ -19,7 +19,7 @@ from ..connection import workspaces
 from ..connection.config import Settings
 from ..query.runner import target_label
 from ..storage import iceberg_files, s3, s3_copies
-from . import catalog, lakehouse
+from . import catalog, date_limits, lakehouse
 from .formats import FORMATS, parquet_files
 
 MAX_DOWNLOAD = 1024**3        # the browser gets it from this process's memory
@@ -130,7 +130,7 @@ def preview(duck, c: Copy, limit: int = 100):
     """The first rows, as an Arrow table."""
     with duck.lock:
         duck.open_copies([(c.format, c.table)])
-        return duck.con.sql(f"SELECT * FROM {_view(c)} LIMIT {int(limit)}").to_arrow_table()
+        return date_limits.first_rows(duck.con, _view(c), limit)
 
 
 def download_name(c: Copy) -> str:

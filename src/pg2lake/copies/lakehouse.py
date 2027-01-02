@@ -25,7 +25,7 @@ from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
 from ..connection.duck import load_extension
 from ..storage import iceberg_files
-from . import formats
+from . import date_limits, formats
 from .catalog import is_s3
 
 # pg2lake's --transform names -> PyIceberg partition transforms (same meaning as export.TRANSFORMS).
@@ -166,7 +166,7 @@ def register_table(
 
         # Metadata-only: Iceberg manifests now point at the existing files.
         with formats.storable(table, "Iceberg"):
-            tbl.add_files(file_paths=files)
+            date_limits.add_files(tbl, files)
     except BaseException:
         # Without data, the new table would break every later query. Its files go too, for the reason in drop_table.
         catalog.drop_table(ident)

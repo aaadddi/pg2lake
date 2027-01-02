@@ -530,8 +530,9 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - **One large transaction is held in memory**, with every change it made.
 - **Held WAL drops with a delay.** Postgres frees it some time after pg2lake confirms, so the reported number can stay at
   hundreds of MB for a while after a large catch-up.
-- **Infinite dates and dates before year 1 stop replication** with an error: PyIceberg can't store them. It continues
-  once no such value is left in the row's latest version.
+- **Infinite dates, and years outside 1 to 9999,** are replicated exactly, but queries that filter on that column can't skip the
+  files that hold one (see [formats.md](formats.md#infinite-dates-and-years-outside-1-to-9999)). A timestamp after the year 294247
+  still stops replication with an error, because DuckDB can't hold it.
 - **`ALTER TABLE … TYPE … USING` with the same type** rewrites values without any trace in the WAL. `verify` finds it.
 - `verify` applies the waiting changes and compares both sides at one position of the log, so it can run while the application
   writes. It waits for transactions with open changes, up to `--timeout`. See [verification.md](verification.md).

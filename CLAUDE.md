@@ -148,6 +148,11 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   `Conversion.options["fingerprint"]`. When a copy differs, `rowcheck._what_changed` compares it with that: `outdated` (exit
   code 4) or `different`. Never hash the source in a second read. Tests: `tests/test_fingerprint.py`.
 
+- Infinite dates (2027-01-02, issue 114): also years outside 1 to 9999, which Python can't hold. `copies/date_limits.py` leaves out a column's
+  min/max where PyIceberg or delta-rs would fail: write Iceberg files through it. Postgres's text goes through `sources/postgres/dates.py`,
+  because DuckDB reads `0044-03-15 00:00:00 BC` as AD without an error. DuckDB gives Python 9999-12-31 for `infinity`: results go through
+  `query/infinite.py`. Tests: `tests/test_infinite_dates.py`.
+
 - Newcomer set-up (2026-12-27): `scripts/test_database.py up [mysql]` starts a disposable database in Docker and fills it with
   `load_tpch.py`. README = pitch, feature lists, a guide that was run as written; everything longer is in `docs/`. When a feature
   is finished, move it between the README's lists. Open an Iceberg table a user named with `lakehouse.open_table` (clear error).

@@ -18,7 +18,7 @@ import pyarrow as pa
 from .. import sources
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
-from ..copies import formats
+from ..copies import date_limits, formats
 from ..copies.catalog import is_s3
 from ..copies.export import _quote, portable_columns, source_query
 from ..copies.lakehouse import CDC_POSITION as POSITION
@@ -310,7 +310,7 @@ def _write_files(con, tbl, query: str) -> list:
     data = data.rename_columns(arrow_schema.names).cast(arrow_schema)
     new = iceberg_files.NewFiles(tbl.io)
     try:
-        return list(_dataframe_to_data_files(tbl.metadata, data, new))
+        return list(_dataframe_to_data_files(date_limits.for_writing(tbl.metadata, date_limits.in_rows(data)), data, new))
     except BaseException:
         new.give_up()
         raise

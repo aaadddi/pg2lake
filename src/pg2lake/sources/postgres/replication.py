@@ -17,6 +17,7 @@ from psycopg import sql
 from psycopg.pq import Format
 
 from ..changes import Table, TooSlow
+from .dates import duckdb_text
 from .pgoutput import lsn_to_int, lsn_to_str
 
 LOCK_WAIT_S = 5              # for changing a table's REPLICA IDENTITY
@@ -42,8 +43,8 @@ def _inet(v: str) -> str:
 # Only types checked to give exactly the value the snapshot stores (tests/test_cdc_postgres.py).
 CONVERTERS = {
     **dict.fromkeys(["int2", "int4", "int8", "numeric", "float4", "float8", "bool", "text", "varchar", "name",
-                     "uuid", "json", "jsonb", "bytea", "date", "timestamp", "timestamptz", "time", "timetz", "cidr",
-                     "macaddr", "bit"]),
+                     "uuid", "json", "jsonb", "bytea", "time", "timetz", "cidr", "macaddr", "bit"]),
+    **dict.fromkeys(["date", "timestamp", "timestamptz"], duckdb_text),
     "bpchar": lambda v: v.rstrip(" "),
     "inet": _inet,
 }

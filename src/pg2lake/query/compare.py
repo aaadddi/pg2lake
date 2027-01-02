@@ -22,7 +22,9 @@ from psycopg.types.string import TextLoader
 
 from .. import sources
 from ..connection.config import Settings
+from ..sources.postgres import dates
 from ..sources.postgres import source as pg
+from . import infinite
 
 # Running arbitrary user SQL against the source needs that source's own SQL dialect, so today
 # this only works for Postgres. A MySQL source still converts and verifies (through DuckDB, see
@@ -114,6 +116,7 @@ def run_postgres(settings: Settings, sql: str, runs: int = 3, timeout_s: int = 1
                 cur.execute(SQL("SET TRANSACTION SNAPSHOT {}").format(snapshot))
             # As text, like in the copies: Python has no months, so "1 mon" would become 30 days.
             cur.adapters.register_loader("interval", TextLoader)
+            dates.keep_all(cur)
             for i in range(runs + warmup):   # warmup is a bool: one extra run when True
                 start = time.perf_counter()
                 cur.execute(sql)
@@ -158,11 +161,19 @@ def run_lakehouse(con, sql: str, runs: int = 3, target: str | None = None, engin
             if len(rows) > MAX_ROWS:
                 result.abort()
         res.columns = [d[0] for d in cur.description]
+        rows = infinite.exact(cur, sql, rows, MAX_ROWS + 1)
         res.truncated = len(rows) > MAX_ROWS
         res.rows = rows[:MAX_ROWS]
     except Exception as e:
         res.error = f"{type(e).__name__}: {e}"
     return res
+
+
+def _dates_as_text(v):
+    """An array with its dates written the way _norm does. Inner arrays stay arrays, and other values stay as they are."""
+    if isinstance(v, (list, tuple)):
+        return [_dates_as_text(one) for one in v]
+    return _norm(v) if isinstance(v, dt.date) else v
 
 
 def _norm(v):
@@ -185,6 +196,8 @@ def _norm(v):
         return v.isoformat()
     if isinstance(v, dt.date):
         return v.isoformat()
+    if isinstance(v, (list, tuple)):
+        return str(_dates_as_text(v))
     return str(v)
 
 
