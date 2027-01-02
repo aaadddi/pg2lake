@@ -148,20 +148,28 @@ def repaired_table(settings: Settings, table: str):
     return tbl if now.ok and now.data_files and not now.shares_parquet else None
 
 
+def _files_replaced(conv: catalog.Conversion) -> bool:
+    """Whether the files of a Parquet copy aren't the ones this conversion wrote: one that was killed can have replaced them."""
+    place = Path(conv.location)
+    now, saved = formats.written(place), conv.options.get("written")
+    if saved is None:                                  # recorded before 2027-01-02: always after its files were written
+        replaced = any(t > conv.created_at * 1e9 for t in now)
+    else:
+        replaced = now != saved
+    return replaced or formats.measure("parquet", place)["file_sizes"] != conv.file_sizes
+
+
 def _keep(settings: Settings, table: str) -> catalog.Registration | None:
     """The registration of a repaired Iceberg table, with today's numbers; None if there is no such table. An error if the
     Parquet files aren't the recorded ones: a conversion that was killed has replaced them, so the table is out of date, but
     how the new files are laid out isn't known either."""
-    if not (tbl := repaired_table(settings, table)):
+    if not repaired_table(settings, table):
         return None
-    conv = _parquet_conversion(settings, table)
-    place, saved = Path(conv.location), conv.options.get("written")              # not saved before 2027-01-02
-    if (formats.measure("parquet", place)["file_sizes"] != conv.file_sizes
-            or saved is not None and saved != formats.written(place)):
+    if _files_replaced(_parquet_conversion(settings, table)):
         raise ValueError(f"The last conversion of {table} was interrupted after it had replaced the Parquet files. Nothing was "
                          f"registered. Run `pg2lake convert {table}` first.")
     now = status(settings, table, "iceberg")
-    return replace_fields(catalog.latest_registration(settings.warehouse, table, "iceberg"), location=tbl.metadata_location,
+    return replace_fields(catalog.latest_registration(settings.warehouse, table, "iceberg"), location=now.location,
                           data_files=now.data_files, metadata_files=now.metadata_files, metadata_bytes=now.metadata_bytes,
                           kept=True)
 

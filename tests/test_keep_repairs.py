@@ -28,6 +28,7 @@ NAIVE = {"partition_by": "day", "transform": "month"}
 
 
 def iceberg(s):
+    """The Iceberg table as it is now."""
     return lakehouse.open_table(s, "t")
 
 
@@ -38,6 +39,7 @@ def look(s):
 
 
 def repair(s):
+    """Let the doctor do everything it recommends. Returns what `look` shows then."""
     facts = health.gather(iceberg(s), name="t")
     done = maintenance.apply(s, "t", maintenance.plan(facts, health.diagnose(facts), retention_s=0), retention_s=0)
     assert done.verified and done.before["score"] < done.after["score"], done
@@ -45,10 +47,12 @@ def repair(s):
 
 
 def states(s):
+    """The state of the Iceberg and the Delta table, such as ["ok", "stale"]."""
     return [tableformats.status(s, "t", f).state for f in ("iceberg", "delta")]
 
 
 def all_rows_match(s, *targets):
+    """Compare every row with the source. These copies must be there, and no others."""
     found = {r.key: r.status for r in verify(s)}
     assert found == dict.fromkeys(targets or ("parquet", "iceberg", "delta"), MATCHED), found
 
@@ -101,18 +105,21 @@ def test_only_a_file_size_leaves_the_rest_of_the_repair(repaired):
     good = look(repaired)
     export_table(repaired, "t", target_file_size="64MB")
     assert look(repaired)[1:3] == good[1:3] and health.gather(iceberg(repaired)).target_file_size == 64 * 1024**2
+    all_rows_match(repaired)
 
 
 def test_none_asks_for_no_partitions(repaired):
     export_table(repaired, "t", partition_by=layout.NONE)
     options = catalog.current(repaired.warehouse, "t", "parquet")[0].options
     assert options["partition_by"] is None and options["sort_by"] is None and layout.REPAIRED not in options
+    all_rows_match(repaired)
 
 
 def test_other_formats_keep_their_own_layout(repaired):
     export_table(repaired, "t", "orc")
     assert catalog.current(repaired.warehouse, "t", "orc")[0].options["sort_by"] is None
     assert states(repaired) == ["ok", "ok"]
+    all_rows_match(repaired, "parquet", "orc", "iceberg", "delta")
 
 
 def test_a_column_that_is_gone_does_not_stop_the_conversion(repaired):
@@ -136,6 +143,7 @@ def test_a_partition_column_of_another_type_does_not_stop_the_conversion(lake): 
 def test_choosing_the_repaired_layout_yourself_is_a_choice(repaired):
     made = export_table(repaired, "t", sort_by=look(repaired)[2])
     assert made.layout_note == "" and layout.REPAIRED not in catalog.current(repaired.warehouse, "t", "parquet")[0].options
+    all_rows_match(repaired)
 
 
 def test_what_is_typed_as_sorting():
@@ -150,12 +158,14 @@ def test_a_table_with_many_commits_is_still_known(repaired):
         with iceberg(repaired).transaction() as tx:
             tx.set_properties({"n": str(n)})
     assert tableformats.register(repaired, "t", "iceberg").kept
+    all_rows_match(repaired)
 
 
 def test_a_registration_that_left_no_table_is_tried_again(repaired, monkeypatch):
     from pyiceberg.table import Table
 
     def fail(*_, **__):
+        """As a disk that is full."""
         raise OSError("no room")
 
     with monkeypatch.context() as m:
@@ -174,6 +184,7 @@ def test_unreadable_metadata_does_not_stop_the_conversion(repaired):
     assert tableformats.repaired_table(repaired, "t") is None
     made = export_table(repaired, "t")
     assert made.rows == 1000 and made.registered == ["delta"] and "can't be read" in made.not_registered["iceberg"]
+    all_rows_match(repaired, "parquet", "delta")
 
 
 def test_a_table_of_replication_is_never_replaced_by_a_conversion(repaired, monkeypatch):
@@ -204,16 +215,21 @@ def test_a_damaged_repair_is_not_kept(repaired):
     all_rows_match(repaired)
 
 
-@pytest.mark.parametrize("same_sizes", [False, True])
-def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch, same_sizes):
+@pytest.mark.parametrize("noticed_by", ["size", "time of each file", "time of the conversion"])
+def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch, noticed_by):
     def fail(*_, **__):
+        """As if pg2lake was stopped at this point."""
         raise KeyboardInterrupt
 
+    if noticed_by == "time of the conversion":                             # recorded by an older version of pg2lake
+        with sqlite3.connect(repaired.warehouse / "pg2lake.db") as con:
+            con.execute("UPDATE conversions SET options = json_remove(options, '$.written')")
+        assert tableformats.register(repaired, "t", "iceberg").kept
     change_source(repaired, "DELETE FROM s.t WHERE id < 500")
     with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
         m.setattr(catalog, "record", fail)                                 # the files are replaced, but nobody noted it
         export_table(repaired, "t")
-    if same_sizes:                                                         # as if the new files were just as big
+    if noticed_by != "size":                                               # as if the new files were just as big
         sizes = formats.measure("parquet", repaired.out_dir / "parquet" / "t")["file_sizes"]
         with sqlite3.connect(repaired.warehouse / "pg2lake.db") as con:
             con.execute("UPDATE conversions SET file_sizes = ?", (json.dumps(sizes),))
@@ -227,6 +243,7 @@ def test_a_repair_older_than_the_parquet_files_is_not_kept(repaired, monkeypatch
 
 def test_the_source_going_away_changes_nothing(repaired, monkeypatch):
     def fail(*_):
+        """As a source that can't be reached any more."""
         raise OSError("connection lost")
 
     with monkeypatch.context() as m, pytest.raises(OSError):
@@ -238,6 +255,7 @@ def test_the_source_going_away_changes_nothing(repaired, monkeypatch):
 
 def test_the_copy_stays_if_registering_again_fails(repaired, monkeypatch):
     def fail(*_, **__):
+        """As a disk that is full."""
         raise OSError("no room")
 
     with monkeypatch.context() as m:
@@ -252,6 +270,7 @@ def test_nothing_is_registered_that_was_not_before(lake):  # noqa: F811
     assert export_table(lake, "t").registered == export_table(lake, "t").registered == []
     tableformats.register(lake, "t", "delta")
     assert export_table(lake, "t").registered == ["delta"] and states(lake) == ["not registered", "ok"]
+    all_rows_match(lake, "parquet", "delta")
 
 
 @pytest.mark.skipif(not S3, reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
@@ -261,6 +280,7 @@ def test_a_copy_that_moves_to_s3_leaves_the_tables_alone(repaired, monkeypatch):
     assert made.left_as_is == ["iceberg", "delta"] and made.registered == [] and not made.not_registered
     assert "keeps the repaired layout" in made.layout_note and look(repaired) == good
     assert states(repaired)[0] == "stale"
+    all_rows_match(repaired, "parquet")
 
 
 @live
@@ -302,3 +322,4 @@ def test_command_line_and_interface(src, capsys, monkeypatch):  # noqa: F811
     out = capsys.readouterr().out
     assert "keeps the repaired layout: no partitions, sorted by id" in out and "Iceberg and Delta Lake again" in out
     assert states(s) == ["ok", "ok"] and look(s)[2] == ["id"]
+    main(["verify", "t"])                          # ends with an error if a row differs
