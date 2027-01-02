@@ -164,7 +164,8 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 
 - CI (2026-12-27): `.github/workflows/tests.yml` runs all tests; its servers are in `tests/services/`. `PG2LAKE_TEST_NO_SKIPS=1` makes a
   skipped test a failure, so a new test that needs a server needs that server there. `scripts/ci_summary.py` writes the summary on a
-  run's page; the options of pytest are in `PYTEST_ADDOPTS` of the workflow (issue 120). Tests share servers: only touch your own rows,
+  run's page; the options of pytest are in `PYTEST_ADDOPTS` of the workflow (issue 120). `tests/parts.py` divides the tests over the jobs and has `rounds(full, short)`
+  for long random tests: pull requests do the short version, the run at night the full one. Main requires only the job "All tests". Tests share servers: only touch your own rows,
   slots and connections.
 
 - Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `doctor/`,
@@ -266,6 +267,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
 - Table ids (2026-12-31): `Pipeline.published` is saved for pg2lake's own publications too, because log messages and copies go by name and two
   tables can swap names. Older plans have none: `log._find_ids` takes them from the publication's entries, which are in the plan's order and
   written by the transaction that made the publication (`xmin`). Tests: the last part of `tests/test_cdc_postgres.py`.
+- Full disk (2027-01-02, issue 81): `storage/disk_space.py`. The user's decision: wait and retry, never expire a version before its retention, and
+  leave 100 MB (`KEEP_FREE`), because clean-up writes metadata first. `CDC._make_room` runs before `collecting()`: MySQL's collector stops below 5 GB, and
+  only the run can make room. `DiskFull` is retried like `S3Unavailable`. What writes much asks `disk_space.check` first. A lock must work at 0 bytes free
+  (journal in memory), and only SQLite's BUSY is `Busy`. Tests: `tests/test_cdc_full_disk.py` with `tests/small_disk.py`; a real small disk: `hdiutil`.
 - Problems and later plans are GitHub issues on `aaadddi/pg2lake` (since 2026-12-29); K numbers are in their titles.
 
 ## Gotchas learned

@@ -307,7 +307,9 @@ These need a server, and are skipped without one:
 | `test_check_warnings.py` (warnings of `check` on the command line and the page) | Nothing |
 | `test_cdc_new_files.py` (a write that fails leaves no data files, also none that were written at the same time) | Nothing |
 | `test_mysql_collector.py` (saving MySQL's log: killed and cut off at random, silent connections, a deleted, reset or shortened log, a full disk, large transactions) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog |
-| `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
+| `test_mysql_cdc.py` (MySQL's changes in the copy: every type, killed at random, errors between the steps, statements that stop it, a deleted log, a full limit, a nearly full disk, S3 away) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB. It deletes the server's binlog. For S3 also `PG2LAKE_TEST_S3`, see `test_s3.py` |
+| `test_cdc_full_disk.py` (a full disk: cleaning up first, the schedule goes on by itself, nothing is left of failed runs) | `PG2LAKE_TEST_CDC_PG` |
+| `test_disk_space.py` (recognising a full disk in the errors of each library, what stays free, locks without room) | Nothing |
 | `test_mysql_verify.py` (`verify` on tables replicated from MySQL, while an application writes) | `PG2LAKE_TEST_MYSQL`; not MariaDB |
 | `test_mysql_cascades.py` (child tables changed by foreign keys are copied again: every kind, parents that aren't replicated, random writes, cut off anywhere) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
 | `test_mysql_hidden.py` (sessions that turn MySQL's logging off are seen and told once, and so are statistics that are off, full or cut off, and looking that fails; also while the saved log is full, and during a large transaction) | `PG2LAKE_TEST_MYSQL`, for the part with a server; not MariaDB |
@@ -356,6 +358,9 @@ left an Iceberg table without data behind, and every later `pg2lake query` faile
 
 **Fixed on 2026-12-29:** K19 (a folder's note left out the kind of database, so Postgres and MySQL at the same address, port and
 names looked the same). The note now also holds the connection's id.
+
+**Fixed on 2027-01-02:** replication couldn't recover from a full disk ([#81](https://github.com/aaadddi/pg2lake/issues/81)): it cleaned up only after a
+run that worked. Now it cleans up first, leaves 100 MB free and keeps trying. Nothing was ever damaged by it.
 
 **Fixed on 2027-01-02:** K9 (a column that DuckDB types as `JSON` couldn't be registered as Iceberg). It is now written as
 text. `json` and `jsonb` columns of Postgres, MySQL and MariaDB never arrived that way, so their copies were always right.

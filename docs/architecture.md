@@ -47,6 +47,7 @@ stay at the top.
 | `storage/s3_login.py` | Which S3 login is used, and choosing another: shared by the interface and `pg2lake s3 login`. |
 | `storage/aws_logins.py` | The AWS logins in `~/.aws`, and signing in through the browser. |
 | `storage/s3.py` | Files in S3: login, list, upload, copy, delete, and letting DuckDB read. |
+| `storage/disk_space.py` | How much room the disks have, what replication leaves free, and whether an error means a full disk. |
 | `storage/transfer.py` | Copies files between folders on this computer and in S3. |
 | `storage/iceberg_files.py` | An Iceberg table's files, on this computer or in S3: reading, listing and deleting them. |
 | `storage/s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |

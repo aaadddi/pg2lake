@@ -1,6 +1,8 @@
-# Runs the tests on every pull request, and on main after a merge.
+# Runs the tests on every pull request, on main after a merge, and every night with all rounds of the long random tests.
 # "quick" is what `uv run pytest` does on a computer without databases. "complete" starts real ones and fails if a test
 # is skipped, so a server that didn't start can't look like a success.
+# tests/parts.py divides the tests over the jobs of "complete". "All tests" passes only if everything did: it is the one
+# check that main requires, so jobs can be renamed and divided again.
 # The page of a run shows a summary of each job (scripts/ci_summary.py), and keeps its results as a file for 30 days.
 name: Tests
 
@@ -8,13 +10,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "23 2 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -22,8 +26,33 @@ env:
   PYTEST_ADDOPTS: >-
     -v -rs --durations=20 -o console_output_style=times -o faulthandler_timeout=300
     -o junit_family=xunit1 --junitxml=test-results.xml
+  # Fewer rounds of the long random tests (tests/parts.py), except at night and in a run that someone starts.
+  PG2LAKE_TEST_SHORT: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '1' || '' }}
 
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2           # GitHub tests a merge commit: compared with its first parent, it is the pull request
+      - name: Is it more than documentation?
+        id: look
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --no-renames --name-only HEAD^1 HEAD)     # code moved into docs/ is a change of code
+            echo "$files"
+            if [ -n "$files" ] && ! grep -qvE '^(docs/|website/|[^/]+\.md$)' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   quick:
     name: quick (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
@@ -57,22 +86,23 @@ jobs:
 
   complete:
     name: complete (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
+        include:                       # the parts of tests/parts.py, and replication once more with its tables in S3
+          - name: MySQL, random tests and pages
+          - name: MySQL, foreign keys
+          - name: MySQL, changes
+          - name: MySQL, verify
+          - name: replication, S3 and moving
           - name: replication
-            tests: tests/test_cdc_*.py tests/test_app_*.py
             spark: true
           - name: replication to S3
             tests: tests/test_cdc_postgres.py tests/test_cdc_verify.py tests/test_cdc_history.py tests/test_cdc_no_key.py
             replicate_to_s3: "1"        # a few of these only make sense on a local disk, and are skipped
-          - name: replication from MySQL
-            tests: tests/test_mysql_cdc.py tests/test_mysql_cascades.py tests/test_mysql_collector.py
           - name: everything else
-            tests: >-
-              tests --ignore-glob=tests/test_cdc_*.py --ignore-glob=tests/test_app_*.py
-              --ignore=tests/test_mysql_cdc.py --ignore=tests/test_mysql_cascades.py --ignore=tests/test_mysql_collector.py
             spark: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -95,7 +125,7 @@ jobs:
           PG2LAKE_TEST_CDC_S3: ${{ matrix.replicate_to_s3 }}
           PG2LAKE_TEST_NO_SKIPS: ${{ matrix.replicate_to_s3 == '' && '1' || '' }}
         timeout-minutes: 25        # less than the job has, for the same reason
-        run: uv run --no-sync pytest ${{ matrix.tests }}
+        run: uv run --no-sync pytest ${{ matrix.tests || format('--part "{0}"', matrix.name) }}
       - name: Summary
         if: ${{ !cancelled() }}
         env:
@@ -112,3 +142,22 @@ jobs:
         run: |
           docker compose -f tests/services/docker-compose.yml logs --tail 100
           docker logs --tail 100 pg2lake-spark || true
+
+  all:
+    name: All tests
+    needs: [changes, quick, complete]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Did every job pass?
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          QUICK: ${{ needs.quick.result }}
+          COMPLETE: ${{ needs.complete.result }}
+        run: |
+          echo "changes: $CHANGES, more than documentation: $CODE, quick: $QUICK, complete: $COMPLETE"
+          if [ "$CHANGES" != success ] || [ "$QUICK" != success ]; then exit 1; fi
+          if [ "$COMPLETE" = skipped ] && [ "$CODE" = false ]; then exit 0; fi       # only documentation changed
+          if [ "$COMPLETE" != success ]; then exit 1; fi

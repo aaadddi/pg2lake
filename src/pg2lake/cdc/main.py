@@ -26,9 +26,12 @@ import logging
 import math
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
+from pathlib import Path
 
 from pyiceberg.exceptions import NoSuchTableError
 
@@ -42,11 +45,11 @@ from ..formatting import duration_label, local_time
 from ..sources import LABELS, logs
 from ..sources import list_tables as source_tables
 from ..sources.changes import Check, LogBroken, LoginRefused, LogStatus, LogWaits, ReadElsewhere
-from ..storage import s3
+from ..storage import disk_space, s3
 from . import change_log, history, iceberg, move_record, out_of_date, state, versions
 from .batch import Batch, LoggedChange, SchemaChanged, describe_change
 from .destination import check_unused, prepare, resolve_folder, saved_folder
-from .recorder import Recorder, record_first_snapshot, recover
+from .recorder import Recorder, delete_unapplied, record_first_snapshot, recover
 
 FORMATS = ("iceberg",)
 # Where tables can go -> (seconds between snapshots, target file size) unless the user chooses. Changing one row rewrites
@@ -88,9 +91,14 @@ class S3Unavailable(CDCError):
     """S3 can't be used right now. Nothing is lost: the next run continues where the last one ended."""
 
 
+class DiskFull(CDCError):
+    """A disk of this computer has too little room. Nothing is lost: the next run that has room continues where the last one ended."""
+
+
 @contextmanager
-def _s3_explained():
-    """Turn the errors of the libraries that use S3 into one that says what is wrong."""
+def _explained(warehouse: Path, advice=lambda: ""):
+    """Turn what libraries say when S3 can't be used or the disk is full into an error that says what is wrong. `advice()` is
+    what to do about a full disk."""
     try:
         yield
     except CDCError:
@@ -98,6 +106,8 @@ def _s3_explained():
     except Exception as e:
         if why := s3.explain(e):
             raise S3Unavailable(why) from e
+        if why := disk_space.explain(e, warehouse):
+            raise DiskFull(f"{why}. {advice()}".removesuffix(". ")) from e
         raise
 
 
@@ -187,7 +197,7 @@ class CDC:
         The present copies are replaced at the end, and with them the rows of earlier snapshots; the lists of snapshots and changes
         stay. If it fails or is killed, the replication is still there, to try again."""
         s = self.settings
-        with _s3_explained(), state.lock(s.warehouse), self.source.connect(s) as conn:
+        with _explained(self.settings.warehouse), state.lock(s.warehouse), self.source.connect(s) as conn:
             self._can_start_over(conn)
             p = state.load(s.warehouse)                # only now: finishing a move changes its folder and interval
             return self._init(p.tables, p.format, p.destination, p.folder, p.every_s, p.retention_s, p.history_s, self._file_size(p), True,
@@ -197,7 +207,7 @@ class CDC:
 
     def _file_size(self, p: state.Pipeline) -> str | None:
         """The target file size of the tables, else the one they were set up with. None, for the default, if neither is known."""
-        with _s3_explained():
+        with _explained(self.settings.warehouse):
             for t in p.tables:
                 try:
                     return f"{iceberg.target_bytes(self.settings, t)}B"
@@ -235,7 +245,7 @@ class CDC:
         target_bytes = parse_size(target_file_size)
         root = resolve_folder(s, folder)
 
-        with (_s3_explained(), nullcontext() if again else state.lock(s.warehouse),
+        with (_explained(self.settings.warehouse), nullcontext() if again else state.lock(s.warehouse),
               nullcontext(again) if again else self.source.connect(s) as conn):
             old = state.load(s.warehouse)
             if old and old.state == "replicating" and not again:
@@ -405,7 +415,7 @@ class CDC:
     def delete_snapshot(self, snapshot_id: int) -> None:
         """Delete a snapshot's record and stop keeping its data. The change log is not affected."""
         warehouse = self.settings.warehouse
-        with _s3_explained(), state.lock(warehouse, wait_s=10):
+        with _explained(self.settings.warehouse), state.lock(warehouse, wait_s=10):
             found = history.snapshot(warehouse, snapshot_id)
             if found is None:
                 raise CDCError(f"There is no snapshot {snapshot_id}")
@@ -428,10 +438,9 @@ class CDC:
         """_run, with a failure saved for status()."""
         s = self.settings
         try:
-            self._repair_move()
-            p = self._pipeline()
-            with _s3_explained():
-                return self._run(p, kind, name, until, deadline)
+            with _explained(s.warehouse, self._room_advice):
+                self._repair_move()
+                return self._run(self._pipeline(), kind, name, until, deadline)
         except NotReady:
             raise
         except Exception as e:
@@ -439,13 +448,24 @@ class CDC:
             if p is None or p.state != "replicating":
                 raise
             p.last_error = self._saved_error(e)
-            state.save(s.warehouse, p)
+            try:
+                state.save(s.warehouse, p)
+            except sqlite3.Error as not_saved:        # such as on a full disk. The error itself is the one to show
+                self.logger.warning("could not save why the run failed: %s", not_saved)
             raise
+
+    def _room_advice(self) -> str:
+        """What to do if a run has too little room."""
+        p = state.load(self.settings.warehouse)
+        kept = f", or keep them for a shorter time with `{self.command('set')} --retention`" if p and p.retention_s else ""
+        return (f"Replaced files are deleted when they are older than {duration_label(p.retention_s) if p else 'the retention'}. Free some space{kept}. "
+                "Replication then goes on where it ended")
 
     def _saved_error(self, e: BaseException) -> dict:
         """An error for state.Pipeline.last_error, without the password."""
         text = {"message": str(e) or type(e).__name__} | ({"reason": e.reason} if isinstance(e, NeedsNewCopy) else {})
-        return {"at": time.time()} | {name: redact(value, self.settings.dsn, self.settings.kind) for name, value in text.items()}
+        known = {"at": time.time()} | ({"no_room": True} if isinstance(e, DiskFull) else {})
+        return known | {name: redact(value, self.settings.dsn, self.settings.kind) for name, value in text.items()}
 
     def note_broken(self, error: LogBroken, checked: state.Pipeline) -> None:
         """Save that the log can't be continued, found by someone else than a run, so that status() shows it. Not if the tables
@@ -460,12 +480,14 @@ class CDC:
     def _run(self, p: state.Pipeline, kind: str, name: str, until: int | None = None, deadline: float | None = None) -> dict:
         """Read the log in rounds until position `until`, by default the one it has now, applying each round."""
         s, start = self.settings, time.perf_counter()
-        with self.source.collecting(s, p), self.source.connect(s) as conn:
+        with ExitStack() as held, self.source.connect(s) as conn:
             self._check_source(conn, p)
             try:
                 applied = {t: iceberg.position(s, t) for t in p.tables}
             except iceberg.Released as e:
                 raise NeedsNewCopy(str(e), self._start_over()) from None
+            self._make_room(p, applied)                      # only now: the tables are still ours
+            held.enter_context(self.source.collecting(s, p))         # only now: without room it would only wait for some
             recover(s, p.tables, applied)
             before = self.source.unlogged(s, conn, p)[0] if p.cascades else []
             now, captured_at = self.source.current_position(conn)
@@ -547,6 +569,7 @@ class CDC:
             self.logger.warning("%s may be out of date since %s: %s. Copying it again", t, local_time(p.out_of_date[t]["since"]),
                                 p.out_of_date[t]["why"])
         try:
+            iceberg.check_room_to_copy(s, tables, root)
             with self.source.new_snapshot(s, conn, p, tables) as (position, captured_at, con):
                 iceberg.write_snapshots(s, tables, root, con, iceberg.target_bytes(s, tables[0]))
             for t in tables:                              # an ALTER TABLE meanwhile
@@ -577,6 +600,7 @@ class CDC:
         finally:
             iceberg.clear_staging(s, tables, root, unfinished=False)
         return transactions, copied, rules
+
     def _confirm(self, conn, p: state.Pipeline, position: int) -> None:
         """Everything before `position` is applied: note it here, and only then let the source, or us, delete that part of the log. In
         this order a crash can't leave the source ahead of us, so if it is, another copy of this folder has read on."""
@@ -640,13 +664,45 @@ class CDC:
                 totals[name] += result[name]
             self.logger.info("%s: %s", table, result)
 
+    def _make_room(self, p: state.Pipeline, applied: dict[str, int]) -> None:
+        """Before anything is read or written: delete what the settings no longer keep. Without this, a full disk would stay full, as
+        every run would fail before its _clean_up(). Tables in S3 take no room here. What needs no room itself comes first, and where
+        there is too little for one table, the others can still make some."""
+        s, folder, steps, full = self.settings, saved_folder(self.settings, p.folder), [lambda: self._forget_old_changes(p)], None
+        # Either can need more than what is free, although that may not look short.
+        failed = (p.last_error or {}).get("no_room", False) or any(mark["failed_at"] for mark in p.out_of_date.values())
+        if not is_s3(folder) and not state.being_read(s.warehouse):
+            if failed or disk_space.short(folder):
+                steps = [partial(iceberg.remove_leftovers, s, t) for t in p.tables] + steps
+            steps += [partial(iceberg.tidy, s, t, p.retention_s) for t in p.tables]
+        # What a killed run can leave, apart from a table's own folders. Staged files are on this computer for tables in S3 too.
+        left = [partial(iceberg.clear_staging, s, p.tables, folder, unfinished=False), partial(delete_unapplied, s, p.tables, applied)]
+        for step in left + steps:
+            try:
+                step()
+            except Exception as e:
+                if disk_space.explain(e, s.warehouse) is None:
+                    raise
+                full = full or e
+        if full:
+            raise full
+
     def _clean_up(self, p: state.Pipeline, changed: list[str]) -> None:
         """Remove past versions, snapshot records and change-log files older than the settings allow."""
         if not state.being_read(self.settings.warehouse):       # then the next run does it
             for table in p.tables:
                 iceberg.tidy(self.settings, table, p.retention_s)
+        self._forget_old_changes(p)
         for table in changed:
-            change_log.merge_small_files(self.settings, table)
+            try:
+                change_log.merge_small_files(self.settings, table)
+            except Exception as e:                    # a later run does it: everything is applied already
+                if disk_space.explain(e, self.settings.warehouse) is None:
+                    raise
+                self.logger.warning("There is no room to merge the change-log files of %s now. A later run does it", table)
+
+    def _forget_old_changes(self, p: state.Pipeline) -> None:
+        """Delete the change log and the snapshot records that are older than the settings allow."""
         oldest = time.time() - p.history_s
         change_log.delete_before(self.settings, oldest)
         history.delete_snapshots_before(self.settings.warehouse, oldest)
@@ -655,7 +711,7 @@ class CDC:
     def pending(self, limit: int = 200) -> list[tuple[str, LoggedChange]]:
         """(table, change) for changes waiting in the source's log, oldest first, without applying them."""
         self._pipeline()                                  # not set up: say so before taking the lock
-        with (_s3_explained(), state.lock(self.settings.warehouse, wait_s=10), self.source.collecting(self.settings, p := self._pipeline()),
+        with (_explained(self.settings.warehouse), state.lock(self.settings.warehouse, wait_s=10), self.source.collecting(self.settings, p := self._pipeline()),
               self.source.connect(self.settings) as conn):
             until = self._readable(p, self.source.current_position(conn)[0])
             applied = {t: iceberg.position(self.settings, t) for t in p.tables}
@@ -682,7 +738,7 @@ class CDC:
         """Change the schedule, how long history is kept, `log_limit`, `copy_again_s` or `watch_sessions_s` (see init); None leaves a
         setting as it is. A running start(), in any process, picks the new schedule up within a second or two."""
         self._check_options(log_limit, copy_again_s, watch_sessions_s)
-        with _s3_explained(), state.lock(self.settings.warehouse, wait_s=10):
+        with _explained(self.settings.warehouse), state.lock(self.settings.warehouse, wait_s=10):
             self._repair_move()
             p = self._pipeline()
             p.every_s = p.every_s if every_s is None else every_s
@@ -723,7 +779,7 @@ class CDC:
         after each file, with what is returned at the end. After an error everything is as it was."""
         from . import move
 
-        with _s3_explained():
+        with _explained(self.settings.warehouse):
             moved = move.move(self.settings, folder, every_s, delete_old, on_progress)
         self._clean_s3(folder)
         return moved
@@ -732,7 +788,7 @@ class CDC:
         """What move() would copy: source, folder, every_s, files, bytes. An error if it can't be moved there."""
         from . import move
 
-        with _s3_explained():
+        with _explained(self.settings.warehouse):
             return move.preview(self.settings, folder, every_s)
 
     def _repair_move(self, force: bool = False) -> None:
@@ -769,8 +825,8 @@ class CDC:
 
     def start(self, on_run=None) -> None:
         """Run every `every_s` seconds until stop() is called (from another thread or a signal handler) or
-        another process calls background.stop(). A lost connection to the source or S3 is retried at the next interval; any
-        other error ends it. `on_run` is called with each result, or with the error that will be retried.
+        another process calls background.stop(). A lost connection to the source or S3, and a full disk, are
+        retried at the next interval; any other error ends it. `on_run` is called with each result, or with the error that will be retried.
 
         A log that has to be saved here is saved all the time. If applying fails with an error that a retry doesn't solve, saving
         goes on until stop(), so that nothing is lost meanwhile; the error is raised after that.
@@ -843,7 +899,7 @@ class CDC:
                 except LogWaits as e:
                     self.logger.warning("%s. Will retry", e)
                     result = e
-                except S3Unavailable as e:
+                except (S3Unavailable, DiskFull) as e:
                     self.logger.warning("%s. Will retry; until then %s", e, "the changes are kept on this computer" if saving
                                         else f"{name} keeps its log")
                     result = e
