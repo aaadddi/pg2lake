@@ -39,10 +39,10 @@ Accepted by every command:
 
 | Option | Meaning |
 |---|---|
-| `--formats` | `convert` only: `parquet`, `orc`, `avro`, `vortex`, `lance`, `arrow`, or `all` |
+| `--formats` | `convert` only: `parquet`, the default and only format |
 | `--as` | `sync` and `register`: `iceberg`, `delta`, or `all` |
 | `--sort-by` | Comma-separated sort columns |
-| `--partition-by` | Partition column. Parquet only |
+| `--partition-by` | Partition column |
 | `--transform` | `year`, `month` (default), `day` or `identity` |
 | `--target-file-size` | Roll to a new file at this size. Default `256MB` |
 | `--folder` | Destination root: a full path, or [`s3://bucket/folder`](copy-tables.html#s3). Default `out/` |

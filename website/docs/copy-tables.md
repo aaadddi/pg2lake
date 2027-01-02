@@ -1,8 +1,8 @@
 title: Export and layout
-summary: Write tables to any supported format, control the file layout, and register Iceberg or Delta metadata.
+summary: Write tables to Parquet, control the file layout, and register Iceberg or Delta metadata.
 
 ```bash
-pg2lake convert orders customers --formats parquet,orc
+pg2lake convert orders customers
 pg2lake convert orders --partition-by ordered_on --transform year --sort-by ordered_on
 pg2lake register orders --as all
 ```
@@ -11,27 +11,20 @@ pg2lake register orders --as all
 
 | Option | Effect |
 |---|---|
-| `--target-file-size` | Rolls to a new file at this size. Default `256MB`. Files roll between batches, so very small targets overshoot |
-| `--partition-by`, `--transform` | Hive folders by `year`, `month`, `day` or `identity`. Parquet only |
+| `--target-file-size` | Rolls to a new file at this size. Default `256MB`. Very small targets overshoot |
+| `--partition-by`, `--transform` | Hive folders by `year`, `month`, `day` or `identity` |
 | `--sort-by` | `ORDER BY` before writing, which tightens min/max statistics for file and row-group skipping |
 | `--folder` | Destination root. The default is `out/` in the project folder. Also takes [`s3://bucket/folder`](#s3) |
 
 Prefer coarse partitions. TPC-H `lineitem` at SF1 split by month produces 84 files averaging 1.7 MB. By year, it produces 7 files of 20 MB.
 
-## Formats
+## Size
 
-6,001,215 `lineitem` rows; 938.6 MB in Postgres with indexes.
+6,001,215 `lineitem` rows take 938.6 MB in Postgres with indexes. The Parquet copy, partitioned by year and compressed with zstd, takes 141.5 MB (6.6 times less) and is written in 2.8 s.
 
-| Format | Size | Ratio | Write time | Writer |
-|---|---|---|---|---|
-| Parquet (by year) | 141.5 MB | 6.6× | 2.8 s | DuckDB `COPY`, zstd |
-| ORC | 151.4 MB | 6.2× | 5.0 s | pyarrow, zstd |
-| Vortex | 160.7 MB | 5.8× | 7.3 s | DuckDB vortex extension |
-| Avro | 226.2 MB | 4.2× | 90.2 s | fastavro, deflate |
-| Arrow IPC | 228.9 MB | 4.1× | 4.4 s | pyarrow, zstd |
-| Lance | 268.4 MB | 3.5× | 4.7 s | pylance |
+## Copies from earlier versions
 
-Avro is slow because fastavro encodes one row at a time in Python.
+Earlier versions also wrote ORC, Avro, Vortex, Lance and Arrow IPC. This version deletes those copies: the local ones when you first open a project, and those in S3 the next time you use S3 with pg2lake. Files that pg2lake didn't write, or that were changed since, are left alone. To keep such a copy, move it elsewhere before you upgrade.
 
 ## Iceberg and Delta
 
@@ -51,20 +44,19 @@ Re-registering Iceberg also discards a [`doctor --apply`](doctor.html) rewrite.
 
 ```bash
 pg2lake s3 login          # once: pick an AWS login, sign in with the browser, or enter a key
-pg2lake convert orders --formats all --folder s3://my-bucket/lake
+pg2lake convert orders --folder s3://my-bucket/lake
 pg2lake verify orders
 ```
 
 `verify` reads every row back from S3. The web UI has the same sign-in where you choose S3. Credentials come from the `AWS_*` variables, then `[s3]` in the [settings file](commands.html#settings-file), where `s3 login` saves your choice, then the AWS CLI's own login, then the AWS credential chain (`~/.aws`, or the machine's role). Temporary credentials from the CLI are renewed before they expire. Set `endpoint` for an S3-compatible service.
 
 - The bucket must exist, and the credentials need list, read, write and delete.
-- Works for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Vortex is refused, because DuckDB's Vortex reader can't take the credentials.
-- ClickHouse and Spark can't read copies in S3 yet, and Delta tables can't be registered there. For Iceberg in S3, use [CDC](keep-up-to-date.html#s3).
+- DuckDB reads copies in S3. ClickHouse and Spark can't yet, and Delta tables can't be registered there. For Iceberg in S3, use [CDC](keep-up-to-date.html#s3).
 - Each copy is written to local disk first, then uploaded.
 
 ## Type mapping
 
-Applied identically in every format, and reported by `convert`:
+Reported by `convert`:
 
 | Source type | Stored as |
 |---|---|
@@ -75,8 +67,6 @@ Applied identically in every format, and reported by `convert`:
 | MySQL `tinyint(1)`, `boolean` | small integer, since the column can hold values other than 0 and 1 |
 | MySQL `timestamp` | UTC |
 | MySQL zero dates (`0000-00-00`) | `NULL`, without a warning |
-
-Some formats return a different type for the same value: ORC timestamps come back in nanoseconds, Avro `smallint` as `integer`, and Avro `timestamptz` as a UTC timestamp without a zone.
 
 ## Atomicity
 

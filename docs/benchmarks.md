@@ -2,6 +2,8 @@
 
 Sizes and query times on the TPC-H test data, including where Postgres wins. Run your own with `pg2lake bench`.
 
+Measured in December 2026, when pg2lake still made ORC, Avro, Vortex, Lance and Arrow IPC copies. This version makes Parquet only.
+
 ## Size and write time
 
 TPC-H SF 1, sorted by `l_shipdate`, 256 MB target, all copies verified against Postgres:

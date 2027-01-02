@@ -5,7 +5,7 @@ summary: pg2lake copies Postgres tables into open file and table formats, verifi
 
 | Command | Job | Mechanism |
 |---|---|---|
-| `convert` | Export tables to Parquet, ORC, Avro, Vortex, Lance or Arrow IPC | DuckDB's Postgres scanner; streamed in 131,072-row batches |
+| `convert` | Export tables to Parquet | DuckDB's Postgres scanner and `COPY`, streamed |
 | `register` | Create Iceberg or Delta tables over the Parquet files | PyIceberg `add_files`, delta-rs `convert_to_deltalake`; metadata only |
 | `verify` | Prove copies match the source | 64-bit hash per row, summed; plus aggregates computed by Postgres |
 | `cdc` | Apply inserts, updates, deletes and truncates to Iceberg | Logical replication slot, `pgoutput`, copy-on-write commits |
@@ -22,9 +22,8 @@ Postgres / MySQL
    ▼
 SELECT with type casts, partition column, ORDER BY
    │
-   ├─ COPY ─────────▶ out/parquet/<table>/ ──▶ Iceberg   warehouse/<schema>/<table>/metadata/
-   │                                      └──▶ Delta     out/parquet/<table>/_delta_log/
-   └─ Arrow batches ─▶ out/<format>/<table>/   ORC, Avro, Lance, Arrow IPC (Vortex through COPY)
+   └─ COPY ─────────▶ out/parquet/<table>/ ──▶ Iceberg   warehouse/<schema>/<table>/metadata/
+                                          └──▶ Delta     out/parquet/<table>/_delta_log/
 ```
 
 Everything runs in one Python process. State lives in two SQLite files under `warehouse/`: `catalog.db` is the Iceberg catalog, and `pg2lake.db` records conversions, registrations, benchmarks and the CDC pipeline.

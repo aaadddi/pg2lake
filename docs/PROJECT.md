@@ -29,9 +29,9 @@ Plain Postgres → Iceberg export is a crowded space. Three things are meant to 
 
 | Area | State |
 |---|---|
-| Six file formats: Parquet, ORC, Avro, Vortex, Lance, Arrow IPC | Working |
-| Copies in S3, and services like it | Working for Parquet, ORC, Avro, Lance and Arrow IPC, read with DuckDB. Tested with AWS and SeaweedFS |
-| Table formats: Iceberg and Delta over the Parquet copy; Lance is its own | Working |
+| Parquet copies, the only file format since 2027-01-02 | Working |
+| Copies in S3, and services like it | Working, read with DuckDB. Tested with AWS and SeaweedFS |
+| Table formats: Iceberg and Delta over the Parquet copy | Working |
 | Engines: DuckDB, ClickHouse (chDB), Spark (Docker) | Working |
 | Verify | Working for Postgres and MySQL, row by row ([section 9](#9-verification)) |
 | Query comparison, benchmarks | Working for Postgres |
@@ -51,9 +51,8 @@ Postgres / MySQL
    ▼
 SELECT * REPLACE (type fixes), partition helper FROM src.schema.table ORDER BY sort columns
    │
-   ├─ DuckDB COPY ─────────────▶ out/parquet/<t>/ ──register──▶ Iceberg  warehouse/<ns>/<t>/metadata/
-   │                                     └─────────register──▶ Delta    out/parquet/<t>/_delta_log/
-   └─ Arrow batches (131,072 rows) ─▶ ORC · Avro · Vortex · Lance · Arrow IPC
+   └─ DuckDB COPY ─────────────▶ out/parquet/<t>/ ──register──▶ Iceberg  warehouse/<ns>/<t>/metadata/
+                                         └─────────register──▶ Delta    out/parquet/<t>/_delta_log/
    ▼
 recorded in warehouse/pg2lake.db
    ▼
@@ -108,21 +107,12 @@ after tables only and a second database would overwrite the first.
 4. Write to a hidden `.<table>.writing-<pid>` folder, then swap it in. A failed write leaves the old copy in place.
 5. Count data and metadata files, and record the conversion.
 
-Each format reads the source again; nothing is converted from another copy.
-
-| Format | Writer | How files reach the target size (default 256 MB) |
-|---|---|---|
-| Parquet | DuckDB `COPY`, zstd | `FILE_SIZE_BYTES`; the only format that can be partitioned |
-| ORC | pyarrow, zstd | size checked after each batch |
-| Avro | fastavro, deflate | size checked after each batch; slow, one Python dict per row |
-| Vortex | DuckDB `COPY (FORMAT vortex)` | rows per file estimated from a probe file |
-| Lance | `lance.write_dataset` | `max_bytes_per_file` |
-| Arrow IPC | pyarrow, zstd | size checked after each batch |
+The writer is DuckDB's `COPY` with zstd; `FILE_SIZE_BYTES` rolls to a new file at the target size (default 256 MB).
 
 **Partitioning** (`year`, `month`, `day`, `identity`) uses a helper column, `__pg2lake_part`, that becomes folder names
 and is hidden from queries.
 
-**Type handling.** These conversions are identical in every format, and each one is reported and recorded:
+**Type handling.** Each of these conversions is reported and recorded:
 
 | Source type | Stored as |
 |---|---|
@@ -136,9 +126,6 @@ and is hidden from queries.
 | MySQL `timestamp` | the time in UTC, whatever the server's time zone |
 | MySQL zero dates (`0000-00-00`) | NULL, see [K33](#15-known-issues) |
 | MySQL `decimal` of more than 38 digits | double, about 15 digits: lossy, and flagged |
-
-Some formats also return a different type for the same value: ORC timestamps become nanosecond, Avro `smallint` becomes
-`integer`, and Avro `timestamptz` loses its zone (`formats.TYPE_CHANGES`).
 
 ## 6. Table formats
 
@@ -167,7 +154,7 @@ right names and different contents, and file skipping could then return wrong an
 ## 7. Catalog and files on disk
 
 ```
-out/<format>/<table>/                 converted files (Lance: out/lance/<table>.lance/); or in a chosen folder
+out/parquet/<table>/                  converted files; or in a chosen folder
 out/parquet/<table>/_delta_log/       Delta's log
 warehouse/catalog.db                  Iceberg catalog (PyIceberg, SQLite)
 warehouse/pg2lake.db                  pg2lake catalog (SQLite)
@@ -190,13 +177,13 @@ The current copy is the latest conversion whose folder still exists. Iceberg met
 ## 8. Query engines
 
 Plain table names resolve to one copy at a time, so the same SQL text runs everywhere. A key names the pair:
-`orc` is DuckDB on ORC, `clickhouse:orc` is ClickHouse on the same files.
+`parquet` is DuckDB on Parquet, `clickhouse:parquet` is ClickHouse on the same files.
 
-| | Parquet | ORC | Avro | Vortex | Lance | Arrow IPC | Iceberg | Delta |
-|---|---|---|---|---|---|---|---|---|
-| DuckDB | ✓ | via pyarrow | ✓ | ✓ | ✓ | via pyarrow | ✓ | ✓ |
-| ClickHouse (chDB) | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ |
-| Spark 4.1 (Docker) | ✓ | ✓, not `timestamptz` | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ |
+| | Parquet | Iceberg | Delta |
+|---|---|---|---|
+| DuckDB | ✓ | ✓ | ✓ |
+| ClickHouse (chDB) | ✓ | ✓ | ✗ |
+| Spark 4.1 (Docker) | ✓ | ✓ | ✓ |
 
 - **DuckDB** has one schema per copy type, selected with `search_path`.
 - **ClickHouse** runs inside the Python process, with one shared session. It changes the working directory to `/`
@@ -278,8 +265,8 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
 
 - All 108 query results matched Postgres.
 - The Parquet copy is 6.6× smaller than the Postgres table with its indexes.
-- On the five analytics queries, DuckDB on Vortex was 38–84× faster than Postgres.
-- **Postgres won the indexed point lookup** by 25× or more: 0.21 ms against 5.2 ms.
+- On the five analytics queries, DuckDB on Parquet was 25–65× faster than Postgres.
+- **Postgres won the indexed point lookup** by 39× or more: 0.21 ms against 8.2 ms (ClickHouse on Parquet).
 
 ## 12. Interfaces
 
@@ -374,6 +361,10 @@ names looked the same). The note now also holds the connection's id.
 text. `json` and `jsonb` columns of Postgres, MySQL and MariaDB never arrived that way, so their copies were always right.
 A copy that does have such a column must be converted again.
 
+**Solved on 2027-01-02 by making Parquet the only file format** ([issue 114](https://github.com/aaadddi/pg2lake/issues/114)): K11 (Vortex held a
+whole file's rows in memory) and K34 (column names that Lance and Vortex couldn't store). Copies in the five other formats are deleted:
+[formats.md](formats.md#copies-in-formats-of-earlier-versions).
+
 ### Fix first
 
 | # | Problem | Evidence | Suggested fix |
@@ -384,9 +375,8 @@ A copy that does have such a column must be converted again.
 
 | # | Problem | Evidence |
 |---|---|---|
-| K8 | Avro can't store infinite dates, and an ORC copy with a timestamp outside about 1677 to 2262 can't be read. Both formats are to be removed (#114). Iceberg, Delta, replication, `verify` and query results keep infinite dates exactly (fixed 2027-01-02); ClickHouse and Spark don't know them | Reproduced |
+| K8 | ClickHouse and Spark don't know infinite dates: [formats.md](formats.md#infinite-dates-and-years-outside-1-to-9999). Parquet, Iceberg, Delta, replication, `verify` and query results with DuckDB keep them exactly (fixed 2027-01-02) | Reproduced |
 | K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
-| K11 | Vortex holds a whole file's rows in memory, uncompressed | From code |
 | K13 | A killed conversion leaves its `.writing-<pid>` folder behind for good | Reproduced |
 | K14 | Nothing stops two conversions of one table running at once, and a query during the swap can fail | From code |
 | K15 | Only Postgres queries have a timeout | From code |
@@ -395,9 +385,8 @@ A copy that does have such a column must be converted again.
 
 | # | Problem |
 |---|---|
-| K16 | Copies of different tables, or different formats of one table, come from different moments. `verify` compares replicated tables at one moment, and says of the others whether the source or the copy changed (fixed 2026-12-26) |
+| K16 | Copies of different tables come from different moments. `verify` compares replicated tables at one moment, and says of the others whether the source or the copy changed (fixed 2026-12-26) |
 | K17 | The UI can't partition when converting, and silently ignores misspelled sort columns |
-| K34 | Column names: Lance can't convert one with a dot (it says so) or be queried with a double quote in one, and Vortex changes a double quote or backslash (`verify` reports both) |
 | K35 | S3: programs other than pg2lake that read a copy's folder can see old and new files together for a few seconds while it is replaced |
 | K36 | Replicated tables in S3 can only be found through the catalog in `warehouse/` on one computer: without it, the files are there but not which are current |
 | K33 | MySQL: zero dates (`0000-00-00`) become NULL, because no format can store them, and the conversion doesn't say so |
@@ -420,7 +409,7 @@ A copy that does have such a column must be converted again.
 
 - **Release:** publish to PyPI.
 - **CDC** to Google Cloud Storage, and for formats other than Iceberg; see section 17.
-- **More of S3:** Delta tables there, Iceberg from a converted copy, reading with ClickHouse and Spark, and Vortex. Then Google Cloud Storage and
+- **More of S3:** Delta tables there, Iceberg from a converted copy, and reading with ClickHouse and Spark. Then Google Cloud Storage and
   Snowflake.
 - **Benchmarks on object storage:** needed to show whether the doctor's fixes make queries faster.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.

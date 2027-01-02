@@ -13,7 +13,7 @@ body:
       label: What happened?
       description: What you did, what you expected, and what you got instead. Screenshots help.
       placeholder: |
-        1. I ran `pg2lake convert orders --formats orc`
+        1. I ran `pg2lake convert orders`
         2. I expected a copy of the table
         3. It stopped with the error below
     validations:

@@ -8,12 +8,9 @@ answers are identical.
 
 ```
                         ┌──────────── convert ─────────────┐   register (metadata only)
-Postgres ──DuckDB──▶ Arrow batches ──▶ out/parquet/<t>/ ───┬──▶ Iceberg  warehouse/<ns>/<t>/metadata/
- (source)  postgres                 ├─▶ out/orc/<t>/       └──▶ Delta    out/parquet/<t>/_delta_log/
-           extension                ├─▶ out/avro/<t>/
-                                    ├─▶ out/vortex/<t>/
-                                    ├─▶ out/lance/<t>.lance/   (already a table format)
-                                    └─▶ out/arrow/<t>/
+Postgres ──DuckDB──▶ COPY ──────────▶ out/parquet/<t>/ ────┬──▶ Iceberg  warehouse/<ns>/<t>/metadata/
+ (source)  postgres                                        └──▶ Delta    out/parquet/<t>/_delta_log/
+           extension
                                                │
                     query: same SQL, N runs ◀──┘
      Postgres (reference)   DuckDB   ClickHouse (chDB)   Spark (Docker)
@@ -146,11 +143,6 @@ Every page is built the same way. Use the shared helpers instead of drawing thes
 out/
   parquet/<table>/                     data_0.parquet ... (or __pg2lake_part=<value>/ folders when partitioned)
   parquet/<table>/_delta_log/          Delta's log, added by `register --as delta` (same Parquet files)
-  orc/<table>/part-00000.orc ...
-  avro/<table>/part-00000.avro ...
-  vortex/<table>/part-00000-<id>.vortex ...
-  arrow/<table>/part-00000.arrow ...
-  lance/<table>.lance/                 data/, _versions/, _transactions/
 warehouse/
   catalog.db                           Iceberg SQL catalog (PyIceberg, SQLite)
   pg2lake.db                           pg2lake catalog: conversions, registrations, saved checks
@@ -175,8 +167,8 @@ The UI and every command read this catalog. Nothing is inferred from folder name
 
 ## Keys: engine × target
 
-A **target** is a file format (`parquet`, `orc`, ...) or a table format (`iceberg`, `delta`). A
-**key** names an engine and a target: `orc` is DuckDB on ORC, `clickhouse:orc` is ClickHouse on
+A **target** is the Parquet copy (`parquet`) or a table format over it (`iceberg`, `delta`). A
+**key** names an engine and a target: `parquet` is DuckDB on Parquet, `clickhouse:parquet` is ClickHouse on
 the same files, and `spark:iceberg` is Spark on the Iceberg table. `runner.split_key` and
 `make_key` convert between the two forms. DuckDB keys have no prefix, so the keys used before
 engines existed still work.
