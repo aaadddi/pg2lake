@@ -51,7 +51,7 @@ def test_every_download_holds_the_whole_table(lake, tmp_path):
             con.execute("INSTALL delta; LOAD delta")
             src = f"delta_scan('{top}')"
         else:
-            src = formats.duckdb_source(con, "parquet" if c.format == "iceberg" else c.format, top, alias="x")
+            src = formats.duckdb_source(top)
         con.execute(f"CREATE VIEW t AS SELECT * FROM {src}")
         assert con.sql(CHECK).fetchall()[0] == answer, c.format
     duck.close()

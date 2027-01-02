@@ -210,17 +210,6 @@ def attach(con, place: str) -> None:
     con.execute(f'CREATE OR REPLACE TEMPORARY SECRET "pg2lake s3 {name}" (TYPE s3, {text})')
 
 
-def lance_options(place: str) -> dict[str, str]:
-    """The login as Lance's own S3 client wants it."""
-    found = login(place)
-    out = {k: found[k] for k in ("access_key_id", "secret_access_key", "session_token", "region") if found.get(k)}
-    if found.get("endpoint"):
-        scheme, host = _endpoint(found)
-        out |= {"endpoint": f"{scheme}://{host}", "allow_http": str(scheme == "http").lower(),
-                "virtual_hosted_style_request": "false"}
-    return out
-
-
 class S3Error(ValueError):
     """S3 refused or can't be reached; the message says why."""
 

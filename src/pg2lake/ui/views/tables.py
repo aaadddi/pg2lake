@@ -25,7 +25,6 @@ DOWNLOAD_NOTES = {
     "iceberg": "The table's current rows as one Parquet file. An Iceberg folder only works where it was made, because its "
                "metadata holds full file paths.",
     "delta": "The whole Delta table, zipped.",
-    "lance": "The whole Lance dataset, zipped.",
 }
 
 

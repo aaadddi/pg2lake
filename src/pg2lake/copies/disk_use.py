@@ -54,8 +54,6 @@ def rows(settings: Settings, pg_sizes: dict[str, int] | None = None, ask_s3: boo
             "smaller_than_postgres": _ratio(pg_bytes, c.data_bytes),
             "options": ", ".join(opts), "shares_parquet_files": False, "postgres_bytes": pg_bytes,
         })
-        if c.format != "parquet":
-            continue
         for tf in REGISTRABLE:
             st = status(settings, c.source_table, tf, ask_s3)
             if not st.ok:
@@ -134,7 +132,7 @@ def report(settings: Settings, table: str | None = None, ask_s3: bool = True) ->
         if table in (None, r["table"]):
             by_table.setdefault(r["table"], []).append(_finish(r))
     if table and not by_table:
-        raise ValueError(f"No converted copies of {table}. Run `pg2lake convert {table} --formats all` first.")
+        raise ValueError(f"No converted copies of {table}. Run `pg2lake convert {table}` first.")
     out = []
     for name, copies in by_table.items():
         size = next((r["postgres_bytes"] for r in copies if r["postgres_bytes"]), None)

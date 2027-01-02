@@ -10,7 +10,7 @@ import streamlit as st
 
 from ... import sources
 from ...connection.config import Settings, source_id
-from ...copies import lakehouse
+from ...copies import dropped, lakehouse
 from ...query import presets
 from ...query.engines import available, open_engines
 from ...query.runner import in_order, target_label
@@ -64,6 +64,8 @@ def reload_lake():
 def load(settings: Settings) -> State:
     """Look at the source and the copies."""
     st.session_state.setdefault("lake_generation", 0)
+    if said := dropped.clean(settings).message():
+        st.session_state.old_copies_said = said          # the Overview page shows it
     try:
         source_tables, source_error = sources.list_tables(settings), None
     except Exception as e:

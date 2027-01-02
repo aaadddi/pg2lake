@@ -42,7 +42,7 @@ def _only_as_delta(settings, con):
     from pg2lake.copies import catalog, formats
 
     dest = formats.location(settings.out_dir, "parquet", "u")
-    rows = formats.write(con, "SELECT * FROM orc.t", "parquet", dest, 1024**3)
+    rows = formats.write(con, "SELECT * FROM iceberg.t", "parquet", dest, 1024**3)
     m = formats.measure("parquet", dest)
     catalog.record(settings.warehouse, catalog.Conversion(
         source_table="u", format="parquet", location=str(dest), options={}, rows=rows, data_files=m["data_files"],

@@ -77,7 +77,7 @@ def add_commands(sub) -> None:
     """Add `verify` and `checks` to the parser."""
     p = sub.add_parser("verify", help="check every converted copy matches the source, row by row")
     p.add_argument("tables", nargs="*", help="default: all converted tables")
-    p.add_argument("--formats", help="only these copies, e.g. orc,iceberg,delta (default: all, also those in S3)")
+    p.add_argument("--formats", help="only these copies, e.g. parquet,iceberg,delta (default: all, also those in S3)")
     p.add_argument("--replication", metavar="NAME", help="only the copy of this replication (see `pg2lake cdc list`)")
     p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
     p.add_argument("--timeout", default="60s", help="how long to wait for a replicated table to be up to date, e.g. 5m "

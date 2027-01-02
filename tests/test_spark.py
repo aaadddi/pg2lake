@@ -40,14 +40,14 @@ def spark_lake():
 
 def test_spark_targets(spark_lake):
     _, eng, _ = spark_lake
-    assert sorted(eng.targets) == ["avro", "delta", "iceberg", "orc", "parquet"]
-    assert set(eng.unsupported) == {"arrow", "lance", "vortex"}
+    assert sorted(eng.targets) == ["delta", "iceberg", "parquet"]
+    assert not eng.unsupported
     engines = {"spark": eng}
     assert "spark:delta" in all_keys(engines)
-    assert set(unsupported_keys(engines, ["arrow", "parquet"])) == {"spark:arrow"}
+    assert not unsupported_keys(engines, ["delta", "parquet"])
 
 
-@pytest.mark.parametrize("target", ["parquet", "orc", "avro", "iceberg", "delta"])
+@pytest.mark.parametrize("target", ["parquet", "iceberg", "delta"])
 def test_spark_matches_source_exactly(spark_lake, target):
     _, eng, expected = spark_lake
     r = eng.run(CHECK, target, runs=1)
@@ -56,8 +56,8 @@ def test_spark_matches_source_exactly(spark_lake, target):
     assert (n, ids, Decimal(prices), d0, d1, names) == expected
 
 
-def test_spark_keeps_any_avro_column_name(spark_lake):
-    r = spark_lake[1].run('SELECT * FROM "odd" WHERE "a b" = 1', "avro", runs=1)
+def test_spark_keeps_any_column_name(spark_lake):
+    r = spark_lake[1].run('SELECT * FROM "odd" WHERE "a b" = 1', "parquet", runs=1)
     assert r.error is None, r.error
     assert r.columns == ODD_NAMES and r.rows == [tuple(range(len(ODD_NAMES)))]
 
@@ -72,8 +72,8 @@ def test_spark_hides_partition_column_and_quotes_like_postgres(spark_lake):
 
 def test_switching_targets_repoints_views(spark_lake):
     _, eng, _ = spark_lake
-    a = eng.run("SELECT count(*) FROM t", "orc", runs=1)
+    a = eng.run("SELECT count(*) FROM t", "parquet", runs=1)
     b = eng.run("SELECT count(*) FROM t", "iceberg", runs=1)
     assert a.rows == b.rows == [(ROWS,)]
-    assert eng.run("SELECT nope FROM t", "avro", runs=1).error           # errors are reported...
-    assert eng.run("SELECT count(*) FROM t", "avro", runs=1).rows == [(ROWS,)]   # ...and it recovers
+    assert eng.run("SELECT nope FROM t", "delta", runs=1).error           # errors are reported...
+    assert eng.run("SELECT count(*) FROM t", "delta", runs=1).rows == [(ROWS,)]   # ...and it recovers

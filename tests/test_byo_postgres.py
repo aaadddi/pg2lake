@@ -60,7 +60,7 @@ def test_every_copy_of_every_table_matches(lake):
     res = lake.verify(["Order Items", "empty_t", "events"], engines=["duckdb", "clickhouse"])
     assert [r for r in res if not r["ok"]] == []
     assert {r["table"] for r in res} == {"Order Items", "empty_t", "events"}
-    assert len(res) == 3 * (8 + 5)                 # DuckDB reads all 8 targets, ClickHouse 5
+    assert len(res) == 3 * (3 + 2)                 # DuckDB reads Parquet, Iceberg and Delta, ClickHouse not Delta
 
 
 def test_an_empty_partitioned_table_of_every_type(lake):
@@ -72,9 +72,10 @@ def test_an_empty_partitioned_table_of_every_type(lake):
 
 
 def test_changed_types_are_reported(lake):
-    r = lake.convert("Order Items", "orc")[0]
+    r = lake.convert("Order Items", partition_by="created_at", transform="month")[0]
+    lake.register("Order Items")                   # the other tests read these too
     assert set(r["conversions"]) == {"id", "Status", "tags", "at", "span", "amount"}
-    row = lake.sql('SELECT tags, "at" FROM "Order Items" ORDER BY created_at LIMIT 1', target="orc")[0]
+    row = lake.sql('SELECT tags, "at" FROM "Order Items" ORDER BY created_at LIMIT 1', target="parquet")[0]
     assert row == {"tags": '["a","b1"]', "at": "08:01:00"}
 
 
@@ -106,5 +107,5 @@ def test_values_swapped_between_rows_are_found(lake):
             SELECT id, price FROM {SCHEMA}."Order Items" WHERE price IN (1.25, 2.50)) x
             WHERE o.price IN (1.25, 2.50) AND o.id <> x.id""")
     res = lake.verify("Order Items", engines=["duckdb", "clickhouse"])
-    assert len(res) == 8 + 5 and not any(r["ok"] for r in res)
+    assert len(res) == 3 + 2 and not any(r["ok"] for r in res)
     assert all("2 source rows are not in the copy, 2 copy rows are not in the source" in r["detail"] for r in res)

@@ -259,12 +259,12 @@ PAGES = ("tables", "convert", "verify", "replication", "snapshots", "changes", "
 
 @pytest.fixture
 def in_both_places(src, folder):  # noqa: F811
-    """Table t: replicated to S3, Parquet in S3, ORC on this computer. Returns its settings."""
+    """Table t: replicated to S3, Parquet in S3, and replicated on this computer. Returns its settings."""
     import streamlit as st
 
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"], folder=folder)
-    src.lake.convert("t", "orc")
+    src.lake.cdc("local").init(["t"])
     src.lake.convert("t", "parquet", folder=folder)
     src.lake.close()
     st.cache_resource.clear(), st.cache_data.clear()
@@ -309,7 +309,7 @@ def test_a_replication_on_this_computer_goes_on_while_s3_is_away(src, folder, mo
 
 def results(settings):
     """{key: status} of the newest result of every copy of t that was checked."""
-    found = checks.newest(settings, "t", ["orc", "parquet", "iceberg"])
+    found = checks.newest(settings, "t", ["iceberg@local", "parquet", "iceberg"])
     return {key: r.status for key, r in found.items() if r}
 
 
@@ -319,14 +319,14 @@ def test_choosing_what_to_verify(in_both_places, monkeypatch, press):  # noqa: F
     at = open_page(s, "verify")
     press(at)
     copies = next(m for m in at.multiselect if m.label == "Copies to check")
-    assert copies.value == ["orc"] and sum("s3://" in o for o in copies.options) == 2          # S3 only if chosen
+    assert copies.value == ["iceberg@local"] and sum("s3://" in o for o in copies.options) == 2          # S3 only if chosen
     click(at, "Check now")
     assert not at.error and not at.exception
-    assert results(s) == {"orc": "matched"}
+    assert results(s) == {"iceberg@local": "matched"}
     copies = next(m for m in at.multiselect if m.label == "Copies to check")
-    copies.set_value(["orc", "parquet", "iceberg"]).run()
+    copies.set_value(["iceberg@local", "parquet", "iceberg"]).run()
     click(at, "Check now")
-    assert results(s) == {"orc": "matched", "parquet": "failed", "iceberg": "failed"}
+    assert results(s) == {"iceberg@local": "matched", "parquet": "failed", "iceberg": "failed"}
     plug_in()
     click(at, "Check now")
     assert set(results(s).values()) == {"matched"} and len(results(s)) == 3

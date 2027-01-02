@@ -6,12 +6,29 @@ import streamlit as st
 
 from ... import sources
 from ...connection.config import Settings
-from ...copies import disk_use, lakehouse
+from ...copies import disk_use, dropped, lakehouse
 from ...copies.catalog import is_s3
-from ...formatting import human
+from ...formatting import counted, human
 from ..parts.charts import main_color, series_colors
 from ..parts.s3_login import show_s3_error
 from ..parts.utils import figures, table_with_more
+
+
+def _old_in_s3(settings: Settings) -> None:
+    """The copies in S3 in formats pg2lake no longer has, with a button to delete them now rather than at the next use of S3."""
+    if said := st.session_state.pop("old_in_s3_said", None):
+        st.info(said)
+    if not (left := dropped.waiting_in_s3(settings)):
+        return
+    text, button = st.columns([4, 1], vertical_alignment="center")
+    text.caption(f"{counted(left, 'old copy', 'old copies')} in S3, in formats pg2lake no longer has, will be deleted the next time you use S3 here.")
+    if button.button("Delete now", key="old_in_s3_delete"):
+        done = dropped.clean_s3(settings)
+        if done.problems:
+            show_s3_error(ValueError(done.problems[0]), settings, "storage_old_s3_login")
+            return
+        st.session_state.old_in_s3_said = done.message() or "They were already gone."
+        st.rerun()
 
 
 def render(settings: Settings) -> None:
@@ -25,11 +42,12 @@ def render(settings: Settings) -> None:
     except Exception as error:
         show_s3_error(error, settings, "storage_s3_login")
         return
+    _old_in_s3(settings)
     if not per_table:
         if waiting:
             st.info("The only copies are in S3. Turn on the switch above to see their size.")
             return
-        st.info("Nothing converted yet. Pick tables and formats on the Convert page.")
+        st.info("Nothing converted yet. Pick tables on the Convert page.")
         return
     names_ = list(dict.fromkeys(r["table"] for r in per_table))
     ALL = "All tables together"

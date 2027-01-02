@@ -142,7 +142,7 @@ def add_commands(sub) -> None:
     p.add_argument("--preset", metavar="NAME", help="an example query by name (or part of it); see --list-presets")
     p.add_argument("--file", metavar="PATH", help="read the SQL from a file (- for stdin)")
     p.add_argument("--targets", default="all",
-                   help="comma-separated: iceberg,delta,parquet,orc,avro,vortex,lance,arrow (default all)")
+                   help="comma-separated: iceberg,delta,parquet (default all)")
     p.add_argument("--engines", default="all", help="duckdb, clickhouse, spark, or all (default: all available)")
     p.add_argument("--runs", type=int, default=3, help="timed runs per target (default 3)")
     p.add_argument("--no-warmup", action="store_true", help="don't do a separate first run")

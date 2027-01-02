@@ -15,9 +15,9 @@ def human(n: float) -> str:
     return str(n)
 
 
-def counted(count: int, noun: str) -> str:
+def counted(count: int, noun: str, plural: str = "") -> str:
     """A number with its noun: "1 change", "2,000 changes"."""
-    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+    return f"{count:,} {noun if count == 1 else plural or noun + 's'}"
 
 
 def period_start(period: str) -> float | None:

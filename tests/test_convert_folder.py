@@ -25,19 +25,18 @@ def check_all(settings, *targets):
 
 
 @live
-def test_every_format_works_in_another_folder(src, tmp_path):  # noqa: F811
+def test_copies_work_in_another_folder(src, tmp_path):  # noqa: F811
     folder = (tmp_path / "my läke").resolve()
     src.sql(SIMPLE, FILL)
     s = src.lake.settings
     src.lake.convert("t", "all", folder=str(folder))
     src.lake.register("t")
-    formats = ["parquet", "orc", "avro", "vortex", "lance", "arrow"]
-    engines = check_all(s, *formats, "iceberg", "delta")
+    engines = check_all(s, "parquet", "iceberg", "delta")
     assert not s.out_dir.exists() or not [p for p in s.out_dir.rglob("*") if p.is_file()]
     listed = {c.format: c for c in details.list_copies(s, "t", engines["duckdb"])}
-    assert all(listed[f].ready and listed[f].path.is_relative_to(folder) for f in formats)
+    assert listed["parquet"].ready and listed["parquet"].path.is_relative_to(folder)
     assert all(details.download(engines["duckdb"], c) for c in listed.values())
-    assert {r["format"] for r in disk_use.report(s, "t")} >= set(formats)
+    assert {r["format"] for r in disk_use.report(s, "t")} >= {"parquet", "iceberg", "delta"}
 
     # Without a choice the copy stays there; a new choice moves it and leaves the old files alone.
     src.sql("DELETE FROM t WHERE id = 1")
@@ -45,8 +44,8 @@ def test_every_format_works_in_another_folder(src, tmp_path):  # noqa: F811
     assert catalog.current(s.warehouse, "t", "parquet")[0].location == str(folder / "parquet" / "t")
     src.lake.convert("t", "all", folder=str(s.out_dir))
     src.lake.register("t")
-    assert (folder / "parquet" / "t").exists() and "folder" not in catalog.current(s.warehouse, "t", "orc")[0].options
-    check_all(s, *formats, "iceberg", "delta")
+    assert (folder / "parquet" / "t").exists() and "folder" not in catalog.current(s.warehouse, "t", "parquet")[0].options
+    check_all(s, "parquet", "iceberg", "delta")
     src.lake.convert("t", "parquet", folder=str(folder))                  # and back
     assert catalog.current(s.warehouse, "t", "parquet")[0].rows == 4999
 
@@ -61,9 +60,9 @@ def test_files_of_others_are_never_replaced(src, tmp_path):  # noqa: F811
         src.lake.convert("t", folder=str(tmp_path / "lake"))
     assert precious.read_text() == "mine"
     s = src.lake.settings
-    src.lake.convert("t", "orc", folder=str(tmp_path / "lake"))           # another format's place is free
+    src.lake.convert("t", folder=str(tmp_path / "other"))
     with pytest.raises(ValueError, match="managed by pg2lake"):           # inside a copy, which gets replaced
-        src.lake.convert("t", folder=str(tmp_path / "lake" / "orc" / "t" / "more"))
+        src.lake.convert("t", folder=str(tmp_path / "other" / "parquet" / "t" / "more"))
     with pytest.raises(ValueError, match="managed by pg2lake"):
         src.lake.convert("t", folder=str(s.warehouse))
     src.cdc.init(["t"], folder=str(tmp_path / "live"))
@@ -96,7 +95,6 @@ def test_convert_page(src, tmp_path):  # noqa: F811
     field().input(str(tmp_path / "disk")).run()
     go_to(at, "storage"), go_to(at, "convert")
     assert field().value == str(tmp_path / "disk") and not at.error       # kept while on another page
-    next(m for m in at.multiselect if m.label == "Formats").set_value(["parquet", "orc"]).run()
     start().click().run()
     assert not at.exception and not at.error
     assert {Path(c.location).parent.parent for c in catalog.current(s.warehouse)} == {tmp_path.resolve() / "disk"}
@@ -111,4 +109,4 @@ def test_convert_page(src, tmp_path):  # noqa: F811
         go_to(at, path)
     (tmp_path / "unplugged").rename(tmp_path / "disk")
     assert not any("can't be found" in c.value for c in open_page(s, "convert").caption)
-    check_all(s, "parquet", "orc", "iceberg")
+    check_all(s, "parquet", "iceberg")

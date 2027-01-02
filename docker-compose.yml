@@ -5,7 +5,7 @@
 #
 # out/, warehouse/ and pg2lake-data/ (copies of other databases) are mounted read-only at the SAME absolute paths as on the host:
 # Iceberg metadata stores absolute file:// paths, so Spark must see the files where they are.
-# The first start downloads the Iceberg, Delta and Avro jars from Maven Central (kept in a volume).
+# The first start downloads the Iceberg and Delta jars from Maven Central (kept in a volume).
 services:
   spark:
     image: apache/spark:4.1.4-java21-python3
@@ -20,7 +20,7 @@ services:
       - --driver-memory
       - 4g
       - --packages
-      - org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0,io.delta:delta-spark_4.1_2.13:4.5.0,org.apache.spark:spark-avro_2.13:4.1.4
+      - org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0,io.delta:delta-spark_4.1_2.13:4.5.0
       - --conf
       - spark.jars.ivy=/ivy
       - --conf

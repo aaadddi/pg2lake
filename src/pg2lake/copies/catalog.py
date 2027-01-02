@@ -37,11 +37,15 @@ CREATE TABLE IF NOT EXISTS conversions (
 """
 
 
+# Databases of earlier versions can also have records of formats that were dropped since (dropped.py). Nothing else may see those.
+KNOWN = "format = 'parquet'"
+
+
 @dataclass
 class Conversion:
     """One row of the conversions table: one table written to one format, and what it cost.
 
-    location is the folder (or .lance directory) holding the files. options records the layout
+    location is the folder holding the files. options records the layout
     choices (target_file_size, sort_by, partition_by, transform) so a later step, such as
     registering as Iceberg, can reuse the same partitioning. id is set by record().
     """
@@ -133,9 +137,9 @@ def latest(warehouse: Path, table: str | None = None, fmt: str | None = None) ->
     """Latest conversion per (table, format), whether or not its files can be found."""
     if not (warehouse / "pg2lake.db").exists():       # nothing converted: don't create the catalog just to look
         return []
-    sql = """
+    sql = f"""
         SELECT * FROM conversions c
-        WHERE id = (SELECT MAX(id) FROM conversions WHERE source_table = c.source_table AND format = c.format)
+        WHERE {KNOWN} AND id = (SELECT MAX(id) FROM conversions WHERE source_table = c.source_table AND format = c.format)
     """
     args: list = []
     if table:
@@ -156,11 +160,26 @@ def current(warehouse: Path, table: str | None = None, fmt: str | None = None) -
 
 def history(warehouse: Path, table: str | None = None) -> list[Conversion]:
     """Every conversion, oldest first, optionally for one table, including superseded ones."""
-    sql, args = "SELECT * FROM conversions", []
+    sql, args = f"SELECT * FROM conversions WHERE {KNOWN}", []
     if table:
-        sql, args = sql + " WHERE source_table = ?", [table]
+        sql, args = sql + " AND source_table = ?", [table]
     with _connect(warehouse) as con:
         return [_row(r) for r in con.execute(sql + " ORDER BY id", args)]
+
+
+def dropped(warehouse: Path, formats: list[str]) -> list[Conversion]:
+    """The records of copies in formats pg2lake no longer has, oldest first."""
+    if not (warehouse / "pg2lake.db").exists():
+        return []
+    with _connect(warehouse) as con:
+        return [_row(r) for r in con.execute(
+            f"SELECT * FROM conversions WHERE format IN ({', '.join('?' * len(formats))}) ORDER BY id", formats)]
+
+
+def forget(warehouse: Path, fmt: str, location: str) -> None:
+    """Remove the records of one copy."""
+    with _connect(warehouse) as con:
+        con.execute("DELETE FROM conversions WHERE format = ? AND location = ?", (fmt, location))
 
 
 # ---------------------------------------------------------------- registrations

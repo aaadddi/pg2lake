@@ -45,7 +45,7 @@ def test_the_same_table_in_two_places(src, tmp_path):  # noqa: F811
     src.cdc.init(["t"])
     src.sql("INSERT INTO t VALUES (9001, 'between', 1)")
     backup.init(["t", "u"], folder=str(tmp_path / "disk"), every_s=5)
-    src.lake.convert("t", "orc")
+    src.lake.convert("t")
     assert src.slots() == 2 and lakehouse.versions(s) != lakehouse.versions(backup.settings)
 
     src.sql("UPDATE t SET v = 'later' WHERE id <= 5", "DELETE FROM t WHERE id = 6")
@@ -56,13 +56,13 @@ def test_the_same_table_in_two_places(src, tmp_path):  # noqa: F811
     assert src.cdc.run_once()["tables"]["t"]["changes"] == 7
 
     src.sql("UPDATE t SET v = 'again' WHERE id = 1")                              # verify brings each up to date itself
-    both = {"Iceberg (Parquet)": "matched", "Iceberg (backup)": "matched", "ORC": "outdated",
-            "Iceberg (Parquet) · ClickHouse": "matched", "Iceberg (backup) · ClickHouse": "matched", "ORC · ClickHouse": "outdated"}
+    both = {"Iceberg (Parquet)": "matched", "Iceberg (backup)": "matched", "Parquet": "outdated",
+            "Iceberg (Parquet) · ClickHouse": "matched", "Iceberg (backup) · ClickHouse": "matched", "Parquet · ClickHouse": "outdated"}
     assert targets(src, engines="duckdb,clickhouse") == both
     assert targets(src, targets=["iceberg@backup"]) == {"Iceberg (backup)": "matched"}
     times = src.lake.query("SELECT count(*), max(v) FROM t", targets=["iceberg", "iceberg@backup"], runs=1)
     assert {r["key"]: r["match"] for r in times} == {"postgres": "reference", "iceberg": "yes", "iceberg@backup": "yes"}
-    assert {r["format"] for r in disk_use.report(s, "t")} == {"postgres", "orc", "iceberg", "iceberg@backup"}
+    assert {r["format"] for r in disk_use.report(s, "t")} == {"postgres", "parquet", "iceberg", "iceberg@backup"}
 
     # Snapshots, the change log and the settings are their own too.
     kept = backup.snapshot("mine")
@@ -164,9 +164,9 @@ def test_schedules_are_separate(src):  # noqa: F811
 def test_verify_says_where_each_copy_is(src, tmp_path, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"], folder=str(tmp_path / "one")), src.lake.cdc("backup").init(["t"], folder=str(tmp_path / "two"))
-    src.lake.convert("t", "orc")
+    src.lake.convert("t")
     folders = {"Iceberg (Parquet)": f"{tmp_path}/one/{src.schema}/t", "Iceberg (backup)": f"{tmp_path}/two/{src.schema}/t",
-               "ORC": str(src.lake.settings.out_dir / "orc" / "t")}
+               "Parquet": str(src.lake.settings.out_dir / "parquet" / "t")}
     at = open_page(src.lake.settings, "verify")
     assert at.dataframe[0].value["destination"].tolist() == ["This computer"]
     press(at)
@@ -178,7 +178,7 @@ def test_verify_says_where_each_copy_is(src, tmp_path, press):  # noqa: F811
     now = at.dataframe[0].value.drop_duplicates("copy").set_index("copy")
     now = now[~now.index.str.contains("ClickHouse")]
     assert dict(now["destination"]) == folders
-    assert now["result"].to_dict() == {"Iceberg (Parquet)": "not checked", "Iceberg (backup)": "✓ identical", "ORC": "not checked"}
+    assert now["result"].to_dict() == {"Iceberg (Parquet)": "not checked", "Iceberg (backup)": "✓ identical", "Parquet": "not checked"}
     press(at)                                                                     # the check just made
     assert set(at.dataframe[0].value["destination"]) == {folders["Iceberg (backup)"]}
     assert {r["target"]: r["location"] for r in src.lake.verify("t", engines="duckdb")} == folders
@@ -218,7 +218,7 @@ def test_command_line(src, capsys):  # noqa: F811
     assert one.startswith("Source: Postgres, ") and one.count("✓") == 1 and "Iceberg (backup)" in one
     assert f"In {src.lake.settings.warehouse}/cdc-replications/backup/{src.schema}/t" in one
     assert "no replication called other. There are: main, backup" in run("verify", "t", "--replication", "other")
-    assert "not both" in run("verify", "t", "--replication", "main", "--formats", "orc")
+    assert "not both" in run("verify", "t", "--replication", "main", "--formats", "parquet")
     reports = json.loads(run("doctor", "--json"))
     assert [(r["table"], r["replication"]) for r in reports] == [("t", "main"), ("t", "backup")]
     assert "t (backup): " in run("doctor", "t", "--replication", "backup") and "(replication backup)" in run("tables")

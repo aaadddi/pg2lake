@@ -276,17 +276,17 @@ def test_clean_up_waits_for_readers(src):  # noqa: F811
 def test_the_page_checks_a_table_that_is_changing(src, writer, press):  # noqa: F811
     src.sql(SIMPLE, FILL)
     src.cdc.init(["t"])
-    src.lake.convert("t", formats="orc")
+    src.lake.convert("t", formats="parquet")
     src.sql("DELETE FROM t WHERE id = 1")
     at = open_page(src.lake.settings, "verify")
     assert at.dataframe[0].value["result"].tolist() == ["not checked"]
     press(at)
     writer("UPDATE t SET v = 'p{i}' WHERE id = 2 + {i} % 100")
-    at.multiselect[0].set_value(["iceberg", "orc"]).run()        # with its files in S3, it isn't chosen by itself
+    at.multiselect[0].set_value(["iceberg", "parquet"]).run()        # with its files in S3, it isn't chosen by itself
     click(at, "Check now")
     now = at.dataframe[0].value.set_index("copy")
     assert now["result"][[c for c in now.index if c.startswith("Iceberg")]].eq("✓ identical").all()
-    assert now["result"]["ORC"] == "↻ source changed"                # made once, and out of date since
+    assert now["result"]["Parquet"] == "↻ source changed"                # made once, and out of date since
     assert any("First in the source" in c.value for c in at.code)
     assert next(m.value for m in at.metric if m.label == "Log position") == src.lake.checks("t")[0]["position"]
     press(at)                                                   # the check itself, from the list below

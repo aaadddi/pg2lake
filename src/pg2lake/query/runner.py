@@ -17,7 +17,7 @@ import duckdb
 from .. import sources
 from ..connection import workspaces
 from ..connection.config import Settings, redact
-from ..copies.formats import FORMATS
+from ..copies.formats import DROPPED, FORMATS
 from ..storage import s3
 from ..verify import checks
 from ..verify.rowcheck import DIFFERENT, FAILED, MATCHED, OUTDATED, WAITING
@@ -34,7 +34,7 @@ TARGET_LABELS = {"postgres": "Postgres", "iceberg": "Iceberg (Parquet)", "delta"
 
 
 def split_key(key: str) -> tuple[str, str]:
-    """"clickhouse:orc" -> ("clickhouse", "orc"); a bare target means DuckDB: "orc" -> ("duckdb", "orc")."""
+    """"clickhouse:iceberg" -> ("clickhouse", "iceberg"); a bare target means DuckDB: "iceberg" -> ("duckdb", "iceberg")."""
     engine, _, target = key.rpartition(":")
     return engine or "duckdb", target
 
@@ -45,14 +45,14 @@ def make_key(engine: str, target: str) -> str:
 
 
 def format_label(target: str) -> str:
-    """Human label for a target without engine: "Vortex", "Iceberg (Parquet)", or "Iceberg (backup)" for the replication
-    called backup."""
+    """Human label for a target without engine: "Parquet", "Iceberg (Parquet)", or "Iceberg (backup)" for the replication
+    called backup. Saved benchmarks and checks can still name a format that was dropped."""
     _, at, name = target.partition("@")
-    return f"Iceberg ({name})" if at else TARGET_LABELS.get(target) or FORMATS[target].label
+    return f"Iceberg ({name})" if at else TARGET_LABELS.get(target) or {**DROPPED, **{f.name: f.label for f in FORMATS.values()}}[target]
 
 
 def in_order(targets) -> list[str]:
-    """Targets in the order they are shown: Iceberg (the main replication first), Delta, then the file formats."""
+    """Targets in the order they are shown: Iceberg (the main replication first), Delta, then Parquet."""
     iceberg = sorted((t for t in targets if workspaces.is_iceberg(t)), key=lambda t: (t != "iceberg", t))
     return iceberg + [t for t in ("delta", *FORMATS) if t in targets]
 
@@ -65,7 +65,7 @@ def target_label(key: str) -> str:
 
 
 def read_via(key: str) -> str:
-    """How the key's data is read, for the "read via" column (e.g. "DuckDB via pyarrow")."""
+    """How the key's data is read, for the "read via" column (e.g. "DuckDB iceberg_scan")."""
     engine, target = split_key(key)
     if target == "postgres":
         return "Postgres"
@@ -77,7 +77,7 @@ def read_via(key: str) -> str:
         return "DuckDB iceberg_scan"
     if target == "delta":
         return "DuckDB delta_scan"
-    return "DuckDB" if FORMATS[target].read_via == "duckdb" else "DuckDB via pyarrow"
+    return "DuckDB"
 
 
 def all_keys(engines: dict[str, Engine], table: str | None = None) -> list[str]:
@@ -128,7 +128,7 @@ def missing_copies(engines: dict[str, Engine], sql: str, keys: list[str]) -> dic
 @dataclass
 class TargetRun:
     """One row of a comparison: a key, its RunResult and whether it matched Postgres."""
-    target: str                     # key, e.g. "orc" or "clickhouse:orc"
+    target: str                     # key, e.g. "parquet" or "clickhouse:parquet"
     result: RunResult
     match: bool | None = None       # vs Postgres; None for Postgres itself, errors and pairs not run
     match_msg: str = ""

@@ -132,23 +132,12 @@ def test_stale_when_files_identical_but_conversion_newer(env):
     assert tableformats.status(s, "t", "iceberg").state == "stale"
 
 
-def test_errors_and_lance(env):
-    s, con = env
+def test_errors(env):
+    s, _ = env
     with pytest.raises(ValueError, match="No Parquet copy"):
         tableformats.register(s, "t", "iceberg")
-    with pytest.raises(ValueError, match="already tables"):
+    with pytest.raises(ValueError, match="Can register as iceberg, delta"):
         tableformats.register(s, "t", "lance")
-    assert tableformats.status(s, "t", "lance").state == "not converted"
-
-    dest = formats.location(s.out_dir, "lance", "t")
-    formats.write(con, "SELECT * FROM t", "lance", dest, 1024**3)
-    m = formats.measure("lance", dest)
-    catalog.record(s.warehouse, catalog.Conversion(
-        source_table="t", format="lance", location=str(dest), options={}, rows=ROWS,
-        data_files=m["data_files"], data_bytes=m["data_bytes"], file_sizes=m["file_sizes"],
-        metadata_files=m["metadata_files"], metadata_bytes=m["metadata_bytes"], write_seconds=0.0))
-    st = tableformats.status(s, "t", "lance")
-    assert st.ok and st.versions == 1 and st.metadata_files == m["metadata_files"]
 
 
 def test_iceberg_metadata_counts_only_referenced_files(env):

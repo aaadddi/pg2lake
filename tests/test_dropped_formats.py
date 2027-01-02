@@ -1,0 +1,236 @@
+"""Copies in the formats pg2lake no longer has are deleted, and nothing else is (issue 114)."""
+
+import logging
+import os
+
+import pytest
+
+from pg2lake.connection.config import make_settings
+from pg2lake.copies import catalog, dropped, formats, lakehouse
+from pg2lake.query import runner
+from pg2lake.storage import s3
+
+from lake_fixture import build_lake
+from s3_server import s3_folder
+from test_app_history import open_page
+
+PG = os.environ.get("PG2LAKE_TEST_PG")
+needs_pg = pytest.mark.skipif(not PG, reason="set PG2LAKE_TEST_PG to a disposable server")
+needs_s3 = pytest.mark.skipif(not os.environ.get("PG2LAKE_TEST_S3"), reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
+# What earlier versions wrote for a table t: {format: {file: size}}.
+OLD = {"orc": {"t/part-00000.orc": 30, "t/part-00001.orc": 20}, "avro": {"t/part-00000.avro": 40}, "vortex": {"t/part-1a2b.vortex": 50},
+       "arrow": {"t/part-00000.arrow": 60},
+       "lance": {"t.lance/data/0a.lance": 70, "t.lance/_versions/1.manifest": 5, "t.lance/_transactions/0-1.txn": 3}}
+
+
+def old_copy(s, fmt, folder=None, files=None):
+    """Write such a copy and its record. In S3 if `folder` is there."""
+    written = files or OLD[fmt]
+    top = next(iter(written)).split("/")[0]
+    inside = {name.split("/", 1)[1]: size for name, size in written.items()}
+    data = [n for name, n in inside.items() if name.endswith(f".{fmt}")]
+    options = {"folder": str(folder)} if folder else {}
+    if folder and s3.is_s3(str(folder)):
+        root, options["files"] = f"{folder}/{fmt}/{top}", inside
+        local = s.home / "to-upload" / fmt
+        write(local, inside)
+        s3.upload(local, list(inside), root)
+    else:
+        root = (folder or s.out_dir) / fmt / top
+        write(root, inside)
+    return catalog.record(s.warehouse, catalog.Conversion(
+        source_table="t", format=fmt, location=str(root), options=options, rows=1, data_files=len(data), data_bytes=sum(data),
+        file_sizes=data, metadata_files=len(inside) - len(data), metadata_bytes=0, write_seconds=0.0))
+
+
+def write(root, files):
+    """Files of these sizes."""
+    for name, size in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"x" * size)
+
+
+def left(folder):
+    """The files in a folder."""
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+
+
+def records(s):
+    """The formats with a record of an old copy."""
+    return {c.format for c in catalog.dropped(s.warehouse, list(formats.DROPPED))}
+
+
+@pytest.fixture
+def s(tmp_path):
+    return make_settings(PG or "postgresql://u@localhost:1/db", home=tmp_path / "project")
+
+
+def test_old_copies_go_and_the_others_stay(tmp_path):
+    s, _ = build_lake(tmp_path / "out", tmp_path / "warehouse")
+    before = left(s.out_dir), left(s.warehouse / "public")
+    for fmt in formats.DROPPED:
+        old_copy(s, fmt)
+    elsewhere = tmp_path / "my disk"
+    old_copy(s, "orc", elsewhere)
+    done = dropped.clean(s)
+    assert (done.deleted, done.bytes, done.kept, done.problems) == (6, 328, [], [])
+    assert "Deleted 6 old copies" in done.message()
+    assert (left(s.out_dir), left(s.warehouse / "public")) == before and left(elsewhere) == []
+    assert sorted(p.name for p in s.out_dir.iterdir()) == ["parquet"]              # no empty folders
+    assert not records(s) and [c.format for c in catalog.latest(s.warehouse)] == ["parquet"]
+    assert dropped.clean(s).message() == ""                                         # said once
+    con, targets = lakehouse.connect_all(s)
+    assert set(targets) == {"parquet", "iceberg", "delta"}
+    con.close()
+
+
+@pytest.mark.parametrize("fmt", list(OLD))
+def test_a_copy_that_another_program_changed_stays(s, fmt):
+    c = old_copy(s, fmt)
+    root = s.out_dir / fmt / c.location.rpartition("/")[2]
+    first = next(iter(OLD[fmt])).split("/", 1)[1]
+    (root / first).write_bytes(b"another size")
+    before = left(root)
+    done = dropped.clean(s)
+    assert done.deleted == 0 and done.kept == [str(root)] and str(root) in done.message()
+    assert left(root) == before and not records(s)                                   # and it isn't asked about again
+
+
+def test_a_lance_table_with_a_newer_version_stays(s):
+    old_copy(s, "lance")
+    root = s.out_dir / "lance" / "t.lance"
+    write(root, {"_versions/2.manifest": 5})
+    assert dropped.clean(s).kept == [str(root)] and len(left(root)) == 4
+
+
+def test_files_of_others_stay(s):
+    old_copy(s, "orc")
+    root = s.out_dir / "orc" / "t"
+    (root / "notes.txt").write_text("mine")
+    (root / "precious").mkdir()
+    (root / "precious" / "x.orc").write_bytes(b"x" * 30)                             # pg2lake writes no folders
+    (s.out_dir / "orc" / ".DS_Store").write_bytes(b"")
+    done = dropped.clean(s)
+    assert done.deleted == 1 and done.kept == [str(root)]
+    assert left(root) == ["notes.txt", "precious/x.orc"]
+
+
+def test_a_link_is_not_followed(s, tmp_path):
+    old_copy(s, "avro")
+    write(tmp_path / "other", {"part-00000.avro": 40})
+    (s.out_dir / "avro" / "t" / "link").symlink_to(tmp_path / "other")
+    dropped.clean(s)
+    assert left(tmp_path / "other") == ["part-00000.avro"]
+
+
+def test_an_interrupted_clean_up_goes_on(s):
+    old_copy(s, "orc")
+    (s.out_dir / "orc" / "t" / "part-00000.orc").unlink()
+    assert dropped.clean(s).bytes == 20 and not (s.out_dir / "orc").exists()
+    old_copy(s, "avro")
+    (s.out_dir / "avro" / "t" / "part-00000.avro").unlink()                           # all gone, but its record
+    assert dropped.clean(s).message() == "" and not records(s)
+
+
+def test_a_disk_that_is_away_is_tried_again(s, tmp_path):
+    disk = tmp_path / "disk"
+    old_copy(s, "orc", disk)
+    disk.rename(tmp_path / "unplugged")
+    assert dropped.clean(s).message() == "" and records(s) == {"orc"}
+    (tmp_path / "unplugged").rename(disk)
+    assert dropped.clean(s).deleted == 1 and left(disk) == [] and not records(s)
+
+
+def test_what_cannot_be_deleted_is_said_and_tried_again(s):
+    old_copy(s, "orc")
+    root = s.out_dir / "orc" / "t"
+    root.chmod(0o500)
+    try:
+        if os.access(root, os.W_OK):
+            pytest.skip("this user may write anywhere")
+        done = dropped.clean(s)
+        assert "couldn't be deleted now" in done.message() and records(s) == {"orc"}
+    finally:
+        root.chmod(0o700)
+    assert dropped.clean(s).deleted == 1
+
+
+@needs_pg
+def test_it_happens_when_a_project_is_opened(s, caplog):
+    import pg2lake
+
+    old_copy(s, "orc")
+    with caplog.at_level(logging.WARNING, "pg2lake"), pg2lake.connect(PG, home=s.home):
+        pass
+    assert "Deleted 1 old copy" in caplog.text and not records(s)
+
+
+@needs_pg
+def test_the_overview_says_it(s):
+    old_copy(s, "orc")
+    assert any("Deleted 1 old copy" in i.value for i in open_page(s, "").info) and not records(s)
+
+
+def test_a_dropped_format_is_refused_with_a_reason(s):
+    with pytest.raises(ValueError, match="no longer"):
+        formats.parse_formats("parquet,orc")
+    with pytest.raises(ValueError, match="parquet"):
+        formats.parse_formats("csv")
+    assert formats.parse_formats("all") == ["parquet"]
+
+
+def test_results_saved_by_earlier_versions_keep_their_names():
+    assert [runner.target_label(f) for f in formats.DROPPED] == list(formats.DROPPED.values())
+    assert runner.target_label("clickhouse:orc") == "ORC · ClickHouse"
+
+
+# ---- in S3
+
+@pytest.fixture
+def folder(monkeypatch):
+    """A new folder in S3."""
+    return s3_folder(monkeypatch)
+
+
+@needs_s3
+def test_s3_is_cleaned_only_when_asked(s, folder):
+    for fmt in formats.DROPPED:
+        old_copy(s, fmt, folder)
+    s3.upload(s.home / "to-upload" / "orc", ["part-00000.orc"], f"{folder}/orc/mine")       # the same names, in another place
+    assert dropped.clean(s).message() == "" and dropped.waiting_in_s3(s) == 5
+    assert len(s3.files(folder)) == 9
+    done = dropped.clean_s3(s)
+    assert (done.deleted, done.bytes, done.kept) == (5, 278, [])
+    assert list(s3.files(folder)) == ["orc/mine/part-00000.orc"] and dropped.waiting_in_s3(s) == 0
+    assert dropped.clean_s3(s).message() == ""
+
+
+@needs_s3
+def test_a_changed_copy_in_s3_stays(s, folder):
+    c = old_copy(s, "orc", folder)
+    write(s.home / "other", {"part-00000.orc": 31})
+    s3.upload(s.home / "other", ["part-00000.orc"], c.location)
+    assert dropped.clean_s3(s).kept == [c.location] and len(s3.files(c.location)) == 2 and dropped.waiting_in_s3(s) == 0
+
+
+@needs_s3
+def test_s3_that_refuses_stops_nothing_and_is_tried_again(s, folder, monkeypatch):
+    old_copy(s, "orc", folder)
+    with monkeypatch.context() as m:
+        m.setenv("AWS_SECRET_ACCESS_KEY", "wrong-secret")
+        done = dropped.clean_s3(s)
+        assert done.problems and done.deleted == 0 and dropped.waiting_in_s3(s) == 1
+        assert "wrong-secret" not in done.message()
+    assert dropped.clean_s3(s).deleted == 1
+
+
+@needs_pg
+@needs_s3
+def test_the_storage_page_deletes_them_now(s, folder):
+    old_copy(s, "orc", folder)
+    at = open_page(s, "storage")
+    assert any("1 old copy in S3" in c.value for c in at.caption) and dropped.waiting_in_s3(s) == 1
+    next(b for b in at.button if b.key == "old_in_s3_delete").click().run()
+    assert not at.exception and not at.error and any("Deleted 1 old copy" in i.value for i in at.info)
+    assert dropped.waiting_in_s3(s) == 0 and s3.files(folder) == {}
+    assert not any("old copy" in c.value for c in at.caption)
