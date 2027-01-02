@@ -9,7 +9,10 @@ copy, and all its files stay, and the message says where they are. A copy's reco
 reached, such as on a disk that isn't connected, keeps its records and is tried again the next time.
 """
 
+import contextlib
 import logging
+import os
+import re
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
@@ -22,6 +25,8 @@ from . import catalog, formats
 
 # The folders of a Lance dataset that hold its metadata.
 LANCE_METADATA = ("_versions", "_transactions", "_indices")
+# The names of all other files: part-00000.orc, or part-00000-1a2b3c4d.vortex.
+PART = re.compile(r"part-(\d{5,})(?:-[0-9a-f]{8}(?=\.vortex$))?\.(\w+)")
 _unseen: dict[str, list[str]] = {}        # {warehouse: messages}
 log = logging.getLogger("pg2lake")        # without any set-up, Python shows a warning on stderr
 
@@ -72,28 +77,49 @@ def _ours(c: catalog.Conversion, files: dict[str, int]) -> list[str] | None:
         # Data goes first, so an interrupted clean-up leaves less metadata only once there is no data.
         if found != recorded if data else found[0] > recorded[0] or found[1] > recorded[1]:
             return None
-    else:
-        data, metadata = [n for n in files if "/" not in n and n.endswith(ending)], []
-    if Counter(files[n] for n in data) - Counter(c.file_sizes):
-        return None
-    return data + metadata
+        return None if Counter(files[n] for n in data) - Counter(c.file_sizes) else data + metadata
+    numbers = {n: int(found[1]) for n in files if (found := PART.fullmatch(n)) and found[2] == c.format}
+    mine = [n for n, number in numbers.items() if number < len(c.file_sizes)]       # file_sizes has them in order
+    return None if any(files[n] != c.file_sizes[numbers[n]] for n in mine) else mine
 
 
-def _all(settings: Settings, in_s3: bool) -> list[catalog.Conversion]:
-    """The newest record of each place that holds, or held, a copy in a dropped format."""
-    places = {c.location: c for c in catalog.dropped(settings.warehouse, list(formats.DROPPED))}
+def _all(settings: Settings, in_s3: bool, done: Cleaned | None = None) -> list[catalog.Conversion]:
+    """The newest record of each place that holds, or held, a copy in a dropped format. None if the catalog can't be read, which is
+    noted in `done`: whoever needs the catalog for something says so too."""
+    try:
+        places = {c.location: c for c in catalog.dropped(settings.warehouse, list(formats.DROPPED))}
+    except sqlite3.Error as error:
+        if done is not None:
+            done.problems.append(f"{settings.warehouse / 'pg2lake.db'}: {error}")
+        return []
     return [c for c in places.values() if catalog.is_s3(c.location) == in_s3]
 
 
 def _folder_away(c: catalog.Conversion) -> bool:
-    """Whether the folder that holds <format>/<table> can't be found, such as on a disk that isn't connected."""
-    return not Path(c.location).parents[1].exists()
+    """Whether the folder <format> above the copy can't be found, such as on a disk that isn't connected. The folder above that can
+    still be there, as the empty place where the disk is mounted."""
+    return not Path(c.location).parent.exists()
+
+
+def _files(root: Path) -> dict[str, int]:
+    """{path in the copy's folder: bytes}, empty if the folder is gone. OSError if any folder in it can't be read: deciding what to
+    delete needs the complete list."""
+    def stop(error: OSError):
+        raise error
+
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        return {}
+    found = [Path(folder) / name for folder, _, names in os.walk(root, onerror=stop) for name in names if name != ".DS_Store"]
+    return {p.relative_to(root).as_posix(): p.stat().st_size for p in found if not p.is_symlink()}
 
 
 def clean(settings: Settings) -> Cleaned:
     """Delete the old copies on this computer. Never raises because of one of them. Cheap when there are none."""
     settings, done = workspaces.project(settings), Cleaned()
-    for c in _all(settings, in_s3=False):
+    copies = _all(settings, in_s3=False, done=done)
+    for c in copies:
         root = Path(c.location)
         try:
             if _folder_away(c):
@@ -102,8 +128,7 @@ def clean(settings: Settings) -> Cleaned:
                 done.kept.append(c.location)
                 _forget(settings, c, done)
                 continue
-            files = {p.relative_to(root).as_posix(): p.stat().st_size for p in root.rglob("*")
-                     if p.is_file() and not p.is_symlink() and p.name != ".DS_Store"} if root.is_dir() else {}
+            files = _files(root)
             mine = _ours(c, files)
             for name in mine or []:
                 (root / name).unlink(missing_ok=True)
@@ -114,6 +139,12 @@ def clean(settings: Settings) -> Cleaned:
             continue
         _count(done, c, files, mine)
         _forget(settings, c, done)
+    # Last, and only without records: a missing format folder means that the disk is away.
+    waiting = {Path(c.location).parent for c in _all(settings, in_s3=False)} if copies else set()
+    for folder in {Path(c.location).parent for c in copies} - waiting:
+        with contextlib.suppress(OSError):                # an empty folder that stays isn't worth a message
+            if folder.name in formats.DROPPED and not folder.is_symlink() and folder.is_dir():
+                _remove_if_empty(folder)
     return done
 
 
@@ -126,14 +157,19 @@ def _forget(settings: Settings, c: catalog.Conversion, done: Cleaned) -> None:
 
 
 def _remove_empty(root: Path) -> None:
-    """Remove the copy's folder, and the one of its format above it, as far as nothing else is in them."""
+    """Remove the copy's folder, as far as nothing else is in it."""
     if not root.is_dir() or root.is_symlink():
         return
     folders = sorted((p for p in root.rglob("*") if p.is_dir() and not p.is_symlink()), reverse=True)
-    for folder in [*folders, root, *([root.parent] if root.parent.name in formats.DROPPED else [])]:
-        if {p.name for p in folder.iterdir()} <= {".DS_Store"}:       # the Mac's Finder makes one in every folder it shows
-            (folder / ".DS_Store").unlink(missing_ok=True)
-            folder.rmdir()
+    for folder in [*folders, root]:
+        _remove_if_empty(folder)
+
+
+def _remove_if_empty(folder: Path) -> None:
+    """Remove this folder if nothing is in it."""
+    if {p.name for p in folder.iterdir()} <= {".DS_Store"}:           # the Mac's Finder makes one in every folder it shows
+        (folder / ".DS_Store").unlink(missing_ok=True)
+        folder.rmdir()
 
 
 def _count(done: Cleaned, c: catalog.Conversion, files: dict[str, int], mine: list[str] | None) -> None:
@@ -151,19 +187,19 @@ def waiting_in_s3(settings: Settings) -> int:
 
 
 def clean_s3(settings: Settings) -> Cleaned:
-    """Delete the old copies in S3. Call it where the user is using S3 anyway. Never raises because S3 refuses: that must not stop
-    what the user is doing."""
+    """Delete the old copies in S3. Call it where the user is using S3 anyway. Never raises because S3 refuses or its login is
+    incomplete: that must not stop what the user is doing."""
     from ..storage import s3
 
     settings, done = workspaces.project(settings), Cleaned()
-    for c in _all(settings, in_s3=True):
+    for c in _all(settings, in_s3=True, done=done):
         try:
             files = s3.files(c.location)
             mine = _ours(c, files)
             if mine:
                 s3.delete(c.location, mine)               # not the folder: another program may just have written to it
         except Exception as error:
-            if why := s3.explain(error):
+            if why := s3.explain(error) or (str(error) if type(error) is ValueError else ""):     # ValueError: our own, about the login
                 done.problems.append(why)
                 continue
             raise

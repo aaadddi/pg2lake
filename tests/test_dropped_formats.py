@@ -16,11 +16,12 @@ from lake_fixture import build_lake
 from s3_server import s3_folder
 from test_app_history import open_page
 
+needs_rights = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="this user may read and write anywhere")
 PG = os.environ.get("PG2LAKE_TEST_PG")
 needs_pg = pytest.mark.skipif(not PG, reason="set PG2LAKE_TEST_PG to a disposable server")
 needs_s3 = pytest.mark.skipif(not os.environ.get("PG2LAKE_TEST_S3"), reason="set PG2LAKE_TEST_S3 to a disposable S3 server")
 # What earlier versions wrote for a table t: {format: {file: size}}.
-OLD = {"orc": {"t/part-00000.orc": 30, "t/part-00001.orc": 20}, "avro": {"t/part-00000.avro": 40}, "vortex": {"t/part-1a2b.vortex": 50},
+OLD = {"orc": {"t/part-00000.orc": 30, "t/part-00001.orc": 20}, "avro": {"t/part-00000.avro": 40}, "vortex": {"t/part-00000-1a2b3c4d.vortex": 50},
        "arrow": {"t/part-00000.arrow": 60},
        "lance": {"t.lance/data/0a.lance": 70, "t.lance/_versions/1.manifest": 5, "t.lance/_transactions/0-1.txn": 3}}
 
@@ -102,6 +103,35 @@ def test_a_copy_that_another_program_changed_stays(s, fmt):
     assert left(root) == before and not records(s)                                   # and it isn't asked about again
 
 
+def test_files_that_traded_sizes_stay(s):
+    c = old_copy(s, "orc")
+    write(s.out_dir / "orc" / "t", {"part-00000.orc": 20, "part-00001.orc": 30})
+    assert dropped.clean(s).kept == [c.location] and len(left(s.out_dir)) == 2
+
+
+def test_only_names_pg2lake_gives_count(s):
+    """Another program's file with the ending and size of one that is missing."""
+    old_copy(s, "orc")
+    root = s.out_dir / "orc" / "t"
+    (root / "part-00000.orc").rename(root / "mine.orc")
+    write(root, {"part-00002.orc": 20})
+    assert dropped.clean(s).bytes == 20 and left(root) == ["mine.orc", "part-00002.orc"]
+
+
+@needs_rights
+def test_nothing_is_deleted_while_a_folder_cannot_be_read(s):
+    old_copy(s, "lance")
+    root = s.out_dir / "lance" / "t.lance"
+    write(root, {"data/0a.lance": 71})
+    (root / "data").chmod(0)
+    try:
+        assert "couldn't be deleted now" in dropped.clean(s).message() and records(s) == {"lance"}
+    finally:
+        (root / "data").chmod(0o700)
+    assert len(left(root)) == 3
+    assert dropped.clean(s).kept == [str(root)]
+
+
 def test_a_lance_table_with_a_newer_version_stays(s):
     old_copy(s, "lance")
     root = s.out_dir / "lance" / "t.lance"
@@ -166,7 +196,10 @@ def test_a_disk_that_is_away_is_tried_again(s, tmp_path, chosen):
     disk = tmp_path / "disk" if chosen else s.out_dir
     old_copy(s, "orc", disk if chosen else None)
     disk.rename(tmp_path / "unplugged")
-    assert dropped.clean(s).message() == "" and records(s) == {"orc"}
+    for _ in range(2):
+        assert dropped.clean(s).message() == "" and records(s) == {"orc"}
+        disk.mkdir(exist_ok=True)                                                    # where it is mounted can stay, empty
+    disk.rmdir()
     (tmp_path / "unplugged").rename(disk)
     assert dropped.clean(s).deleted == 1 and left(disk) == [] and not records(s)
 
@@ -196,6 +229,12 @@ def test_a_catalog_that_cannot_be_written_stops_nothing(s, monkeypatch):
         done = dropped.clean(s)
     assert done.deleted == 1 and "readonly" in done.message() and records(s) == {"orc"}
     assert dropped.clean(s).message() == "" and not records(s)
+
+
+def test_a_catalog_that_cannot_be_read_stops_nothing(s):
+    s.warehouse.mkdir(parents=True)
+    (s.warehouse / "pg2lake.db").write_bytes(b"not a database" * 100)
+    assert "not a database" in dropped.clean(s).message() and dropped.waiting_in_s3(s) == 0
 
 
 @needs_pg
@@ -305,3 +344,26 @@ def test_the_overview_says_what_was_deleted_in_s3_meanwhile(s, folder):
     assert not any("Deleted" in i.value for i in at.info)
     dropped.clean_s3(s)                                               # as a conversion or a query does
     assert any("Deleted 1 old copy" in i.value for i in at.run().info)
+
+
+@needs_pg
+@needs_s3
+def test_the_storage_page_with_half_a_login(s, folder, monkeypatch):
+    old_copy(s, "orc", folder)
+    at = open_page(s, "storage")
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+    next(b for b in at.button if b.key == "old_in_s3_delete").click().run()
+    assert not at.exception and "secret_access_key" in at.error[0].value and dropped.waiting_in_s3(s) == 1
+
+
+def test_an_open_engine_tries_again_but_not_with_every_query(s, monkeypatch):
+    from pg2lake.query import engines
+
+    answers = [dropped.Cleaned(problems=["no"]), dropped.Cleaned()]
+    monkeypatch.setattr(dropped, "clean_s3", lambda settings: answers.pop(0))
+    duck = engines.DuckDBEngine(s)
+    duck._clean_old(), duck._clean_old()
+    assert len(answers) == 1
+    duck.clean_again -= engines.CLEAN_AGAIN_S
+    duck._clean_old(), duck._clean_old()                              # the last would fail: there is no answer left
+    assert not answers

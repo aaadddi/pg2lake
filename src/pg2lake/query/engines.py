@@ -15,6 +15,7 @@ comparison can show "not supported" instead of silently leaving it out.
 
 import contextlib
 import json
+import math
 import os
 import tempfile
 import threading
@@ -101,6 +102,9 @@ def _tables_in(tree):
             yield from _tables_in(part)
 
 
+CLEAN_AGAIN_S = 300                 # after a problem with deleting old copies in S3
+
+
 class DuckDBEngine(Engine):
     """Embedded DuckDB, reading every target: one schema per target (lakehouse.connect_all),
     selected per query with SET search_path.
@@ -111,6 +115,7 @@ class DuckDBEngine(Engine):
 
     def __init__(self, settings: Settings):
         super().__init__(settings)
+        self.clean_again = 0.0                    # when to look for old copies in S3, by time.monotonic()
         self._connect()
 
     def _connect(self) -> None:
@@ -140,9 +145,7 @@ class DuckDBEngine(Engine):
         if not copies:
             return
         self._use_s3()
-        if not (closed := sorted(copies & self.waiting)):
-            return
-        for target, table in closed:
+        for target, table in sorted(copies & self.waiting):
             why = {}
             try:
                 opened = open_copy(self.con, self.settings, target, table, why)
@@ -151,7 +154,12 @@ class DuckDBEngine(Engine):
             if not opened:
                 raise ValueError(f"The copy of {table} in S3 can't be opened. {next(iter(why.values()))}")
             self.waiting.discard((target, table))
-        dropped.clean_s3(self.settings)
+        self._clean_old()
+
+    def _clean_old(self) -> None:
+        """Delete the project's old copies in S3, now that S3 is used. After a problem again, but not with every query."""
+        if time.monotonic() >= self.clean_again:
+            self.clean_again = time.monotonic() + CLEAN_AGAIN_S if dropped.clean_s3(self.settings).problems else math.inf
 
     def _in_s3_for(self, sql: str, target: str) -> set:
         """The copies in S3 a query on `target` reads. Empty if it can't be parsed: running it then gives the error."""
