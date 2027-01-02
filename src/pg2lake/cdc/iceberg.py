@@ -276,7 +276,7 @@ def _data_files(tbl) -> dict:
     tasks = list(tbl.scan().plan_files())
     if any(t.delete_files for t in tasks):
         raise ValueError(f"The Iceberg table {tbl.name()[-1]} has delete files, written by another tool; "
-                         f"run `pg2lake doctor {tbl.name()[-1]} --apply` first")
+                         f"run `pg2lake maintenance {tbl.name()[-1]} --apply` first")
     return {iceberg_files.plain(t.file.file_path): t.file for t in tasks}
 
 
@@ -458,7 +458,7 @@ def _new_rows_sql(con, base: str | None, names: list[str], sql_types: list[str],
 def remove_leftovers(settings: Settings, table: str) -> int:
     """Delete files nothing uses, which runs that failed or were killed can leave. Returns bytes freed. It writes nothing, so a full disk
     doesn't stop it."""
-    from ..doctor.maintenance import _remove_orphans
+    from ..maintenance.repair import _remove_orphans
 
     return _remove_orphans(get_catalog(settings).load_table((settings.namespace, table)))[1]
 

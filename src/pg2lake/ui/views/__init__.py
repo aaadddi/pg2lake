@@ -15,7 +15,7 @@
   change_list.py        the list of single changes
   change_details.py     one change, with the log entry that proves it
   storage.py            disk use and number of files per format
-  doctor.py             a table's health, and the fixes for it
+  maintenance.py        a table's health, and the fixes for it
   query.py              the same SQL on the source and on every copy
   benchmark.py          every example query on every engine and format
 

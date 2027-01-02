@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from ...connection.config import Settings, redact
-from ...doctor.health import parse_duration
+from ...maintenance.health import parse_duration
 from ...formatting import duration_label
 
 BUTTON_COLUMN = "button"

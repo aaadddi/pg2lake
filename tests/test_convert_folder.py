@@ -105,7 +105,7 @@ def test_convert_page(src, tmp_path):  # noqa: F811
     (tmp_path / "disk").rename(tmp_path / "unplugged")
     at = open_page(s, "convert")
     assert any("Copies of t in" in c.value and "can't be found" in c.value for c in at.caption)
-    for path in ("tables", "storage", "doctor", "query", "benchmark"):
+    for path in ("tables", "storage", "maintenance", "query", "benchmark"):
         go_to(at, path)
     (tmp_path / "unplugged").rename(tmp_path / "disk")
     assert not any("can't be found" in c.value for c in open_page(s, "convert").caption)

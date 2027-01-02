@@ -313,7 +313,7 @@ def test_columns_a_key_only_includes_are_not_part_of_it(src):
     src.check("t")
 
 
-def test_doctor_and_register_know_about_replicated_tables(src):
+def test_maintenance_and_register_know_about_replicated_tables(src):
     src.sql(SIMPLE, FILL)
     src.lake.convert("t")
     src.lake.register("t", "iceberg")
@@ -324,13 +324,13 @@ def test_doctor_and_register_know_about_replicated_tables(src):
     with pytest.raises(ValueError, match="cdc drop"):
         src.lake.register("t", "iceberg")
     from pg2lake.copies.details import lakehouse
-    from pg2lake.doctor import health, maintenance
+    from pg2lake.maintenance import health, repair
 
     src.sql("UPDATE t SET v = 'x' WHERE id = 5")
     src.cdc.run_once()
     tbl = lakehouse.get_catalog(src.lake.settings).load_table((src.schema, "t"))
     facts = health.gather(tbl, name="t")
-    r = maintenance.apply(src.lake.settings, "t", maintenance.plan(facts, health.diagnose(facts)))
+    r = repair.apply(src.lake.settings, "t", repair.plan(facts, health.diagnose(facts)))
     assert r.verified and not r.rolled_back
     src.sql("UPDATE t SET v = 'y' WHERE id = 6")       # replication goes on after the rewrite
     src.cdc.run_once()

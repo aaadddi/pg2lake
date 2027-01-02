@@ -15,7 +15,7 @@ from pg2lake.cdc import CDCError, destination, iceberg, state, versions
 from pg2lake.cdc.main import S3Unavailable
 from pg2lake.copies import details, disk_use, lakehouse
 from pg2lake.copies.tableformats import iceberg_metadata_refs
-from pg2lake.doctor import health, maintenance
+from pg2lake.maintenance import health, repair
 from pg2lake.query import runner
 from pg2lake.query.engines import ClickHouseEngine, DuckDBEngine
 from pg2lake.storage import s3, s3_copies
@@ -61,13 +61,13 @@ def test_a_table_lives_in_s3_and_can_be_repaired_and_moved(src, folder, tmp_path
     s3.upload(tmp_path, [(tmp_path / "mine.txt").write_text("x") and "mine.txt"], place)
 
     # Every file there is one the table uses: replaced ones were deleted.
-    used = maintenance._referenced(table(src)) | iceberg_metadata_refs(table(src))
+    used = repair._referenced(table(src)) | iceberg_metadata_refs(table(src))
     assert {f"{place}/{n}" for n in s3.files(place)} == used | {f"{place}/mine.txt"}
 
     facts = health.gather(table(src), name="t")
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2})
-    clean = [maintenance.Action("expire", "", "", {"retention_s": 0}), maintenance.Action("remove_orphans", "", "")]
-    done = maintenance.apply(s, "t", [rewrite, *clean], retention_s=0)
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2})
+    clean = [repair.Action("expire", "", "", {"retention_s": 0}), repair.Action("remove_orphans", "", "")]
+    done = repair.apply(s, "t", [rewrite, *clean], retention_s=0)
     assert done.verified and done.after["files"] < len(facts.data_files)
     src.sql("DELETE FROM t WHERE id = 1")
     src.check("t")
@@ -254,7 +254,7 @@ def test_setting_it_up_in_the_interface(src, folder, monkeypatch):  # noqa: F811
 
 
 PAGES = ("tables", "convert", "verify", "replication", "snapshots", "changes", "history", "query", "benchmark",
-         "storage", "doctor")
+         "storage", "maintenance")
 
 
 @pytest.fixture
@@ -281,7 +281,7 @@ def test_no_page_uses_s3_before_it_is_asked_to(in_both_places, monkeypatch):
         go_to(at, path)
         assert not at.exception and not at.error, path
         assert used == [], path
-    go_to(at, "doctor")
+    go_to(at, "maintenance")
     next(b for b in at.selectbox if b.label == "Iceberg table").select_index(1).run()      # the one on this computer comes first
     assert used == []
     at.toggle[0].set_value(True).run()

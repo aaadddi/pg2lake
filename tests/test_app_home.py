@@ -148,7 +148,7 @@ def test_connect_open_leave_and_unlock(folder, press):
             press(at)
             assert at.title[0].value == "Overview" and at.selectbox[0].options == ["🐘 Shop"] and at.metric[0].value == "1"
             assert {b.key for b in at.button} >= {f"open_{p}" for p in
-                                                  ("Convert", "Replication", "Query", "Benchmark", "Storage", "Doctor")}
+                                                  ("Convert", "Replication", "Query", "Benchmark", "Storage", "Table maintenance")}
             click(at, "open_Convert")
             assert at.title[0].value == "Convert"
 

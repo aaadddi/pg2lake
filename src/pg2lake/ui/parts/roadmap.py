@@ -21,7 +21,7 @@ COMING_SOON = {
         ("Layout benchmark", "Compare a plain export with pg2lake's file layout."),
         ("MySQL", "Benchmark a live MySQL database against its copies."),
     ],
-    "doctor": [
+    "maintenance": [
         ("Automatic fixes", "Check and fix tables on a schedule."),
         ("Delta tables", "Health checks for Delta, not only Iceberg."),
     ],

@@ -1,4 +1,4 @@
-"""The Doctor page: the health of an Iceberg table, and the fixes for it."""
+"""The Table maintenance page: the health of an Iceberg table, and the fixes for it."""
 
 import altair as alt
 import pandas as pd
@@ -8,7 +8,7 @@ from ...connection import workspaces
 from ...connection.config import Settings
 from ...copies import lakehouse
 from ...copies.catalog import is_s3
-from ...doctor import health, maintenance
+from ...maintenance import health, repair
 from ...formatting import human, local_time
 from ..parts.charts import main_color
 from ..parts.places import IN_S3
@@ -19,7 +19,7 @@ from ..parts.utils import figures, ms
 
 def render(settings: Settings) -> None:
     """Health score of an Iceberg table, and the fixes for it."""
-    st.title("Doctor")
+    st.title("Table maintenance")
     lake_tables = {(target, table): is_s3(place) for target, table, place in lakehouse.every_version(settings)}
     if not lake_tables:
         st.info("No Iceberg tables yet. Run `pg2lake sync lineitem`.")
@@ -29,7 +29,7 @@ def render(settings: Settings) -> None:
                              format_func=lambda copy: copy[1] + ("" if copy[0] == "iceberg" else f" ({copy[0].partition('@')[2]})")
                              + (IN_S3 if lake_tables[copy] else ""))
     settings = workspaces.of_target(settings, target)
-    if lake_tables[target, t] and not st.toggle("Examine this table in S3", key=f"doctor_s3_{target}_{t}",
+    if lake_tables[target, t] and not st.toggle("Examine this table in S3", key=f"maintenance_s3_{target}_{t}",
                                     help="Reads the table's metadata there, not its rows."):
         return
     with st.expander("Settings"):
@@ -43,7 +43,7 @@ def render(settings: Settings) -> None:
         tbl = lakehouse.open_table(settings, t)
         facts = health.gather(tbl, name=t)
     except Exception as error:
-        show_s3_error(error, settings, "doctor_s3_login")
+        show_s3_error(error, settings, "maintenance_s3_login")
         return
     rep = health.diagnose(facts, sort_key=sort_key or None, small_file_size=small, retention_s=retention_s)
 
@@ -58,7 +58,7 @@ def render(settings: Settings) -> None:
     for i, rec in enumerate(rep.recommendations, 1):
         st.markdown(f"{i}. {rec}")
 
-    actions = maintenance.plan(facts, rep, retention_s=retention_s, small_file_size=small)
+    actions = repair.plan(facts, rep, retention_s=retention_s, small_file_size=small)
     st.subheader("Fix it")
     if not actions:
         st.success("Nothing to do.")
@@ -71,7 +71,7 @@ def render(settings: Settings) -> None:
         ok = st.checkbox(f"I understand this rewrites the Iceberg table {t}")
         if st.button("Apply", type="primary", disabled=not ok):
             with st.spinner("Rewriting and verifying…"):
-                st.session_state.applied = target, maintenance.apply(
+                st.session_state.applied = target, repair.apply(
                     settings, t, actions, small_file_size=small, retention_s=retention_s,
                     sort_key=sort_key or None)
             reload_lake()   # engines must see the new table version
@@ -97,7 +97,7 @@ def render(settings: Settings) -> None:
         for d in done.actions:
             st.caption(f"{d['kind']}: {d['result']}")
 
-    past = maintenance.history(settings.warehouse, t)
+    past = repair.history(settings.warehouse, t)
     if past:
         with st.expander(f"Earlier fixes of {t} ({len(past)})"):
             st.dataframe(pd.DataFrame([{

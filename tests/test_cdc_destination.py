@@ -10,7 +10,7 @@ from test_cdc_postgres import FILL, SIMPLE, src  # noqa: F401  (src is a fixture
 from pg2lake.cdc import destination, iceberg, state
 from pg2lake.connection.config import make_settings
 from pg2lake.copies import disk_use, lakehouse
-from pg2lake.doctor import health, maintenance
+from pg2lake.maintenance import health, repair
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def test_everything_works_in_another_folder(src, tmp_path):  # noqa: F811
     assert not (s.warehouse / s.namespace / "t").exists() and src.cdc.status()["folder"] == str(folder.resolve())
     assert next(r for r in disk_use.report(s, "t") if r["format"] == "iceberg")["rows"] == 5000
     facts = health.gather(table, name="t")
-    maintenance.apply(s, "t", maintenance.plan(facts, health.diagnose(facts), retention_s=0))
+    repair.apply(s, "t", repair.plan(facts, health.diagnose(facts), retention_s=0))
     src.sql("DELETE FROM t WHERE id = 1")
     src.check("t", engines="duckdb,clickhouse")
     from pg2lake.cdc import versions
@@ -131,7 +131,7 @@ def test_pages_explain_a_missing_folder(src, tmp_path, press):  # noqa: F811
     (tmp_path / "disk").rename(tmp_path / "unplugged")
     s = src.lake.settings
     at = open_page(s, "tables")
-    for path in ("tables", "snapshots", "changes", "convert", "storage", "doctor", "query", "benchmark", "replication"):
+    for path in ("tables", "snapshots", "changes", "convert", "storage", "maintenance", "query", "benchmark", "replication"):
         go_to(at, path)
         assert "files of t can't be found" in at.error[0].value and not [b for b in at.button if b.label == "Remove from the list"]
     (tmp_path / "unplugged").rename(tmp_path / "disk")

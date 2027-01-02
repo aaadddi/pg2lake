@@ -1,6 +1,6 @@
-"""Fixing what the doctor finds: `pg2lake doctor --apply`.
+"""Fixing what the health score finds: `pg2lake maintenance --apply`.
 
-  plan(...)   -> [Action]       what to do, from a doctor Report (pure, shown by --dry-run)
+  plan(...)   -> [Action]       what to do, from a health Report (pure, shown by --dry-run)
   apply(...)  -> ApplyResult    do it, prove the data didn't change, report before/after
 
 Actions:

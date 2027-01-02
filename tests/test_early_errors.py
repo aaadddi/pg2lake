@@ -55,13 +55,13 @@ def test_a_failed_registration_leaves_no_table(settings):
     assert lakehouse.list_tables(settings) == ["t"]
 
 
-def test_doctor_without_an_iceberg_table(settings, monkeypatch, capsys):
+def test_maintenance_without_an_iceberg_table(settings, monkeypatch, capsys):
     """One line that says how to make one, not a traceback."""
     monkeypatch.setattr(common, "make_settings", lambda **_: settings)
-    main.main(["doctor"])
+    main.main(["maintenance"])
     assert "No Iceberg tables yet" in capsys.readouterr().out
     with pytest.raises(SystemExit) as stop:
-        main.main(["doctor", "nothing"])
+        main.main(["maintenance", "nothing"])
     message = capsys.readouterr().err
     assert stop.value.code == 2 and "pg2lake sync nothing" in message and "Traceback" not in message
 

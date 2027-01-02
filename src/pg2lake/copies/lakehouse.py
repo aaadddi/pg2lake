@@ -24,7 +24,7 @@ from ..connection import workspaces
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
 from ..connection.duck import load_extension
-from ..doctor.health import parse_size
+from ..maintenance.health import parse_size
 from ..storage import iceberg_files
 from . import date_limits, formats
 from .catalog import is_s3
@@ -101,9 +101,9 @@ def drop_table(settings: Settings, table: str) -> None:
         return
     old_meta = Path(old.metadata_location.removeprefix("file://")).parent
     catalog.drop_table(ident)
-    # `pg2lake doctor --apply` may have rewritten the table into its own data/ folder; those
+    # `pg2lake maintenance --apply` may have rewritten the table into its own data/ folder; those
     # files belong to the dropped table only. (The Parquet copy in out/ is never in there.)
-    from ..doctor.maintenance import clear_table_data
+    from ..maintenance.repair import clear_table_data
 
     clear_table_data(old.location())
     # drop_table keeps the old metadata files. Left there, they sit next to the new table's
@@ -144,7 +144,7 @@ def register_table(
     Re-registering replaces the table definition (the Parquet files are untouched). `location` is the
     table's own folder, by default one in the warehouse folder. `in_s3` gives the addresses of files in S3 instead of a
     `source_dir`; they must all have the same schema. `layout` is given if the files were written in the layout of the
-    doctor's repair: the table then says so too, as the repaired one did.
+    repair by table maintenance: the table then says so too, as the repaired one did.
     """
     if in_s3 is None:
         first, files = _local_files(settings, table, source_dir)

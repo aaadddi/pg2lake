@@ -1,4 +1,4 @@
-"""Converting or registering again must not undo what the doctor repaired, nor lose a table that was registered (issue 26).
+"""Converting or registering again must not undo what table maintenance repaired, nor lose a table that was registered (issue 26).
 
 Every test that refreshes a copy also compares all its rows with the source."""
 
@@ -21,7 +21,7 @@ from s3_server import s3_folder
 from pg2lake import sources
 from pg2lake.copies import catalog, formats, lakehouse, layout, tableformats
 from pg2lake.copies.export import export_table
-from pg2lake.doctor import health, maintenance
+from pg2lake.maintenance import health, repair
 from pg2lake.verify.rowcheck import MATCHED
 
 NAIVE = {"partition_by": "day", "transform": "month"}
@@ -38,10 +38,10 @@ def look(s):
     return health.diagnose(facts).score, facts.partition_fields, facts.sort_keys, len(facts.data_files)
 
 
-def repair(s):
-    """Let the doctor do everything it recommends. Returns what `look` shows then."""
+def repair_all(s):
+    """Let table maintenance do everything it recommends. Returns what `look` shows then."""
     facts = health.gather(iceberg(s), name="t")
-    done = maintenance.apply(s, "t", maintenance.plan(facts, health.diagnose(facts), retention_s=0), retention_s=0)
+    done = repair.apply(s, "t", repair.plan(facts, health.diagnose(facts), retention_s=0), retention_s=0)
     assert done.verified and done.before["score"] < done.after["score"], done
     return look(s)
 
@@ -64,7 +64,7 @@ def repaired(lake):  # noqa: F811
     for table_format in ("iceberg", "delta"):
         tableformats.register(lake, "t", table_format)
     naive = look(lake)
-    assert repair(lake) != naive
+    assert repair_all(lake) != naive
     return lake
 
 
@@ -82,9 +82,9 @@ def test_converting_again_keeps_the_repair_and_both_tables(repaired):
 def test_a_repair_with_partitions_and_its_own_file_size_is_kept(lake):  # noqa: F811
     export_table(lake, "t", partition_by="day", transform="day")
     tableformats.register(lake, "t", "iceberg")
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2, "sort_by": "id",
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2, "sort_by": "id",
                                                      "partition": {"column": "day", "from": "day", "to": "month"}})
-    assert maintenance.apply(lake, "t", [rewrite]).verified
+    assert repair.apply(lake, "t", [rewrite]).verified
     export_table(lake, "t")
     saved = catalog.current(lake.warehouse, "t", "parquet")[0].options
     assert [saved[k] for k in ("partition_by", "transform", "sort_by", "target_file_size")] == ["day", "month", ["id"], "32MB"]
@@ -125,9 +125,9 @@ def test_a_column_that_is_gone_does_not_stop_the_conversion(repaired):
 def test_a_partition_column_of_another_type_does_not_stop_the_conversion(lake):  # noqa: F811
     export_table(lake, "t", partition_by="day", transform="day")
     tableformats.register(lake, "t", "iceberg")
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2,
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2,
                                                      "partition": {"column": "day", "from": "day", "to": "month"}})
-    assert maintenance.apply(lake, "t", [rewrite]).verified
+    assert repair.apply(lake, "t", [rewrite]).verified
     change_source(lake, "ALTER TABLE s.t ALTER day TYPE VARCHAR")
     assert "day is VARCHAR now, which has no month" in export_table(lake, "t").layout_note
     all_rows_match(lake, "parquet", "iceberg")
@@ -137,9 +137,9 @@ def test_a_source_column_named_like_the_helper_column_is_not_lost(lake):  # noqa
     export_table(lake, "t", partition_by="day", transform="day")
     for table_format in ("iceberg", "delta"):
         tableformats.register(lake, "t", table_format)
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2,
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2,
                                                      "partition": {"column": "day", "from": "day", "to": "month"}})
-    assert maintenance.apply(lake, "t", [rewrite]).verified
+    assert repair.apply(lake, "t", [rewrite]).verified
     change_source(lake, "ALTER TABLE s.t ADD COLUMN __PG2LAKE_part INTEGER DEFAULT 7")
     assert "the source has a column __pg2lake_part" in export_table(lake, "t").layout_note
     con = lakehouse.connect_all(lake)[0]
@@ -219,7 +219,7 @@ def test_registering_again_keeps_an_up_to_date_repair(repaired):
 
 
 def test_a_damaged_repair_is_not_kept(repaired):
-    shutil.rmtree(maintenance._data_dir(iceberg(repaired)))
+    shutil.rmtree(repair._data_dir(iceberg(repaired)))
     assert not tableformats.register(repaired, "t", "iceberg").kept
     all_rows_match(repaired)
 
@@ -315,14 +315,14 @@ def test_command_line_and_interface(src, capsys, monkeypatch):  # noqa: F811
     for name, value in to_environment(s).items():
         monkeypatch.setenv(name, value)
     main(["sync", "t", "--as", "all", "--target-file-size", "20KB"])
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 256 * 1024**2, "sort_by": "id"})
-    assert maintenance.apply(s, "t", [rewrite]).verified
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 256 * 1024**2, "sort_by": "id"})
+    assert repair.apply(s, "t", [rewrite]).verified
     capsys.readouterr()
 
     main(["register", "t"])
     assert "kept t in Iceberg" in capsys.readouterr().out
     at = open_page(s, "convert")
-    assert "The doctor repaired the Iceberg table" in text_of(at) and "keeps the repaired layout" in text_of(at)
+    assert "Table maintenance repaired the Iceberg table" in text_of(at) and "keeps the repaired layout" in text_of(at)
     with monkeypatch.context() as m:               # a table deleted after the page was opened must not take the form away
         def gone(*_):
             raise ValueError("Table t not found")
@@ -334,7 +334,7 @@ def test_command_line_and_interface(src, capsys, monkeypatch):  # noqa: F811
     click(at, "Go back to the Parquet files")
     assert not tableformats.repaired_table(s, "t")
 
-    assert maintenance.apply(s, "t", [rewrite]).verified
+    assert repair.apply(s, "t", [rewrite]).verified
     main(["sync", "t"])                            # Iceberg only, but Delta must come back too
     out = capsys.readouterr().out
     assert "keeps the repaired layout: no partitions, sorted by id" in out and "Iceberg and Delta Lake again" in out

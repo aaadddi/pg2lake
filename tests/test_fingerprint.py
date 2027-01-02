@@ -18,7 +18,7 @@ import pg2lake
 from pg2lake.cli.main import main
 from pg2lake.copies import catalog, formats, tableformats
 from pg2lake.copies.export import export_table
-from pg2lake.doctor import maintenance
+from pg2lake.maintenance import repair
 from pg2lake.verify import checks, fingerprint
 from pg2lake.verify.rowcheck import DIFFERENT, MATCHED, OUTDATED
 
@@ -64,10 +64,10 @@ def test_a_rewritten_iceberg_table_still_has_its_rows(lake):  # noqa: F811
     tableformats.register(lake, "t", "iceberg")
     from pg2lake.copies.lakehouse import get_catalog
 
-    from pg2lake.doctor import health
+    from pg2lake.maintenance import health
 
     facts = health.gather(get_catalog(lake).load_table((lake.namespace, "t")), name="t")
-    done = maintenance.apply(lake, "t", maintenance.plan(facts, health.diagnose(facts)))
+    done = repair.apply(lake, "t", repair.plan(facts, health.diagnose(facts)))
     assert done.verified and not done.rolled_back
     change_source(lake, "DELETE FROM s.t WHERE id = 3")
     assert {r.key: r.status for r in verify(lake)}["iceberg"] == OUTDATED

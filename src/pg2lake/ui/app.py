@@ -19,7 +19,7 @@ puts its Settings in st.session_state.settings, and only then do the pages below
   Query           run SQL on every engine x target, compare timings and results (views/query.py)
   Benchmark       every example query on every engine x target, saved runs (views/benchmark.py)
   Storage         disk use and number of files per format, next to the source (views/storage.py)
-  Doctor          Iceberg table health score, the fix plan, Apply with before/after, file sizes (views/doctor.py)
+  Table maintenance  Iceberg table health score, the fix plan, Apply with before/after, file sizes (views/maintenance.py)
 """
 
 from pathlib import Path
@@ -33,9 +33,9 @@ from pg2lake.ui.parts.state import load, reload_lake
 from pg2lake.ui.views import (
     benchmark,
     convert,
-    doctor,
     history,
     home,
+    maintenance,
     overview,
     query,
     replication,
@@ -56,7 +56,8 @@ st.logo(str(ASSETS / f"logo{shade}.svg"), size=38, icon_image=str(ASSETS / f"log
 
 # Every page's address, so that a refresh on one of them, which forgets the open connection, shows the
 # home page instead of "page not found".
-PAGE_PATHS = ["tables", "replication", "history", "snapshots", "changes", "convert", "verify", "query", "benchmark", "storage", "doctor", "connections"]
+PAGE_PATHS = ["tables", "replication", "history", "snapshots", "changes", "convert", "verify", "query", "benchmark", "storage", "maintenance", "connections",
+              "doctor"]                       # the old address of "maintenance"
 settings = st.session_state.get("settings")
 if settings is None:
     st.navigation([st.Page(home.render, title="Connections", default=True),
@@ -143,9 +144,9 @@ def render_storage():
     storage.render(settings)
 
 
-def render_doctor():
-    """The Doctor page."""
-    doctor.render(settings)
+def render_maintenance():
+    """The Table maintenance page."""
+    maintenance.render(settings)
 
 
 def render_query():
@@ -167,7 +168,7 @@ changes_page = make_page(render_changes, "Changes", "difference", "changes")
 convert_page = make_page(render_convert, "Convert", "swap_horiz", "convert")
 verify_page = make_page(render_verify, "Verify", "fact_check", "verify")
 storage_page = make_page(render_storage, "Storage", "database", "storage")
-doctor_page = make_page(render_doctor, "Doctor", "healing", "doctor")
+maintenance_page = make_page(render_maintenance, "Table maintenance", "healing", "maintenance")
 query_page = make_page(render_query, "Query", "search", "query", needs_postgres=True)
 benchmark_page = make_page(render_benchmark, "Benchmark", "speed", "benchmark", needs_postgres=True)
 
@@ -181,7 +182,7 @@ ACTIONS = [
     (convert_page, "Copy tables into Parquet, and make Iceberg and Delta tables of them."),
     (verify_page, "Prove that every copy is identical to the database, and see earlier checks."),
     (storage_page, "Compare disk use and number of files."),
-    (doctor_page, "Check the health of Iceberg tables, and fix them."),
+    (maintenance_page, "Check the health of Iceberg tables, and fix them."),
     (query_page, "Run the same SQL on the database and on every copy."),
     (benchmark_page, "Time a set of queries on every engine and format."),
 ]
@@ -190,7 +191,7 @@ nav = st.navigation({
     "": [make_page(home.close, "All connections", "arrow_back", "connections")],
     home.name_of(settings): [overview_page, tables_page],
     "Data changes": [replication_page, history_page, snapshots_page, changes_page],
-    "Copies": [convert_page, verify_page, storage_page, doctor_page],
+    "Copies": [convert_page, verify_page, storage_page, maintenance_page],
     "Compare": [query_page, benchmark_page],
 })
 utils.forget_view_of_other_page(nav.url_path)

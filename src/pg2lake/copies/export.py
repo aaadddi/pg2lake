@@ -19,7 +19,7 @@ from .. import sources
 from ..connection.config import Settings, redact, source_id
 from ..connection.connections import connection_id
 from ..connection.duck import connect_with_source
-from ..doctor.health import parse_size
+from ..maintenance.health import parse_size
 from ..storage import s3, s3_copies
 from ..storage.folders import create_folder
 from ..verify.fingerprint import Tap
@@ -54,7 +54,7 @@ class ExportResult:
     metadata_bytes: int = 0
     file_sizes: list[int] = field(default_factory=list)
     conversions: dict[str, str] = field(default_factory=dict)   # column -> how its type was changed
-    layout_note: str = ""                                       # what happened to a layout the doctor had repaired
+    layout_note: str = ""                                       # what happened to a layout table maintenance had repaired
     registered: list[str] = field(default_factory=list)         # table formats registered again over the new files
     not_registered: dict[str, str] = field(default_factory=dict)   # those where that failed -> why
     left_as_is: list[str] = field(default_factory=list)         # those that can't be made from a copy in S3
@@ -141,7 +141,7 @@ def export_table(
     (destination.py), on this computer or in S3; a copy already kept elsewhere is left there, but
     no longer used.
 
-    Without a choice, the layout is the one the doctor gave the table, or the default (layout.py). Iceberg and Delta tables
+    Without a choice, the layout is the one table maintenance gave the table, or the default (layout.py). Iceberg and Delta tables
     made from the previous Parquet copy are registered again. If that fails, the new copy stays and the result says why.
     """
     formats.get_format(fmt)

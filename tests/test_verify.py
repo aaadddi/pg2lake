@@ -13,7 +13,7 @@ from pg2lake import sources
 from pg2lake.connection.config import Settings
 from pg2lake.copies import formats, tableformats
 from pg2lake.copies.export import export_table
-from pg2lake.doctor import maintenance
+from pg2lake.maintenance import repair
 from pg2lake.query import runner
 from pg2lake.query.compare import compare, verify_sql
 from pg2lake.query.engines import DuckDBEngine
@@ -126,16 +126,16 @@ def test_unreadable_source_is_reported_not_raised(lake, monkeypatch):
     assert not ok and "can't read t from Fake" in msg and "server is down" in msg
 
 
-def test_doctor_proof_sees_swapped_values(lake):
-    """The before/after fingerprint of `doctor --apply`, with a column name that needs quoting."""
+def test_maintenance_proof_sees_swapped_values(lake):
+    """The before/after fingerprint of `maintenance --apply`, with a column name that needs quoting."""
     con = duckdb.connect()
     con.execute("CREATE TABLE a AS SELECT * FROM (VALUES (1, 10), (2, 20)) v(id, \"unit price\")")
     con.execute("CREATE TABLE b AS SELECT * FROM (VALUES (1, 20), (2, 10)) v(id, \"unit price\")")
     schema = con.sql("FROM a").to_arrow_table().schema
 
     def fp(t):
-        cur = con.execute(maintenance._fingerprint_sql(schema, t))
-        return maintenance.RunResult("x", columns=[d[0] for d in cur.description], rows=cur.fetchall())
+        cur = con.execute(repair._fingerprint_sql(schema, t))
+        return repair.RunResult("x", columns=[d[0] for d in cur.description], rows=cur.fetchall())
     assert compare(fp("a"), fp("a"))[0]
     ok, msg = compare(fp("a"), fp("b"))
     assert not ok and "all_rows" in msg

@@ -13,7 +13,7 @@ from pg2lake.cli.main import main
 from pg2lake.connection import connections, workspaces
 from pg2lake.connection.config import make_settings
 from pg2lake.copies import disk_use, lakehouse
-from pg2lake.doctor import maintenance
+from pg2lake.maintenance import repair
 
 live = pytest.mark.skipif(not URL, reason="set PG2LAKE_TEST_CDC_PG to a disposable Postgres with wal_level=logical")
 KEYLESS = ("CREATE TABLE t (a int, v text)", "INSERT INTO t SELECT i % 9, 'x' FROM generate_series(1, 50) i")
@@ -81,7 +81,7 @@ def test_the_same_table_in_two_places(src, tmp_path):  # noqa: F811
 
 
 @live
-def test_doctor_repairs_one_without_touching_the_other(src):  # noqa: F811
+def test_maintenance_repairs_one_without_touching_the_other(src):  # noqa: F811
     src.sql(SIMPLE, FILL)
     backup = src.lake.cdc("backup")
     src.cdc.init(["t"]), backup.init(["t"], retention_s=0)
@@ -89,8 +89,8 @@ def test_doctor_repairs_one_without_touching_the_other(src):  # noqa: F811
         src.sql(f"INSERT INTO t VALUES ({9000 + i}, 'x', 1)")
         backup.run_once()
     before = lakehouse.versions(src.lake.settings)
-    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2})
-    done = maintenance.apply(backup.settings, "t", [rewrite, maintenance.Action("remove_orphans", "", "")], retention_s=0)
+    rewrite = repair.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2})
+    done = repair.apply(backup.settings, "t", [rewrite, repair.Action("remove_orphans", "", "")], retention_s=0)
     assert done.verified and done.before["files"] == 4 and done.after["files"] == 1
     assert lakehouse.versions(src.lake.settings) == before
     assert set(targets(src).values()) == {"matched"}
@@ -219,9 +219,9 @@ def test_command_line(src, capsys):  # noqa: F811
     assert f"In {src.lake.settings.warehouse}/cdc-replications/backup/{src.schema}/t" in one
     assert "no replication called other. There are: main, backup" in run("verify", "t", "--replication", "other")
     assert "not both" in run("verify", "t", "--replication", "main", "--formats", "parquet")
-    reports = json.loads(run("doctor", "--json"))
+    reports = json.loads(run("maintenance", "--json"))
     assert [(r["table"], r["replication"]) for r in reports] == [("t", "main"), ("t", "backup")]
-    assert "t (backup): " in run("doctor", "t", "--replication", "backup") and "(replication backup)" in run("tables")
+    assert "t (backup): " in run("maintenance", "t", "--replication", "backup") and "(replication backup)" in run("tables")
     assert "✓ t" in run("cdc", "drop", "--replication", "backup") and "backup" not in run("cdc", "list")
 
 
@@ -261,7 +261,7 @@ def test_a_second_one_from_the_page(src, press):  # noqa: F811
     assert metrics(at)["Snapshots"] == "2"
     go_to(at, "changes")                                                           # the choice is kept
     assert at.selectbox[0].value == "backup" and metrics(at)["Deleted"] == "3"
-    for path in ("tables", "history", "convert", "verify", "query", "benchmark", "storage", "doctor"):
+    for path in ("tables", "history", "convert", "verify", "query", "benchmark", "storage", "maintenance"):
         go_to(at, path)
         assert not at.error, path
     assert at.selectbox[0].options == ["t", "t (backup)"]

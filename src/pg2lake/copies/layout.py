@@ -1,6 +1,6 @@
 """The layout of a Parquet copy: file size, partitions and sorting, and where a conversion takes it from.
 
-The doctor repairs the layout of the Iceberg table, not of the Parquet copy it was made from. A new conversion replaces
+Table maintenance repairs the layout of the Iceberg table, not of the Parquet copy it was made from. A new conversion replaces
 both, so it writes the repaired layout itself: `choose` takes it from the table. That conversion is marked with REPAIRED
 in its options, which is how the ones after it know that the layout came from a repair. What the user asks for wins.
 """
@@ -18,7 +18,7 @@ REPAIRED = "repaired_layout"        # the mark in Conversion.options
 
 @dataclass
 class Layout:
-    """How the files of a copy are laid out. `repaired` means that some of it comes from the doctor's repair, and `note` is
+    """How the files of a copy are laid out. `repaired` means that some of it comes from a repair, and `note` is
     what the user should know about that."""
 
     target_file_size: str = DEFAULT_FILE_SIZE
@@ -38,7 +38,7 @@ def of_table(tbl) -> Layout | None:
     """The layout of an Iceberg table. None if a conversion can't write it, such as partitions on two columns."""
     from pyiceberg.transforms import VoidTransform
 
-    from ..doctor.health import DEFAULT_TARGET_FILE
+    from ..maintenance.health import DEFAULT_TARGET_FILE
     from .export import TRANSFORMS
 
     schema = tbl.schema()
@@ -60,7 +60,7 @@ def of_conversion(c: catalog.Conversion) -> Layout:
 
 
 def of_repair(settings: Settings, table: str) -> Layout | None:
-    """The layout the doctor gave this table, if the next conversion should keep it. None if there was no repair."""
+    """The layout table maintenance gave this table, if the next conversion should keep it. None if there was no repair."""
     from .tableformats import repaired_table
 
     if tbl := repaired_table(settings, table):

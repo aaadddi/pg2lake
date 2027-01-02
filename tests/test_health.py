@@ -1,8 +1,8 @@
-"""Doctor checks against fixtures with known answers.
+"""Health checks against fixtures with known answers.
 
 Unit tests feed hand-made TableFacts to diagnose(); integration tests build real
 Iceberg tables with PyIceberg in a temp dir and cross-check the metadata the
-doctor reads against the Parquet footers, read independently with DuckDB.
+health score reads against the Parquet footers, read independently with DuckDB.
 """
 
 import random
@@ -13,8 +13,8 @@ import pytest
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.transforms import IdentityTransform
 
-from pg2lake.doctor import health
-from pg2lake.doctor.health import MB, DataFile, DeleteFile, TableFacts, diagnose, overlap
+from pg2lake.maintenance import health
+from pg2lake.maintenance.health import MB, DataFile, DeleteFile, TableFacts, diagnose, overlap
 
 DAY_MS = 86400_000
 NOW = 100 * DAY_MS
@@ -205,7 +205,7 @@ def test_appends_make_small_files_snapshots_manifests(catalog):
     assert check(r, "snapshots").details["expirable"] == 11
     assert check(r, "sort").details["key_fraction"] == 0.0   # appended in id order
 
-    # Cross-check the bounds the doctor read against the Parquet footers.
+    # Cross-check the bounds the health score read against the Parquet footers.
     footer = _parquet_bounds([d.path for d in f.data_files])
     for d in f.data_files:
         lo, hi, n = footer[d.path.removeprefix("file://")]

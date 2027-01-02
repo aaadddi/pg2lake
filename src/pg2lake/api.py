@@ -103,7 +103,7 @@ class Lake:
         keep the copies: a full path or "s3://bucket/folder", by default where they are now, or the project's out folder.
 
         Files are 256MB and partitions monthly unless you say otherwise. Without partition_by and sort_by, a copy keeps the
-        layout the doctor gave its Iceberg table; "none" asks for no partitions or no sorting. Iceberg and Delta tables made
+        layout table maintenance gave its Iceberg table; "none" asks for no partitions or no sorting. Iceberg and Delta tables made
         from the previous copy are registered again: see "registered" and "not_registered" in the result."""
         from dataclasses import asdict
 
@@ -123,7 +123,7 @@ class Lake:
     def register(self, tables: str | list[str] | None = None, table_formats: str | list[str] = "all", *,
                  replace: bool = False) -> list[dict]:
         """Make Iceberg and/or Delta tables over the Parquet copies (metadata only, no data copied). An up-to-date Iceberg
-        table that the doctor repaired is kept ("kept" in the result), unless `replace` is set."""
+        table that table maintenance repaired is kept ("kept" in the result), unless `replace` is set."""
         from dataclasses import asdict
 
         from .copies.tableformats import parse_registrable, register
@@ -223,11 +223,18 @@ class Lake:
             raise RuntimeError(r.error)
         return [dict(zip(r.columns, row)) for row in r.rows]
 
-    def doctor(self, table: str, replication: str = "main", **options) -> dict:
-        """Health score, checks and recommendations for an Iceberg table (see doctor.diagnose)."""
+    def maintenance(self, table: str, replication: str = "main", **options) -> dict:
+        """Health score, checks and recommendations for an Iceberg table (see maintenance.health.diagnose)."""
         from .connection.workspaces import workspace
         from .copies import lakehouse
-        from .doctor import health
+        from .maintenance import health
 
         tbl = lakehouse.open_table(workspace(self.settings, replication), table)
         return health.diagnose(health.gather(tbl, name=table), **options).to_dict()
+
+    def doctor(self, table: str, replication: str = "main", **options) -> dict:
+        """The old name of `maintenance`. It works until the first release on PyPI."""
+        import warnings
+
+        warnings.warn("lake.doctor() is now lake.maintenance(); the old name will be removed", FutureWarning, stacklevel=2)
+        return self.maintenance(table, replication, **options)
