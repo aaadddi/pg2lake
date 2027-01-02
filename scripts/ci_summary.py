@@ -26,15 +26,28 @@ LIMIT_BYTES = 1_000_000         # GitHub refuses a summary above 1 MiB
 
 
 @dataclass(frozen=True)
+class Problem:
+    """One failure, error or skip: a test can have several, for example when it fails and its fixture can't clean up either."""
+
+    outcome: str                # failed, error (outside the test itself, e.g. in a fixture) or skipped
+    message: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Result:
-    """One test: `outcome` is passed, failed, error (outside the test itself, e.g. in a fixture) or skipped."""
+    """One test, with everything that went wrong in it."""
 
     file: str
     name: str
     seconds: float              # with its fixtures
-    outcome: str
-    message: str = ""
-    text: str = ""
+    problems: tuple[Problem, ...] = ()
+
+    @property
+    def outcome(self) -> str:
+        """The worst of its problems, or passed."""
+        found = {p.outcome for p in self.problems}
+        return next((outcome for outcome in ("failed", "error", "skipped") if outcome in found), "passed")
 
 
 def skip_reason(message: str, text: str) -> str:
@@ -48,18 +61,20 @@ def skip_reason(message: str, text: str) -> str:
 
 
 def read(path: Path) -> list[Result]:
-    """The results in a JUnit file."""
-    results = []
+    """The results in a JUnit file. pytest writes a test twice if both the test and its clean-up failed: here it is one."""
+    results: dict[tuple, Result] = {}
     for case in ET.parse(path).iter("testcase"):
-        outcome, message, text = "passed", "", ""
-        for tag, name in (("skipped", "skipped"), ("error", "error"), ("failure", "failed")):       # the worst one last
-            if (found := case.find(tag)) is not None:
-                outcome, message, text = name, found.get("message", ""), found.text or ""
-                if name == "skipped":
-                    message = skip_reason(message, text)
-        file = case.get("file") or case.get("classname") or case.get("name", "")     # a file that can't be imported has no test
-        results.append(Result(file, case.get("name", ""), float(case.get("time", 0)), outcome, message, text))
-    return results
+        problems = []
+        for element in case:
+            outcome = {"failure": "failed", "error": "error", "skipped": "skipped"}.get(element.tag)
+            if outcome:
+                message, text = element.get("message", ""), element.text or ""
+                problems.append(Problem(outcome, skip_reason(message, text) if outcome == "skipped" else message, text))
+        name, group = case.get("name", ""), case.get("classname", "")
+        file, seconds = case.get("file") or group or name, float(case.get("time", 0))    # a file that can't be imported has no test
+        before = results.get((file, group, name), Result(file, name, 0))
+        results[file, group, name] = Result(file, name, before.seconds + seconds, before.problems + tuple(problems))
+    return list(results.values())
 
 
 def duration(seconds: float) -> str:
@@ -85,15 +100,20 @@ def details(title: str, lines: list[str]) -> list[str]:
 
 
 def failure(result: Result) -> list[str]:
-    """One failure: its message, and what pytest said about it."""
-    text = result.text.strip() or result.message
-    if len(text) > FAILURE_CHARACTERS:
-        text = "(the beginning is in the log)\n..." + text[-FAILURE_CHARACTERS:]
-    first = next(iter(result.message.splitlines()), "")
-    # An empty line would end the HTML block, and the rest would be read as Markdown.
-    body = re.sub(r"\n(?=\s*\n)", "\n&#8203;", html.escape(text))
-    return [f"- {cell(f'{result.file}::{result.name}')} {result.outcome}: {cell(first)}", "",
-            f"<details><summary>Show</summary><pre>{body}</pre></details>", ""]
+    """One test that failed: each message, and what pytest said about it."""
+    lines = []
+    for problem in result.problems:
+        if problem.outcome == "skipped":
+            continue
+        text = problem.text.strip() or problem.message
+        if len(text) > FAILURE_CHARACTERS:
+            text = "(the beginning is in the log)\n..." + text[-FAILURE_CHARACTERS:]
+        first = next(iter(problem.message.splitlines()), "")
+        # An empty line would end the HTML block, and the rest would be read as Markdown.
+        body = re.sub(r"\n(?=\s*\n)", "\n&#8203;", html.escape(text))
+        lines += [f"- {cell(f'{result.file}::{result.name}')} {problem.outcome}: {cell(first)}", "",
+                  f"<details><summary>Show</summary><pre>{body}</pre></details>", ""]
+    return lines
 
 
 def within_limit(parts: list[list[str]]) -> str:
@@ -140,7 +160,7 @@ def summary(title: str, results: list[Result]) -> str:
             "| Time | Run | Skipped | File |", "|---|---|---|---|",
             *(f"| {duration(seconds)} | {total - skipped} | {skipped} | {cell(file)} |" for seconds, skipped, total, file in rows)]))
 
-    reasons = Counter(r.message for r in results if r.outcome == "skipped")
+    reasons = Counter(r.problems[0].message for r in results if r.outcome == "skipped")
     if reasons:
         parts.append(details(f"Skipped: {count['skipped']}", [
             "| Tests | Reason |", "|---|---|", *(f"| {n} | {cell(reason)} |" for reason, n in reasons.most_common())]))

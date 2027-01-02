@@ -72,13 +72,49 @@ def test_a_message_cannot_break_the_page(tmp_path):
 def test_a_file_that_cannot_be_imported(tmp_path):
     """It has no tests, but it is a failure with the name of the file."""
     (result,) = script.read(run(tmp_path, "import nothing_like_this"))
-    assert result.outcome == "error" and "test_examples" in result.file and "nothing_like_this" in result.text
+    assert result.outcome == "error" and "test_examples" in result.file and "nothing_like_this" in result.problems[0].text
+
+
+TWO_PROBLEMS = '''
+import time
+import pytest
+
+@pytest.fixture
+def slow():
+    time.sleep(0.4)
+    yield
+    time.sleep(0.4)
+    raise OSError("clean-up failed")
+
+@pytest.fixture
+def broken(slow): raise OSError("set-up failed")
+
+def test_body_and_clean_up(slow): assert False, "body failed"
+def test_set_up_and_clean_up(broken): pass
+def test_between(): time.sleep(0.6)
+'''
+
+
+def test_two_problems_in_one_test(tmp_path):
+    """Both are shown, but it is one test, with all of its time."""
+    results = script.read(run(tmp_path, TWO_PROBLEMS))
+    assert {r.name: [p.outcome for p in r.problems] for r in results} == {
+        "test_body_and_clean_up": ["failed", "error"], "test_set_up_and_clean_up": ["error", "error"], "test_between": []}
+    text = html.unescape(script.summary("examples", results))
+    assert "| 1 | 1 | 1 | 0 |" in text and "| 3 | 0 | <code>test_examples.py</code> |" in text
+    shown = [line.removeprefix("E").strip() for line in text.splitlines() if line.startswith("E ")]
+    assert shown.count("AssertionError: body failed") == shown.count("OSError: set-up failed") == 1
+    assert shown.count("OSError: clean-up failed") == 2
+    assert text.count("<pre>") == 4
+    slowest = text[text.index("Slowest tests"):]
+    assert slowest.count("::test_body_and_clean_up") == 1
+    assert slowest.index("test_between") > max(slowest.index("test_body_and"), slowest.index("test_set_up_and"))
 
 
 def test_a_skipped_file_says_why(tmp_path):
     """pytest calls every one of them "collection skipped"."""
     (result,) = script.read(run(tmp_path, "import pytest; pytest.skip('no Spark, it\\'s off', allow_module_level=True)"))
-    assert result.outcome == "skipped" and result.message == "no Spark, it's off"
+    assert result.outcome == "skipped" and result.problems[0].message == "no Spark, it's off"
     assert script.skip_reason("collection skipped", "another form") == "another form"
 
 
@@ -92,11 +128,11 @@ def test_names_are_not_markdown():
 
 def test_the_whole_summary_has_a_limit():
     """Long names and reasons are cut, and what doesn't fit is left out as a whole, with a note."""
-    long = [script.Result(f"f{i}.py", "é[" * 30_000, 1, outcome, "ж|" * 10**6, "<" * 10**5)
+    long = [script.Result(f"f{i}.py", "é[" * 30_000, 1, (script.Problem(outcome, "ж|" * 10**6, "<" * 10**5),))
             for i in range(30) for outcome in ("failed", "skipped")]
     text = script.summary("examples", long)
     assert len(text.encode()) < 2**20 and "left out" not in text
-    many = [script.Result(f"f{i}.py", "a", 1, "skipped", f"{i} " + "|" * 300) for i in range(3000)]
+    many = [script.Result(f"f{i}.py", "a", 1, (script.Problem("skipped", f"{i} " + "|" * 300, ""),)) for i in range(3000)]
     text = script.summary("examples", many)
     assert len(text.encode()) < 2**20 and "left out" in text and "Skipped: 3000" not in text and "Time per file" in text
     assert text.count("<details>") == text.count("</details>")
@@ -104,7 +140,7 @@ def test_the_whole_summary_has_a_limit():
 
 def test_many_long_failures():
     """The end of a long text is kept, and not all failures are shown."""
-    result = script.Result("tests/test_a.py", "test_b", 1, "failed", "m" * 10**6, "<" * 10**6 + "the error")
+    result = script.Result("tests/test_a.py", "test_b", 1, (script.Problem("failed", "m" * 10**6, "<" * 10**6 + "the error"),))
     text = script.summary("examples", [result] * 500)
     assert len(text.encode()) < 2**20 and "the error</pre>" in text and "And 480 more" in text
 
