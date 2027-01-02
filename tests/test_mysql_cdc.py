@@ -24,6 +24,7 @@ pytest.importorskip("pymysqlreplication")
 import test_mysql_values as values  # noqa: E402
 from s3_server import URL as S3_URL  # noqa: E402
 from s3_server import s3_folder  # noqa: E402
+from small_disk import SmallDisk  # noqa: E402
 from test_mysql_collector import until  # noqa: E402
 from test_mysql_first_copy import DB, TABLES, Writers, copied, database, login, needs_mysql, rows_of  # noqa: E402
 
@@ -31,8 +32,10 @@ from pg2lake.cdc import CDC, CDCError, change_log, history, iceberg, replication
 from pg2lake.cdc.main import NotReady, S3Unavailable  # noqa: E402
 from pg2lake.cli.main import main  # noqa: E402
 from pg2lake.connection.config import build_dsn, make_settings, to_environment  # noqa: E402
+from pg2lake.copies.lakehouse import get_catalog  # noqa: E402
 from pg2lake.sources.changes import LogBroken, LogWaits  # noqa: E402
 from pg2lake.sources.mysql import binlog, cascades, collector, log, messages, spool, statements  # noqa: E402
+from pg2lake.storage import disk_space, iceberg_files  # noqa: E402
 from pg2lake.verify.rowcheck import MATCHED, RowCheck  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -791,6 +794,54 @@ def test_a_full_disk_limit_is_freed_by_applying(db):
     db.cdc.stop(), thread.join()
     assert thread.error is None
     same(db, [*TABLES, "big"])
+
+
+@needs_mysql
+def test_replaced_files_hold_up_the_saving(db, monkeypatch):
+    """Saving MySQL's log waits for room, and only the run can make it. So it cleans up before it waits for the log."""
+    db.execute("SET SESSION cte_max_recursion_depth = 100000")
+    db.execute("INSERT INTO orders WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) SELECT i, i * 7919 FROM n")
+    db.cdc.init(TABLES)
+    for n in range(4):                               # a few rows, for which the whole file is written again
+        db.execute("UPDATE orders SET v = v + 1 WHERE id % 1000 = 0")
+        db.cdc.run_once()
+    disk = SmallDisk(db.settings.warehouse, monkeypatch)
+    monkeypatch.setattr(collector, "KEEP_FREE", disk_space.KEEP_FREE + 10_000_000)
+    disk.leave(collector.KEEP_FREE - 300_000)
+    db.execute("UPDATE orders SET v = v + 1 WHERE id % 1000 = 0")
+    with pytest.raises(LogWaits, match="are free on the disk"):
+        db.cdc.run_once()
+    plan = state.load(db.settings.warehouse)
+    plan.retention_s = 0                              # as if the time had passed
+    state.save(db.settings.warehouse, plan)
+    db.cdc.run_once()
+    same(db)
+
+
+@needs_mysql
+def test_no_room_to_copy_again(db, monkeypatch):
+    """Only the table that has to be copied again waits. The others go on. The next run first deletes what a killed run left."""
+    db.cdc.init(TABLES)
+    plan = state.load(db.settings.warehouse)
+    plan.out_of_date["items"] = {"since": time.time(), "why": "a test says so", "failed_at": 0, "error": ""}
+    state.save(db.settings.warehouse, plan)
+    db.execute("INSERT INTO orders VALUES (1, 1)")
+    monkeypatch.setattr(iceberg, "check_room_to_copy", lambda *_: (_ for _ in ()).throw(disk_space.NoRoom("There isn't enough room")))
+    db.cdc.run_once()
+    plan = state.load(db.settings.warehouse)
+    assert "enough room" in plan.out_of_date["items"]["error"] and plan.last_error is None and (1, 1) in copied(db.settings, "orders")
+    table = get_catalog(db.settings).load_table((db.settings.namespace, "items"))
+    left = Path(iceberg_files.plain(table.location())) / "data" / "killed.parquet"
+    left.write_bytes(b"x")
+    db.cdc.run_once()
+    assert not left.exists() and state.load(db.settings.warehouse).out_of_date
+    monkeypatch.undo()
+    plan = state.load(db.settings.warehouse)
+    plan.out_of_date["items"]["failed_at"] = 0
+    state.save(db.settings.warehouse, plan)
+    db.cdc.run_once()
+    assert not state.load(db.settings.warehouse).out_of_date
+    same(db)
 
 
 def copied_ids(db):

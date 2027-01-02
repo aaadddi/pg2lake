@@ -57,8 +57,8 @@ class Pipeline:
                 tables were being copied again, which isn't finished
     position    log position everything is applied up to. Saved before it is confirmed to the source, so the source is only
                 ahead of it if another copy of this folder has read on
-    last_error  why the latest run failed ({at, message}), with a `reason` if the tables have to be copied again; None after a run
-                that worked
+    last_error  why the latest run failed ({at, message}), with a `reason` if the tables have to be copied again and `no_room` if
+                the disk was full; None after a run that worked
     """
     columns: dict[str, list]
     types: dict[str, list[str]]
@@ -285,8 +285,11 @@ def exclusive(path: Path, busy: str, wait_s: float = 0):
     con = sqlite3.connect(path, timeout=wait_s, isolation_level=None)
     try:
         try:
+            con.execute("PRAGMA journal_mode = MEMORY")          # nothing is ever saved in it, and a full disk has no room for a journal
             con.execute("BEGIN EXCLUSIVE")
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise                                 # it isn't someone else's lock
             raise Busy(busy) from None
         yield
     finally:
@@ -294,11 +297,11 @@ def exclusive(path: Path, busy: str, wait_s: float = 0):
 
 
 def is_held(path: Path) -> bool:
-    """Does any process hold this lock?"""
+    """Does any process hold this lock? Also yes if that can't be found out, such as in a folder that can only be read."""
     if not path.exists():
         return False
     try:
         with exclusive(path, ""):
             return False
-    except Busy:
+    except (Busy, sqlite3.OperationalError):
         return True
