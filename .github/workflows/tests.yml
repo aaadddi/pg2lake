@@ -1,6 +1,7 @@
 # Runs the tests on every pull request, and on main after a merge.
 # "quick" is what `uv run pytest` does on a computer without databases. "complete" starts real ones and fails if a test
 # is skipped, so a server that didn't start can't look like a success.
+# The page of a run shows a summary of each job (scripts/ci_summary.py), and keeps its results as a file for 30 days.
 name: Tests
 
 on:
@@ -15,6 +16,12 @@ permissions:
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Every test with its result and time as soon as it ends. A test that takes longer than 5 minutes shows where it is.
+  PYTEST_ADDOPTS: >-
+    -v -rs --durations=20 -o console_output_style=times -o faulthandler_timeout=300
+    -o junit_family=xunit1 --junitxml=test-results.xml
 
 jobs:
   quick:
@@ -34,7 +41,19 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked
-      - run: uv run --no-sync pytest -q -rs
+      - run: uv run --no-sync pytest
+        timeout-minutes: 15        # less than the job has: when a job runs out of time, GitHub skips the summary too
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: quick (${{ matrix.os }}, Python ${{ matrix.python }})
+        run: uv run --no-sync python scripts/ci_summary.py test-results.xml --title "$TITLE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results of quick, ${{ matrix.os }}, Python ${{ matrix.python }}
+          path: test-results.xml
+          retention-days: 30
 
   complete:
     name: complete (${{ matrix.name }})
@@ -75,7 +94,19 @@ jobs:
         env:
           PG2LAKE_TEST_CDC_S3: ${{ matrix.replicate_to_s3 }}
           PG2LAKE_TEST_NO_SKIPS: ${{ matrix.replicate_to_s3 == '' && '1' || '' }}
-        run: uv run --no-sync pytest -q -rs --durations=10 ${{ matrix.tests }}
+        timeout-minutes: 25        # less than the job has, for the same reason
+        run: uv run --no-sync pytest ${{ matrix.tests }}
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: complete (${{ matrix.name }})
+        run: uv run --no-sync python scripts/ci_summary.py test-results.xml --title "$TITLE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results of complete, ${{ matrix.name }}
+          path: test-results.xml
+          retention-days: 30
       - name: What the servers said
         if: failure()
         run: |
