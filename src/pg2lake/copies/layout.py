@@ -76,7 +76,11 @@ def sort_columns(text: str, columns) -> list[str] | None:
 
 
 def _cannot_keep(repair: Layout, types: dict[str, str]) -> str:
-    """Why the source's columns don't allow the repaired layout any more; empty if they do."""
+    """Why the source's columns don't allow the repaired layout; empty if they do."""
+    from .export import PART_COL
+
+    if repair.partition_by and PART_COL in {c.lower() for c in types}:       # DuckDB ignores case in names
+        return f"the source has a column {PART_COL}, the name pg2lake uses for the folders of partitions"
     if gone := [c for c in dict.fromkeys([repair.partition_by, *(repair.sort_by or [])]) if c and c not in types]:
         return f"the source has no column {', '.join(gone)} any more"
     if repair.partition_by and repair.transform != "identity":

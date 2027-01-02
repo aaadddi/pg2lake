@@ -133,6 +133,22 @@ def test_a_partition_column_of_another_type_does_not_stop_the_conversion(lake): 
     all_rows_match(lake, "parquet", "iceberg")
 
 
+def test_a_source_column_named_like_the_helper_column_is_not_lost(lake):  # noqa: F811
+    export_table(lake, "t", partition_by="day", transform="day")
+    for table_format in ("iceberg", "delta"):
+        tableformats.register(lake, "t", table_format)
+    rewrite = maintenance.Action("rewrite", "", "", {"target_file_size": 32 * 1024**2,
+                                                     "partition": {"column": "day", "from": "day", "to": "month"}})
+    assert maintenance.apply(lake, "t", [rewrite]).verified
+    change_source(lake, "ALTER TABLE s.t ADD COLUMN __PG2LAKE_part INTEGER DEFAULT 7")
+    assert "the source has a column __pg2lake_part" in export_table(lake, "t").layout_note
+    con = lakehouse.connect_all(lake)[0]
+    for copy in ("parquet", "iceberg", "delta"):
+        assert con.sql(f'SELECT DISTINCT __pg2lake_part FROM {copy}."t"').fetchall() == [(7,)], copy
+    con.close()
+    all_rows_match(lake)
+
+
 def test_choosing_the_repaired_layout_yourself_is_a_choice(repaired):
     made = export_table(repaired, "t", sort_by=look(repaired)[2])
     assert made.layout_note == "" and layout.REPAIRED not in catalog.current(repaired.warehouse, "t", "parquet")[0].options
@@ -307,6 +323,14 @@ def test_command_line_and_interface(src, capsys, monkeypatch):  # noqa: F811
     assert "kept t in Iceberg" in capsys.readouterr().out
     at = open_page(s, "convert")
     assert "The doctor repaired the Iceberg table" in text_of(at) and "keeps the repaired layout" in text_of(at)
+    with monkeypatch.context() as m:               # a table deleted after the page was opened must not take the form away
+        def gone(*_):
+            raise ValueError("Table t not found")
+        m.setattr(sources, "columns", gone)
+        at.run()
+        assert not at.exception and "t: Table t not found" in [e.value for e in at.error]
+        assert "convert_start" in [b.key for b in at.button]
+    at.run()
     click(at, "Go back to the Parquet files")
     assert not tableformats.repaired_table(s, "t")
 

@@ -28,15 +28,26 @@ def render(settings: Settings, source_tables: list[str]) -> bool:
     size = left.text_input("Target file size", "", placeholder="256MB")
     sort_by = right.text_input("Sort by (comma-separated columns, optional)", "")
     for table in tables:
-        types = dict(sources.columns(settings, table))
-        wanted = layout.sort_columns(sort_by, types)
-        if note := layout.choose(settings, table, types, size.strip() or None, sort_by=wanted).note:
-            st.caption(f"`{table}` {note}.")
+        _show_layout(settings, table, size, sort_by)
     ready = bool(tables and folder)
     if not st.button("Convert", type="primary", disabled=not ready, key="convert_start"):
         return False
     _convert(settings, tables, folder, size, sort_by)
     return True
+
+
+def _show_layout(settings: Settings, table: str, size: str, sort_by: str) -> None:
+    """Say what converting does to a repaired layout. A table that can't be read, such as one that was deleted after the
+    page was opened, gets an error and doesn't stop the others."""
+    try:
+        types = dict(sources.columns(settings, table))
+        wanted = layout.sort_columns(sort_by, types)
+        note = layout.choose(settings, table, types, size.strip() or None, sort_by=wanted).note
+    except Exception as error:
+        st.error(f"{table}: {redact(str(error), settings.dsn, settings.kind)}")
+        return
+    if note:
+        st.caption(f"`{table}` {note}.")
 
 
 def _folder(settings: Settings, tables: list[str]) -> Path | str | None:
