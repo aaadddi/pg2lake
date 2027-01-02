@@ -27,9 +27,12 @@ OUT = HERE / "_site"
 MENU = {
     "Introduction": ["index", "get-started"],
     "Connect": ["amazon-rds"],
-    "Guides": ["copy-tables", "check-copies", "keep-up-to-date", "doctor", "compare"],
+    "Guides": ["copy-tables", "check-copies", "keep-up-to-date", "maintenance", "compare"],
     "Reference": ["commands", "python", "interface", "safety-and-limits"],
 }
+
+# Pages that got another name: old name -> new name. The old address sends the reader on.
+RENAMED = {"doctor": "maintenance"}
 
 
 @dataclass
@@ -105,6 +108,16 @@ def write(path: Path, title: str, description: str, content: str, root: str,
                                       content=content, root=root, extra_styles=extra_styles))
 
 
+def write_renamed(pages: dict[str, Page]) -> None:
+    """A page at each old address that opens the new one, for links and bookmarks made before the change."""
+    for old, new in RENAMED.items():
+        title, file = html.escape(pages[new].title), pages[new].file
+        (OUT / "docs" / f"{old}.html").write_text(
+            f'<!doctype html>\n<html lang="en">\n<meta charset="utf-8">\n<title>{title} · pg2lake</title>\n'
+            f'<meta http-equiv="refresh" content="0; url={file}">\n<link rel="canonical" href="{file}">\n'
+            f'<p>This page is now <a href="{file}">{title}</a>.</p>\n</html>\n')
+
+
 def broken_links() -> list[str]:
     """Every link, image or #section in the built site that leads nowhere."""
     ids = {p: set(re.findall(r'\bid="([^"]+)"', p.read_text())) for p in OUT.rglob("*.html")}
@@ -138,6 +151,7 @@ def main() -> None:
     pages = {n: read_page(n) for n in names}
     for page in pages.values():
         write(OUT / "docs" / page.file, f"{page.title} · pg2lake", page.summary, docs_html(pages, page), root="../")
+    write_renamed(pages)
     if problems := broken_links():
         sys.exit("Broken links:\n  " + "\n  ".join(problems))
     print(f"Built {len(pages) + 1} pages in {OUT}")

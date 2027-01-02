@@ -34,7 +34,7 @@ body:
         - Checking copies (verify)
         - Replication (cdc)
         - Queries and benchmarks
-        - The doctor
+        - Table maintenance
         - Something else
     validations:
       required: true

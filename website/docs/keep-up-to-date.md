@@ -126,7 +126,7 @@ Same guarantees, with the tables in your bucket. Credentials work [as for copies
 
 - **Copy-on-write.** PyIceberg can't write delete files, so an update rewrites every data file it touches. The file target is 64 MB to limit this; change it with `--target-file-size` at `init`.
 - **A transaction is held in memory** until it is applied.
-- **Small files accumulate**, one or more per run with changes. Run [`doctor --apply`](doctor.html) between rounds.
+- **Small files accumulate**, one or more per run with changes. Run [`maintenance --apply`](maintenance.html) between rounds.
 
 ## Running it as a service
 

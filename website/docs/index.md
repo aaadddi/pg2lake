@@ -9,7 +9,7 @@ summary: pg2lake copies Postgres tables into open file and table formats, verifi
 | `register` | Create Iceberg or Delta tables over the Parquet files | PyIceberg `add_files`, delta-rs `convert_to_deltalake`; metadata only |
 | `verify` | Prove copies match the source | 64-bit hash per row, summed; plus aggregates computed by Postgres |
 | `cdc` | Apply inserts, updates, deletes and truncates to Iceberg | Logical replication slot, `pgoutput`, copy-on-write commits |
-| `doctor` | Score and compact Iceberg tables | Manifest and snapshot metadata; fingerprinted rewrites |
+| `maintenance` | Score and compact Iceberg tables | Manifest and snapshot metadata; fingerprinted rewrites |
 | `query`, `bench` | Compare latency and results across engines | The same SQL on Postgres, DuckDB, ClickHouse (chDB) and Spark |
 
 `sync` is `convert` to Parquet, `register` and `verify` in one command.

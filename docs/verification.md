@@ -55,7 +55,7 @@ equal the source, the copy is compared with that:
 - **It is of exactly the rows written.** The hashes are taken inside the query that writes the copy, so the source isn't read a
   second time, and a source that changes during the copy makes no difference. Tested with a busy Postgres and MySQL, there also
   with MyISAM tables, which have no snapshots.
-- Iceberg and Delta tables use the fingerprint of the Parquet copy they were made from. `doctor --apply` keeps the rows, so it
+- Iceberg and Delta tables use the fingerprint of the Parquet copy they were made from. `maintenance --apply` keeps the rows, so it
   still holds.
 - A copy has no usable fingerprint if it was made by an earlier pg2lake, or with another DuckDB version, which may hash
   differently. An Iceberg table made by replication has none either.
@@ -210,15 +210,16 @@ failure there, except in the job that replicates to S3.
 | `test_cdc_verify.py` | replicated tables: no false difference while an application writes and replication commits; a lost change is found; crashes, changed columns, open transactions, a lost snapshot |
 | `test_checks.py` | what is saved and what isn't (example rows, passwords), and which results still count |
 | `test_fingerprint.py` | a damaged copy and a source that changed are told apart, in every format, also when Postgres or MySQL changes during the copy |
-| `test_infinite_dates.py` | infinite dates, and years before 1 or after 9999, are exact in Parquet, Iceberg and Delta, also after `doctor --apply`; `verify` and queries tell `infinity` from 9999-12-31 |
+| `test_infinite_dates.py` | infinite dates, and years before 1 or after 9999, are exact in Parquet, Iceberg and Delta, also after `maintenance --apply`; `verify` and queries tell `infinity` from 9999-12-31 |
 | `test_verify.py` | copies that are wrong in a single row but keep every total are rejected, and the row is named; good copies pass in every format |
 | `test_mysql_url.py` | MySQL URLs: read in full, mistakes refused, passwords never shown |
 | `test_mysql.py` | a real MySQL / MariaDB: every copy matches, a changed row is found, any password connects, TLS options reach the server, unsigned integers keep their largest values (needs `PG2LAKE_TEST_MYSQL`, else skipped) |
 | `test_s3.py` | a real S3 server: every format reads back exactly, a failed upload keeps the earlier copy, changed files are noticed, wrong logins and buckets are explained (needs `PG2LAKE_TEST_S3`) |
 | `test_s3_login.py` | choosing the S3 login in the interface and on the command line: what is saved, that the rest of the file stays, that an ended login is never replaced by another, and that a secret is never shown (no server needed) |
 | `test_cdc_s3.py` | replication to a real S3 server: a connection cut at any point loses and repeats nothing, and every table still equals its source (needs `PG2LAKE_TEST_CDC_PG` and `PG2LAKE_TEST_S3`) |
-| `test_doctor.py` | doctor checks and score on hand-made table facts |
+| `test_health.py` | health checks and score on hand-made table facts |
 | `test_maintenance.py` | `--apply` fixes the table and keeps the data; the shared Parquet copy is untouched; a mismatch rolls everything back; re-register removes rewritten files |
+| `test_old_names.py` | `pg2lake doctor` and `lake.doctor()`, the names before table maintenance, give the same results and a note |
 
 The engine tests write one small table to every format with `tests/lake_fixture.py`. The
 expected answer is DuckDB's result on the source table, so no Postgres is needed.
@@ -245,9 +246,9 @@ Records are stored as JSON in `warehouse/pg2lake.db` (table `benchmarks`), so th
 | `storage.csv` | one line per table × format |
 | `benchmark.json` | the whole record |
 
-## Doctor `--apply`
+## `maintenance --apply`
 
-Rewriting a table is the riskiest thing pg2lake does, so `maintenance.apply` proves the result before it keeps it:
+Rewriting a table is the riskiest thing pg2lake does, so `repair.apply` proves the result before it keeps it:
 
 1. Fingerprint the current table version with DuckDB `iceberg_scan`: the hash over every whole row, the row count, then per column the sum (numbers),
    min/max (dates and times), total length (text) and non-null count.

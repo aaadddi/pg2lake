@@ -2,10 +2,10 @@ title: Table maintenance
 summary: Score an Iceberg table's physical layout from metadata alone, then compact, repartition and expire.
 
 ```bash
-pg2lake doctor orders                # score and recommendations
-pg2lake doctor orders --dry-run      # the plan
-pg2lake doctor orders --apply        # run it
-pg2lake doctor --json                # all tables, for monitoring
+pg2lake maintenance orders                # score and recommendations
+pg2lake maintenance orders --dry-run      # the plan
+pg2lake maintenance orders --apply        # run it
+pg2lake maintenance --json                # all tables, for monitoring
 ```
 
 ## Checks

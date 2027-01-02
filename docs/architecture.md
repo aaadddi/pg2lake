@@ -53,7 +53,7 @@ stay at the top.
 | `storage/s3_copies.py` | Converted copies in S3: putting a new one in place safely, and reading it. |
 | `copies/disk_use.py` | Disk use and number of files per format, next to Postgres. |
 | `copies/export.py` | Source table → one format: builds the source query (partition helper column, `ORDER BY`), writes, measures, records in the catalog. |
-| `copies/layout.py` | The layout a conversion uses: what the user chose, else the doctor's repaired one, else the default. |
+| `copies/layout.py` | The layout a conversion uses: what the user chose, else the repaired one, else the default. |
 | `copies/formats.py` | One writer per file format, atomic writes, data vs metadata measurement, how DuckDB reads each format. See [formats.md](formats.md). |
 | `copies/catalog.py` | The pg2lake catalog (`warehouse/pg2lake.db`): every conversion and registration, with what it cost. |
 | `copies/lakehouse.py` | Iceberg: PyIceberg catalog, `register_table` (add_files), and `connect_all`, DuckDB's view of every copy. |
@@ -69,8 +69,8 @@ stay at the top.
 | `query/infinite.py` | Tells infinite dates from 9999-12-31 in DuckDB's results. |
 | `query/runner.py` | One query on Postgres + every engine × target: the comparison behind `pg2lake query` and the Query tab. |
 | `query/presets.py` | Example queries (TPC-H Q1, Q6, a join, a point lookup, ...). |
-| `doctor/health.py` | Iceberg table health score from metadata only ([doctor.md](doctor.md)). |
-| `doctor/maintenance.py` | `doctor --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
+| `maintenance/health.py` | Iceberg table health score from metadata only ([maintenance.md](maintenance.md)). |
+| `maintenance/repair.py` | `maintenance --apply`: plan, rewrite / expire / remove orphans, fingerprint before and after, rollback. See [verification.md](verification.md). |
 | `connection/workspaces.py` | The folder each replication works in, and the name of its copies (`iceberg@backup`). |
 | `cdc/out_of_date.py` | Which copies may be out of date because the source changed rows without logging it, when they may be copied again, and what the user is told. |
 | `cdc/replications.py` | Every replication of a connection, with its status. |
@@ -78,12 +78,12 @@ stay at the top.
 | `cdc/` | Change data capture from Postgres's log to Iceberg. See [cdc.md](cdc.md). |
 | `sources/logs.py`, `sources/changes.py`, `sources/postgres/log.py` | What replication needs from a source's log, and Postgres's version of it. See [below](#one-interface-to-a-sources-log). |
 | `cli/main.py` | The `pg2lake` command: puts the commands together, runs one, turns errors into one line. |
-| `cli/convert.py`, `cli/verify.py`, `cli/overview.py`, `cli/doctor.py`, `cli/query.py`, `cli/bench.py`, `cli/config.py`, `cli/ui.py` | The commands: a `cmd_*` function each, and their options in `add_commands()`. |
+| `cli/convert.py`, `cli/verify.py`, `cli/overview.py`, `cli/maintenance.py`, `cli/query.py`, `cli/bench.py`, `cli/config.py`, `cli/ui.py` | The commands: a `cmd_*` function each, and their options in `add_commands()`. |
 | `cli/cdc.py`, `cli/cdc_actions.py` | The options of `pg2lake cdc`, and one function per action. |
 | `cli/common.py` | The running command's settings, and options that several commands share. |
 | `ui/app.py` | The Streamlit interface: the logo, the menu, and what each page gets. |
 | `ui/parts/state.py` | What the pages know about the open connection: its tables, the engines, and the copies they can read. |
-| `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/doctor.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
+| `ui/views/overview.py`, `ui/views/storage.py`, `ui/views/maintenance.py`, `ui/views/query.py`, `ui/views/benchmark.py` | One page each, with that name. |
 | `ui/views/home.py` | Its home page: the connections, and making, opening, archiving and removing one. |
 | `ui/views/recovery.py` | On the home page: interrupted replications, their passwords, and what became of each. |
 | `ui/views/paused.py` | On the home page: the reminder of replications that don't run. |

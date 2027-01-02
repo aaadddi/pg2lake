@@ -46,7 +46,7 @@ The schedule is a process of its own (`cdc/background.py`), so closing the page 
 restart of the computer does: see below. It holds a lock file while it runs
 (`state.runner`), which is how the page knows, even if the process was killed.
 If snapshots take longer than the interval, they follow each other with a pause of a quarter of a second, so that a manual
-snapshot, a move or `doctor --apply` gets its turn.
+snapshot, a move or `maintenance --apply` gets its turn.
 
 ### Stopping the schedule
 
@@ -169,7 +169,7 @@ comes from is described in [configuration.md](configuration.md#copies-in-s3).
 - `cdc drop` works while S3 is away, so the slot can always be removed. Unused files may then stay in the bucket.
 - Only DuckDB reads these tables. `pg2lake query` marks ClickHouse and Spark as "no copy". Other Iceberg readers need the
   path of a table's current `metadata.json`, which changes with every run.
-- `doctor --apply` works on them too. It downloads and uploads the whole table.
+- `maintenance --apply` works on them too. It downloads and uploads the whole table.
 - In a table name, the characters refused in a path are refused for S3.
 
 ### Moving to another folder
@@ -211,7 +211,7 @@ and *manual* ones (always listed). A snapshot stores no second copy of the data:
 | What | Kept for | Setting |
 |---|---|---|
 | Data of a scheduled snapshot | 1 hour | `--retention` |
-| Data of a manual snapshot | Until you delete it (an Iceberg tag protects it, also from `doctor --apply`) | |
+| Data of a manual snapshot | Until you delete it (an Iceberg tag protects it, also from `maintenance --apply`) | |
 | Records of scheduled snapshots, and the change log | 30 days | `--history` |
 
 **The change log** has one row per change, including several changes to one row between two snapshots: table, operation,
@@ -526,7 +526,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
   default (`--target-file-size`) to limit this. Updates spread over the whole table rewrite most of it.
 - **Replaced files stay for a while**, so open queries keep working: snapshots older than `--retention` (default 1 hour)
   are expired, and their files deleted, at the start and the end of a run.
-- **Small files build up**, one or more per run with changes. `pg2lake doctor TABLE --apply` compacts them.
+- **Small files build up**, one or more per run with changes. `pg2lake maintenance TABLE --apply` compacts them.
 - **One large transaction is held in memory**, with every change it made.
 - **Held WAL drops with a delay.** Postgres frees it some time after pg2lake confirms, so the reported number can stay at
   hundreds of MB for a while after a large catch-up.
@@ -543,7 +543,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_batch.py`: the decoder and the folding rules, without a database.
 - `tests/test_cdc_postgres.py`: against a real Postgres (its docstring has the command), ending each scenario with
   `verify`: every supported type through snapshot and WAL, two sessions writing during the snapshot and replication,
-  errors injected between commits, TOAST values, key changes, truncate, schema changes, `doctor --apply` in between.
+  errors injected between commits, TOAST values, key changes, truncate, schema changes, `maintenance --apply` in between.
   Also tables that swap names, are replaced or taken out of the publication, with and without saved ids.
 - `tests/test_cdc_ready_made.py`: an administrator's publication, used by a user with only `SELECT` and `REPLICATION`: every way it can
   change, other tables in it, and the SQL that `cdc check` prints, run as printed.
@@ -559,7 +559,7 @@ tables changing all the time, 160 statements a second, a run took 14 to 18 s. Ev
 - `tests/test_cdc_several.py`: several replications: the same table twice, one repaired or removed without touching the other,
   a setup that fails, separate schedules, tables without a key, the commands and the pages.
 - `tests/test_cdc_s3.py`: tables in S3: the connection cut at each of the 29 times one run uses it, retried by `cdc run`, a wrong
-  login, failed and killed first snapshots, `doctor --apply`, moving back, removing while S3 is away, the interface. Needs
+  login, failed and killed first snapshots, `maintenance --apply`, moving back, removing while S3 is away, the interface. Needs
   `PG2LAKE_TEST_S3`. With `PG2LAKE_TEST_CDC_S3=1`, the Postgres, no-key and history tests keep their tables there too.
 - `tests/test_cdc_history.py`: snapshots and the change log against the statements the test ran: values, times,
   transaction ids, crashes at three points, merging and expiry, kept versions, the background process, the commands.

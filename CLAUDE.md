@@ -9,7 +9,7 @@ proves it matches, keeps the table healthy, and measures what each format and en
 Postgres → Parquet → Iceberg, with layout done right, a proof the copy is identical, and a comparison UI.
 Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary, Supermetal), so the differentiators are:
 1. **Healthy layout at write time**: target file size, partitioning, sorting.
-2. **The doctor**: table health score + recommended fixes. This is the part with possible real users
+2. **Table maintenance**: table health score + recommended fixes. This is the part with possible real users
    (teams self-managing Iceberg); the pipeline + UI are the demo harness that creates realistic tables and shows impact.
 3. **Numbers**: naive export vs pg2lake export, Postgres vs lakehouse.
 
@@ -21,9 +21,9 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
 - verify: every row hashed in DuckDB on both sides (`verify/rowcheck.py`; any source kind) + totals per engine vs Postgres's own:
   count + per-column sum/min/max/length/non-null; integers & decimals compared **exactly**
   (a float tolerance once hid a +1 change in a 22-billion sum)
-- doctor (`src/pg2lake/doctor/health.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
+- table maintenance (`src/pg2lake/maintenance/health.py`): `gather()` reads Iceberg metadata only → `diagnose()` (pure) scores 6 weighted checks
   (small files 30, deletes 20, sort 20, partitions 15, snapshots 10, manifests 5) → 0–100 + recommendations.
-  Tests in `tests/test_doctor.py` (`uv run pytest`); bounds cross-checked against Parquet footers via DuckDB.
+  Tests in `tests/test_health.py` (`uv run pytest`); bounds cross-checked against Parquet footers via DuckDB.
 - Phase 1 done: `pg2lake convert --formats all` writes Parquet/ORC/Avro/Vortex/Lance/Arrow IPC to `out/<format>/<table>`
   (Parquet moved from `out/<table>`), recorded in `warehouse/pg2lake.db` (`copies/catalog.py`); `lakehouse.connect_all()` gives one
   DuckDB connection with a schema per target (`orc.lineitem`, `iceberg.lineitem`, ...), switch with `SET search_path`.
@@ -48,16 +48,16 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   (catalog conversions + Iceberg/Delta metadata) and environment; saved as JSON in `pg2lake.db` table `benchmarks`.
   `pg2lake bench` exports to `benchmarks/<timestamp>/`; the UI Compare tab shows storage charts, a heatmap, and downloads.
 - Phase 7 done: small-files check also counts files that exist only because partitions are tiny (84 one-per-month
-  files: 90 → 60). `doctor/maintenance.py` = `plan()` (pure, `--dry-run`) + `apply()`: rewrite (scan with deletes applied,
+  files: 90 → 60). `maintenance/repair.py` = `plan()` (pure, `--dry-run`) + `apply()`: rewrite (scan with deletes applied,
   sort, one transaction: coarser spec + sort order + properties + overwrite), expire, remove orphans in the table's own
   `data/` and `metadata/` only. Fingerprint before/after; on difference, drop + `register_table(old metadata.json)`.
-  Results in `pg2lake.db` table `maintenance`. Re-register deletes `data/`. UI Doctor tab (replaced Iceberg layout).
+  Results in `pg2lake.db` table `maintenance`. Re-register deletes `data/`. UI Table maintenance page (replaced Iceberg layout).
   SF1 result: 60 → 100, 84 → 7 files, but local queries not faster (honest; small files hurt on object storage).
 - Phase 8 done (2026-12-16, new direction: a pip library for anyone's Postgres): `api.py` (`pg2lake.connect()` → `Lake`),
   `config.make_settings(url, password, schema, home)`, `--url/-W/--schema/--home` on every command, UI connection form
   (session only). Each database gets `pg2lake-data/<slug>/`; the local Docker Postgres keeps `./out` + `./warehouse`.
   `catalog.claim` stops two databases sharing a folder. `copies/disk_use.py` + Storage tab: size and file counts. UI tabs: Query,
-  Storage, Benchmark (was Compare), Convert (was Formats), Doctor. Optional packages are extras: import them lazily.
+  Storage, Benchmark (was Compare), Convert (was Formats), Table maintenance. Optional packages are extras: import them lazily.
 - UI (2026-12-18): sidebar navigation (`st.navigation`/`st.Page`, position sidebar) replaced the top `st.tabs`; the
   connection form moved out of a sidebar expander into its own full-page **Connectors** tab (status + reload stay as
   a condensed line in the sidebar, visible on every page). Connectors also shows placeholder cards for sources not
@@ -84,7 +84,7 @@ Plain Postgres→Iceberg export is a crowded space (pg_lake, pg_parquet, Estuary
   See `docs/cdc.md`.
 - UI home page (2026-12-23), replaces the Connectors page above: `ui/views/home.py` lists connections; New connection = pick a
   type, then details. Opening one sets `st.session_state.settings`; only then does `ui/app.py` build the pages (Overview,
-  Convert, Replication, Query, Benchmark, Storage, Doctor; the live-SQL ones only for `LIVE_QUERY_KINDS`).
+  Convert, Replication, Query, Benchmark, Storage, Table maintenance; the live-SQL ones only for `LIVE_QUERY_KINDS`).
   `connection/connections.py` saves the list in `pg2lake-data/connections.json`, never a password. Tests: `tests/test_app_home.py`.
 - UI Tables page (2026-12-24): `copies/details.py` lists a table's copies with path, preview and download. Read copies by their full
   name (`iceberg."t"`).
@@ -168,7 +168,7 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   for long random tests: pull requests do the short version, the run at night the full one. Main requires only the job "All tests". Tests share servers: only touch your own rows,
   slots and connections.
 
-- Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `doctor/`,
+- Package folders (2026-12-26): `connection/`, `sources/`, `storage/` (where files live), `copies/`, `verify/`, `query/`, `maintenance/`,
   `cdc/`, `cli/`, `ui/` (`views/` = pages, `parts/` = shared pieces). Each `__init__.py` only describes its files: no imports there,
   because modules of different folders import each other. Put new code in the folder of its job, not at the top.
   `ui/app.py` is only the menu: a page is a `render()` in `ui/views/`, given the `State` of `ui/parts/state.py`. `cli/main.py` only
@@ -271,7 +271,10 @@ Design docs live in `docs/` (architecture, formats, engines, verification); keep
   table (`tableformats.repaired_table`), later from the mark `REPAIRED` in `Conversion.options`. Choosing partitions or sorting replaces it
   completely. `export_table` registers again what was registered (`registered`, `not_registered`, `left_as_is` in its result): a caller that
   registers too must skip those. `register` keeps a repaired table (`Registration.kept`) without `replace`. Never act on an Iceberg table
-  because of its name: replication may have made it (`_registered_iceberg`). On S3 the doctor did make queries faster: `docs/doctor.md`.
+  because of its name: replication may have made it (`_registered_iceberg`). On S3 a repair did make queries faster: `docs/maintenance.md`.
+- Table maintenance (2027-01-02, issue 116) is the new name of "the doctor", in this file too. Where the old name still works, until the first release
+  on PyPI: `OLD_NAME` in `cli/maintenance.py` (note on stderr), `Lake.doctor`, `PAGE_PATHS` in `ui/app.py`, `RENAMED` in `website/build.py`.
+  Tests: `tests/test_old_names.py`.
 - Full disk (2027-01-02, issue 81): `storage/disk_space.py`. The user's decision: wait and retry, never expire a version before its retention, and
   leave 100 MB (`KEEP_FREE`), because clean-up writes metadata first. `CDC._make_room` runs before `collecting()`: MySQL's collector stops below 5 GB, and
   only the run can make room. `DiskFull` is retried like `S3Unavailable`. What writes much asks `disk_space.check` first. A lock must work at 0 bytes free

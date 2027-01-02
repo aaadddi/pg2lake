@@ -9,7 +9,7 @@ Deeper detail lives in [architecture.md](architecture.md), [formats.md](formats.
 **Contents:** [1. Purpose](#1-purpose) · [2. Status](#2-status) · [3. End-to-end flow](#3-end-to-end-flow) ·
 [4. Sources](#4-sources) · [5. Conversion](#5-conversion) · [6. Table formats](#6-table-formats) ·
 [7. Catalog and files on disk](#7-catalog-and-files-on-disk) · [8. Engines](#8-query-engines) ·
-[9. Verification](#9-verification) · [10. Doctor](#10-the-doctor) · [11. Storage and benchmarks](#11-storage-and-benchmarks) ·
+[9. Verification](#9-verification) · [10. Table maintenance](#10-table-maintenance) · [11. Storage and benchmarks](#11-storage-and-benchmarks) ·
 [12. Interfaces](#12-interfaces) · [13. Security](#13-security-and-safety) · [14. Tests](#14-tests) ·
 [15. Known issues](#15-known-issues) · [16. Not built yet](#16-not-built-yet) · [17. CDC](#17-cdc)
 
@@ -22,7 +22,7 @@ format and engine costs.
 Plain Postgres → Iceberg export is a crowded space. Three things are meant to set pg2lake apart:
 
 1. **Healthy layout at write time:** target file size, partitioning, sorting.
-2. **The doctor:** a health score for Iceberg tables, plus fixes. This is the part most likely to have real users.
+2. **Table maintenance:** a health score for Iceberg tables, plus fixes. This is the part most likely to have real users.
 3. **Numbers:** formats and engines compared on the same data, including the cases where Postgres wins.
 
 ## 2. Status
@@ -35,7 +35,7 @@ Plain Postgres → Iceberg export is a crowded space. Three things are meant to 
 | Engines: DuckDB, ClickHouse (chDB), Spark (Docker) | Working |
 | Verify | Working for Postgres and MySQL, row by row ([section 9](#9-verification)) |
 | Query comparison, benchmarks | Working for Postgres |
-| Doctor: score, plan, apply, rollback | Working for Iceberg |
+| Table maintenance: score, plan, apply, rollback | Working for Iceberg |
 | Python API, CLI, Streamlit UI | Working |
 | MySQL / MariaDB source | Convert, register, verify and storage; no live queries or benchmarks |
 | PyPI release | Not published; no licence chosen |
@@ -72,7 +72,7 @@ same SQL on the source and on every engine × copy ─▶ results compared, medi
 | `query/engines.py` | DuckDB, ClickHouse and Spark behind one interface |
 | `query/compare.py`, `verify/rowcheck.py`, `query/runner.py` | Run, time, compare; totals per column; row-by-row check |
 | `verify/fingerprint.py` | The fingerprint of a table's rows, saved with each copy |
-| `doctor/health.py`, `doctor/maintenance.py` | Health score; plan, apply, verify, roll back |
+| `maintenance/health.py`, `maintenance/repair.py` | Health score; plan, apply, verify, roll back |
 | `copies/disk_use.py`, `query/benchmark.py`, `query/presets.py` | Size report, saved benchmarks, example queries |
 | `api.py`, `cli/main.py`, `ui/app.py` | Python API, command line, Streamlit UI |
 
@@ -88,7 +88,7 @@ connection parsing, introspection (tables, columns, sizes), password redaction a
 | `schema` means | a schema (default `public`) | a database, from the URL or `--schema`; no default |
 | Table sizes | exact | InnoDB's estimates |
 | Convert, Register, Verify, Storage, `tables` | yes | yes |
-| Doctor | yes | doesn't query the source, but untested with MySQL copies |
+| Table maintenance | yes | doesn't query the source, but untested with MySQL copies |
 | Query, Benchmark | yes | **no**: live SQL is Postgres-only (`compare.LIVE_QUERY_KINDS`) |
 
 **Settings and secrets.** No login is in the code. The source, its password, the folders and the Spark address come from
@@ -147,7 +147,7 @@ right names and different contents, and file skipping could then return wrong an
 | Step | Iceberg | Delta |
 |---|---|---|
 | Convert and register | ok, score 60 | ok |
-| `doctor --apply` | ok, score 100, now has its own files | ok, unchanged |
+| `maintenance --apply` | ok, score 100, now has its own files | ok, unchanged |
 | Register Iceberg again | kept as it is (`--replace` goes back to the Parquet copy) | ok, unchanged |
 | Convert to Parquet again | registered again, ok, score still 100: the new copy is in the repaired layout | registered again, ok, same files |
 
@@ -158,7 +158,7 @@ out/parquet/<table>/                  converted files; or in a chosen folder
 out/parquet/<table>/_delta_log/       Delta's log
 warehouse/catalog.db                  Iceberg catalog (PyIceberg, SQLite)
 warehouse/pg2lake.db                  pg2lake catalog (SQLite)
-warehouse/<namespace>/<table>/        Iceberg metadata/, plus data/ after doctor --apply
+warehouse/<namespace>/<table>/        Iceberg metadata/, plus data/ after maintenance --apply
 warehouse/cdc-replications/<name>/    the same again for every replication but the first
 benchmarks/<timestamp>/               exported benchmark reports
 ```
@@ -169,7 +169,7 @@ benchmarks/<timestamp>/               exported benchmark reports
 | `registrations` | one row per registration, with the conversion it points at |
 | `source` | the one database this folder belongs to |
 | `benchmarks` | saved benchmark runs, as JSON |
-| `maintenance` | `doctor --apply` runs, before and after, as JSON |
+| `maintenance` | `maintenance --apply` runs, before and after, as JSON |
 
 The current copy is the latest conversion whose folder still exists. Iceberg metadata and the catalog store
 **absolute paths**, so a data folder can't be moved.
@@ -223,15 +223,15 @@ it changes. `verify` says "waiting" (exit code 3) if that takes over `--timeout`
 
 On SF1 `lineitem` (6 million rows, 13 engine × copy pairs), `verify` takes 17.4 s, against 13.1 s with totals only.
 
-`doctor --apply` uses the same row hash, plus totals, before and after a rewrite.
+`maintenance --apply` uses the same row hash, plus totals, before and after a rewrite.
 
 **Timing:** one separate first run, then N runs giving median, min and p95, including fetching the result.
 
 All sessions run in UTC.
 
-## 10. The doctor
+## 10. Table maintenance
 
-`doctor` reads Iceberg metadata only and scores a table from 0 to 100:
+`maintenance` reads Iceberg metadata only and scores a table from 0 to 100:
 
 | Check | Weight | Loses points for |
 |---|---:|---|
@@ -254,7 +254,7 @@ The shared Parquet copy is never changed. Delta is left out because optimising i
 
 **Measured on TPC-H SF1 `lineitem`:** score 60 → 100, files 84 → 7, size 135.7 → 158.7 MB. Local queries **did not
 get faster**. On S3, over a slow connection, three analytics queries got 2.7 to 4.8 times faster and one point lookup 2.3 times
-slower: [doctor.md](doctor.md#fixing-it---apply).
+slower: [maintenance.md](maintenance.md#fixing-it---apply).
 
 ## 11. Storage and benchmarks
 
@@ -272,12 +272,12 @@ From [the saved SF1 run](../benchmarks/2026-12-15-tpch-sf1/report.md) (6 million
 ## 12. Interfaces
 
 - **CLI:** `convert` (alias `export`), `register`, `sync`, `verify`, `checks`, `query`, `bench`, `storage`, `catalog`, `tables`,
-  `doctor`, `ui`. Bad input exits 2; a mismatch exits 1, a copy older than its source 4.
+  `maintenance`, `ui`. Bad input exits 2; a mismatch exits 1, a copy older than its source 4.
 - **Python:** `pg2lake.connect(url, password=...)` returns a `Lake` with `convert`, `register`, `storage`, `verify`, `checks`,
-  `query`, `sql` and `doctor`. Results are lists of dicts, except `doctor`, which returns one dict.
+  `query`, `sql` and `maintenance`. Results are lists of dicts, except `maintenance`, which returns one dict.
 - **UI:** the home page lists the connections (`ui/views/home.py`, saved without passwords by `connection/connections.py`). Opening one gives
   Overview, Tables (columns, rows, a query on source and copies, files and downloads per copy), Replication, History, Snapshots,
-  Changes, Convert, Verify (each copy's last result, earlier checks), Storage, Doctor, Query and Benchmark, each ending with what is "Coming soon" there (`ui/parts/roadmap.py`). Every page follows one pattern
+  Changes, Convert, Verify (each copy's last result, earlier checks), Storage, Table maintenance, Query and Benchmark, each ending with what is "Coming soon" there (`ui/parts/roadmap.py`). Every page follows one pattern
   ([architecture.md](architecture.md#interface-pattern)). MongoDB, Oracle, Snowflake and BigQuery are placeholders.
 
 Defaults differ in one place: `verify` uses every available engine in the CLI, but only DuckDB in Python.
@@ -337,7 +337,7 @@ Since 2026-12-29 these, and what is planned, are also [GitHub issues](https://gi
 "Reproduced" means a script showed the problem on 2026-12-23. "From code" means it follows from reading the code.
 
 **Fixed on 2026-12-23:** K1 (`verify` missed values swapped between rows, and other changes that kept the totals), K2
-(`verify` and `sync` failed for MySQL) and K7 (`doctor --apply` failed on column names with spaces).
+(`verify` and `sync` failed for MySQL) and K7 (`maintenance --apply` failed on column names with spaces).
 
 **Fixed on 2026-12-25:** K3 (unsigned integers failed in ORC, Avro and Iceberg), K4 (MySQL URLs were misread, and TLS
 options dropped), K6 (a password in an error message) and K18 (`public` as MySQL's default database). Also a MySQL
@@ -354,13 +354,13 @@ one process couldn't be read there, because DuckDB's Vortex reader remembers fil
 ([issue 79](https://github.com/aaadddi/pg2lake/issues/79)).
 
 **Fixed on 2026-12-27:** K12 (a failed first conversion kept the folder for that database) and K23 (a partitioned copy of an
-empty table had no files). `doctor` on a table that isn't in Iceberg showed a Python error. A registration that failed
+empty table had no files). `maintenance` on a table that isn't in Iceberg showed a Python error. A registration that failed
 left an Iceberg table without data behind, and every later `pg2lake query` failed because of it.
 
 **Fixed on 2026-12-29:** K19 (a folder's note left out the kind of database, so Postgres and MySQL at the same address, port and
 names looked the same). The note now also holds the connection's id.
 
-**Fixed on 2027-01-02:** K5 (converting or registering again undid the doctor's repairs, and converting removed Delta's log). On
+**Fixed on 2027-01-02:** K5 (converting or registering again undid the repairs of table maintenance, and converting removed Delta's log). On
 `lineitem` with a partition per month, the score went 60 → 91 with the repair and back to 60; now it stays 91, and `verify` finds
 all 6,001,216 rows in Parquet, Iceberg and Delta.
 
@@ -380,7 +380,7 @@ whole file's rows in memory) and K34 (column names that Lance and Vortex couldn'
 | # | Problem | Evidence |
 |---|---|---|
 | K8 | ClickHouse and Spark don't know infinite dates: [formats.md](formats.md#infinite-dates-and-years-outside-1-to-9999). Parquet, Iceberg, Delta, replication, `verify` and query results with DuckDB keep them exactly (fixed 2027-01-02) | Reproduced |
-| K10 | `doctor --apply` loads the whole table into memory | From code (`to_arrow()`) |
+| K10 | `maintenance --apply` loads the whole table into memory | From code (`to_arrow()`) |
 | K13 | A killed conversion leaves its `.writing-<pid>` folder behind for good | Reproduced |
 | K14 | Nothing stops two conversions of one table running at once, and a query during the swap can fail | From code |
 | K15 | Only Postgres queries have a timeout | From code |
@@ -415,13 +415,13 @@ whole file's rows in memory) and K34 (column names that Lance and Vortex couldn'
 - **CDC** to Google Cloud Storage, and for formats other than Iceberg; see section 17.
 - **More of S3:** Delta tables there, Iceberg from a converted copy, and reading with ClickHouse and Spark. Then Google Cloud Storage and
   Snowflake.
-- **Benchmarks on object storage:** the doctor's fixes were measured once, on one table over a slow connection. Still needed: inside AWS, and larger.
+- **Benchmarks on object storage:** the fixes of table maintenance were measured once, on one table over a slow connection. Still needed: inside AWS, and larger.
 - **Naive vs pg2lake export benchmark:** one of the project's three claims, not yet measured as a benchmark.
 - **MySQL** live queries and benchmarks.
 - **MySQL replication, and SQL Server as a source:** designed: [design-mysql-sqlserver.md](design-mysql-sqlserver.md). Built so far: reading
   replication from MySQL. Missing: starting by itself after a restart (K29).
 - **Other sources:** Oracle and MongoDB need separate pipelines; Snowflake and BigQuery are only placeholders.
-- **Doctor for Delta**, and automatic or scheduled maintenance.
+- **Table maintenance for Delta**, and running it automatically or on a schedule.
 - A full type-mapping report.
 
 ## 17. CDC
@@ -441,5 +441,5 @@ open design questions were answered:
 | `TRUNCATE`? | Applied |
 | Delay? | The planned interval (default 60 s) plus the run |
 
-Replicated tables are never refreshed by `convert`: it leaves them alone, `doctor --apply` works between runs, and `register`
+Replicated tables are never refreshed by `convert`: it leaves them alone, `maintenance --apply` works between runs, and `register`
 refuses them.

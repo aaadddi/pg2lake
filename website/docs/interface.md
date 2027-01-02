@@ -18,12 +18,12 @@ pg2lake ui
 | Convert | `convert`, `register` |
 | Verify | `verify`, `checks`; each copy's last result and every earlier check |
 | Storage | `storage` |
-| Doctor | `doctor`, `--dry-run`, `--apply` |
+| Table maintenance | `maintenance`, `--dry-run`, `--apply` |
 | Query, Benchmark | `query`, `bench` |
 
 Partitioning can't be set in the UI. Use `convert --partition-by`.
 
-![Doctor page: the orders table scores 60 out of 100, with 36 data files and two findings.](../assets/screens/doctor.webp)
+![Table maintenance page: the orders table scores 60 out of 100, with 36 data files and two findings.](../assets/screens/maintenance.webp)
 
 ## Security
 
