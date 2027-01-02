@@ -22,6 +22,7 @@ from . import catalog, formats
 
 # The folders of a Lance dataset that hold its metadata.
 LANCE_METADATA = ("_versions", "_transactions", "_indices")
+_unseen: dict[str, list[str]] = {}        # {warehouse: messages}
 log = logging.getLogger("pg2lake")        # without any set-up, Python shows a warning on stderr
 
 
@@ -67,7 +68,9 @@ def _ours(c: catalog.Conversion, files: dict[str, int]) -> list[str] | None:
     if c.format == "lance":
         data = [n for n in files if n.startswith("data/") and n.endswith(ending)]
         metadata = [n for n in files if n.split("/")[0] in LANCE_METADATA]
-        if len(metadata) > c.metadata_files or sum(files[n] for n in metadata) > c.metadata_bytes:    # a version or an index was added
+        found, recorded = (len(metadata), sum(files[n] for n in metadata)), (c.metadata_files, c.metadata_bytes)
+        # Data goes first, so an interrupted clean-up leaves less metadata only once there is no data.
+        if found != recorded if data else found[0] > recorded[0] or found[1] > recorded[1]:
             return None
     else:
         data, metadata = [n for n in files if "/" not in n and n.endswith(ending)], []
@@ -91,14 +94,14 @@ def clean(settings: Settings) -> Cleaned:
     """Delete the old copies on this computer. Never raises because of one of them. Cheap when there are none."""
     settings, done = workspaces.project(settings), Cleaned()
     for c in _all(settings, in_s3=False):
-        if _folder_away(c):
-            continue
         root = Path(c.location)
-        if root.is_symlink():                             # pg2lake makes no links: what it points to isn't ours
-            done.kept.append(c.location)
-            _forget(settings, c, done)
-            continue
         try:
+            if _folder_away(c):
+                continue
+            if root.is_symlink() or root.parent.is_symlink():    # pg2lake makes no links: what it points to isn't ours
+                done.kept.append(c.location)
+                _forget(settings, c, done)
+                continue
             files = {p.relative_to(root).as_posix(): p.stat().st_size for p in root.rglob("*")
                      if p.is_file() and not p.is_symlink() and p.name != ".DS_Store"} if root.is_dir() else {}
             mine = _ours(c, files)
@@ -158,9 +161,7 @@ def clean_s3(settings: Settings) -> Cleaned:
             files = s3.files(c.location)
             mine = _ours(c, files)
             if mine:
-                s3.delete(c.location, mine)
-                if len(mine) == len(files):
-                    s3.delete_folder(c.location)          # the empty entry that deleting the files leaves behind
+                s3.delete(c.location, mine)               # not the folder: another program may just have written to it
         except Exception as error:
             if why := s3.explain(error):
                 done.problems.append(why)
@@ -169,4 +170,11 @@ def clean_s3(settings: Settings) -> Cleaned:
         _count(done, c, files, mine)
         _forget(settings, c, done)
     done.tell()
+    if done.message():
+        _unseen.setdefault(str(settings.warehouse), []).append(done.message())
     return done
+
+
+def take_unseen(settings: Settings) -> str:
+    """What clean_s3 said since the last call, for the interface: there, it runs in the middle of something else."""
+    return " ".join(dict.fromkeys(_unseen.pop(str(workspaces.project(settings).warehouse), [])))

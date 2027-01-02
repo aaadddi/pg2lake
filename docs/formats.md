@@ -28,7 +28,8 @@ deletes the ORC, Avro, Vortex, Lance and Arrow IPC copies that earlier ones made
 
 - **On this computer:** when a project is opened for the first time, also in folders chosen with `--folder`. pg2lake says how many
   copies it deleted, and their size.
-- **In S3:** the next time you use S3 with pg2lake, because it doesn't contact S3 before you ask it to. Until then the
+- **In S3:** when you next convert to S3, query a copy there, or set up or move a replication there, because pg2lake doesn't contact
+  S3 before you ask it to. Other commands, such as `pg2lake s3 status`, don't delete them. Until then the
   Storage page and `pg2lake tables` say how many are left, and the Storage page has a **Delete now** button.
 - **Only pg2lake's own files:** the catalog holds the size of each. If a file's size has changed, the whole copy stays. A change that keeps the size isn't noticed. Other files
   in the folder always stay. pg2lake says where they are, once.

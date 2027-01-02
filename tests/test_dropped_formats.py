@@ -109,10 +109,11 @@ def test_a_lance_table_with_a_newer_version_stays(s):
     assert dropped.clean(s).kept == [str(root)] and len(left(root)) == 4
 
 
-def test_a_lance_table_with_an_edited_version_stays(s):
+@pytest.mark.parametrize("size", [4, 6])
+def test_a_lance_table_with_an_edited_version_stays(s, size):
     old_copy(s, "lance")
     root = s.out_dir / "lance" / "t.lance"
-    write(root, {"_versions/1.manifest": 6})
+    write(root, {"_versions/1.manifest": size})
     assert dropped.clean(s).kept == [str(root)] and len(left(root)) == 3
 
 
@@ -136,19 +137,24 @@ def test_a_link_is_not_followed(s, tmp_path):
     assert left(tmp_path / "other") == ["part-00000.avro"]
 
 
-def test_a_copy_replaced_by_a_link_is_left_alone(s, tmp_path):
+@pytest.mark.parametrize("linked", ["orc/t", "orc"])
+def test_a_copy_replaced_by_a_link_is_left_alone(s, tmp_path, linked):
     c = old_copy(s, "orc")
-    root = s.out_dir / "orc" / "t"
-    root.rename(tmp_path / "other")
-    root.symlink_to(tmp_path / "other")
+    link = s.out_dir / linked
+    link.rename(tmp_path / "other")
+    link.symlink_to(tmp_path / "other")
     done = dropped.clean(s)
-    assert done.deleted == 0 and done.kept == [c.location] and len(left(tmp_path / "other")) == 2 and root.is_symlink()
+    assert done.deleted == 0 and done.kept == [c.location] and len(left(tmp_path / "other")) == 2 and link.is_symlink()
 
 
 def test_an_interrupted_clean_up_goes_on(s):
     old_copy(s, "orc")
     (s.out_dir / "orc" / "t" / "part-00000.orc").unlink()
     assert dropped.clean(s).bytes == 20 and not (s.out_dir / "orc").exists()
+    old_copy(s, "lance")
+    for name in ("data/0a.lance", "_versions/1.manifest"):
+        (s.out_dir / "lance" / "t.lance" / name).unlink()
+    assert dropped.clean(s).bytes == 3 and not (s.out_dir / "lance").exists()
     old_copy(s, "avro")
     (s.out_dir / "avro" / "t" / "part-00000.avro").unlink()                           # all gone, but its record
     assert dropped.clean(s).message() == "" and not records(s)
@@ -165,10 +171,11 @@ def test_a_disk_that_is_away_is_tried_again(s, tmp_path, chosen):
     assert dropped.clean(s).deleted == 1 and left(disk) == [] and not records(s)
 
 
-def test_what_cannot_be_deleted_is_said_and_tried_again(s):
+@pytest.mark.parametrize("folder, rights", [("orc/t", 0o500), ("orc", 0)])
+def test_what_cannot_be_deleted_is_said_and_tried_again(s, folder, rights):
     old_copy(s, "orc")
-    root = s.out_dir / "orc" / "t"
-    root.chmod(0o500)
+    root = s.out_dir / folder
+    root.chmod(rights)
     try:
         if os.access(root, os.W_OK):
             pytest.skip("this user may write anywhere")
@@ -241,6 +248,7 @@ def test_s3_is_cleaned_only_when_asked(s, folder):
     assert (done.deleted, done.bytes, done.kept) == (5, 278, [])
     assert list(s3.files(folder)) == ["orc/mine/part-00000.orc"] and dropped.waiting_in_s3(s) == 0
     assert dropped.clean_s3(s).message() == ""
+    assert "Deleted 5 old copies" in dropped.take_unseen(s) and dropped.take_unseen(s) == ""    # for the interface, once
 
 
 @needs_s3
@@ -287,3 +295,13 @@ def test_the_storage_page_keeps_the_login_after_a_failure(s, folder, monkeypatch
             at.run()
     next(b for b in at.button if b.key == "old_in_s3_delete").click().run()
     assert not at.error and dropped.waiting_in_s3(s) == 0
+
+
+@needs_pg
+@needs_s3
+def test_the_overview_says_what_was_deleted_in_s3_meanwhile(s, folder):
+    old_copy(s, "orc", folder)
+    at = open_page(s, "")
+    assert not any("Deleted" in i.value for i in at.info)
+    dropped.clean_s3(s)                                               # as a conversion or a query does
+    assert any("Deleted 1 old copy" in i.value for i in at.run().info)

@@ -64,7 +64,7 @@ def reload_lake():
 def load(settings: Settings) -> State:
     """Look at the source and the copies."""
     st.session_state.setdefault("lake_generation", 0)
-    if said := dropped.clean(settings).message():
+    if said := " ".join(filter(None, [dropped.clean(settings).message(), dropped.take_unseen(settings)])):
         st.session_state.old_copies_said = said          # the Overview page shows it
     try:
         source_tables, source_error = sources.list_tables(settings), None

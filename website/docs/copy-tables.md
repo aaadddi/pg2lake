@@ -24,7 +24,7 @@ Prefer coarse partitions. TPC-H `lineitem` at SF1 split by month produces 84 fil
 
 ## Copies from earlier versions
 
-Earlier versions also wrote ORC, Avro, Vortex, Lance and Arrow IPC. This version deletes those copies: the local ones when you first open a project, and those in S3 the next time you use S3 with pg2lake. Files that pg2lake didn't write are left alone, and so is a copy whose file sizes changed. An edit that keeps the size isn't noticed, so move any copy you want to keep elsewhere before you upgrade.
+Earlier versions also wrote ORC, Avro, Vortex, Lance and Arrow IPC. This version deletes those copies: the local ones when you first open a project, and those in S3 when you next convert to S3, query a copy there, or set up or move a replication there. The Storage page also has a **Delete now** button for them. Files that pg2lake didn't write are left alone, and so is a copy whose file sizes changed. An edit that keeps the size isn't noticed, so move any copy you want to keep elsewhere before you upgrade.
 
 ## Iceberg and Delta
 

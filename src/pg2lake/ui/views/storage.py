@@ -24,6 +24,7 @@ def _old_in_s3(settings: Settings) -> None:
     text.caption(f"{counted(left, 'old copy', 'old copies')} in S3, in formats pg2lake no longer has, will be deleted the next time you use S3 here.")
     if button.button("Delete now", key="old_in_s3_delete"):
         done = dropped.clean_s3(settings)
+        dropped.take_unseen(settings)                          # said here, so not on the Overview as well
         st.session_state.old_in_s3_said = done.result() or ("" if done.problems else "They were already gone.")
         st.session_state.old_in_s3_problem = done.problems[0] if done.problems else ""
         st.rerun()
