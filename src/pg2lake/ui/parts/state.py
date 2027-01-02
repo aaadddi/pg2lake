@@ -61,11 +61,21 @@ def reload_lake():
     st.session_state.lake_generation += 1
 
 
+def _note_old_copies(settings: Settings) -> None:
+    """Delete old copies on this computer, and keep what to say about them and those in S3 for the Overview page. What was deleted
+    is known only once, so it is collected; problems are replaced by those of the newest try."""
+    here, in_s3 = dropped.clean(settings), dropped.take_unseen(settings)
+    saved = st.session_state.get("old_copies", {"done": [], "s3_problems": []})
+    done = saved["done"] + [r for r in (here.result(), in_s3.result() if in_s3 else "") if r]
+    s3_problems = in_s3.problems if in_s3 else saved["s3_problems"]
+    said = [*done, dropped.Cleaned(problems=here.problems + s3_problems).message()]
+    st.session_state.old_copies = {"done": done, "s3_problems": s3_problems, "said": " ".join(filter(None, said))}
+
+
 def load(settings: Settings) -> State:
     """Look at the source and the copies."""
     st.session_state.setdefault("lake_generation", 0)
-    if said := " ".join(filter(None, [dropped.clean(settings).message(), dropped.take_unseen(settings)])):
-        st.session_state.old_copies_said = said          # the Overview page shows it
+    _note_old_copies(settings)
     try:
         source_tables, source_error = sources.list_tables(settings), None
     except Exception as e:

@@ -27,7 +27,7 @@ from . import catalog, formats
 LANCE_METADATA = ("_versions", "_transactions", "_indices")
 # The names of all other files: part-00000.orc, or part-00000-1a2b3c4d.vortex.
 PART = re.compile(r"part-(\d{5,})(?:-[0-9a-f]{8}(?=\.vortex$))?\.(\w+)")
-_unseen: dict[str, list[str]] = {}        # {warehouse: messages}
+_unseen: dict[str, "Cleaned"] = {}        # {warehouse: what clean_s3 did since the interface last asked}
 log = logging.getLogger("pg2lake")        # without any set-up, Python shows a warning on stderr
 
 
@@ -101,9 +101,9 @@ def _folder_away(c: catalog.Conversion) -> bool:
     return not Path(c.location).parent.exists()
 
 
-def _files(root: Path) -> dict[str, int]:
-    """{path in the copy's folder: bytes}, empty if the folder is gone. OSError if any folder in it can't be read: deciding what to
-    delete needs the complete list."""
+def _files(root: Path) -> dict[str, int] | None:
+    """{path in the copy's folder: bytes}, empty if the folder is gone. None if a link is in it: pg2lake makes none, so somebody
+    changed the copy. OSError if any folder in it can't be read: deciding what to delete needs the complete list."""
     def stop(error: OSError):
         raise error
 
@@ -111,8 +111,12 @@ def _files(root: Path) -> dict[str, int]:
         root.lstat()
     except FileNotFoundError:
         return {}
-    found = [Path(folder) / name for folder, _, names in os.walk(root, onerror=stop) for name in names if name != ".DS_Store"]
-    return {p.relative_to(root).as_posix(): p.stat().st_size for p in found if not p.is_symlink()}
+    found = {}
+    for folder, folders, names in os.walk(root, onerror=stop):
+        if any((Path(folder) / name).is_symlink() for name in folders + names):
+            return None
+        found |= {(p := Path(folder) / name).relative_to(root).as_posix(): p.stat().st_size for name in names if name != ".DS_Store"}
+    return found
 
 
 def clean(settings: Settings) -> Cleaned:
@@ -124,11 +128,11 @@ def clean(settings: Settings) -> Cleaned:
         try:
             if _folder_away(c):
                 continue
-            if root.is_symlink() or root.parent.is_symlink():    # pg2lake makes no links: what it points to isn't ours
+            linked = root.is_symlink() or root.parent.is_symlink()       # what it points to isn't ours
+            if linked or (files := _files(root)) is None:
                 done.kept.append(c.location)
                 _forget(settings, c, done)
                 continue
-            files = _files(root)
             mine = _ours(c, files)
             for name in mine or []:
                 (root / name).unlink(missing_ok=True)
@@ -207,11 +211,12 @@ def clean_s3(settings: Settings) -> Cleaned:
         _count(done, c, files, mine)
         _forget(settings, c, done)
     done.tell()
-    if done.message():
-        _unseen.setdefault(str(settings.warehouse), []).append(done.message())
+    earlier = _unseen.get(str(settings.warehouse), Cleaned())
+    _unseen[str(settings.warehouse)] = Cleaned(earlier.deleted + done.deleted, earlier.bytes + done.bytes, earlier.kept + done.kept,
+                                               done.problems)      # only the last ones: it was tried again
     return done
 
 
-def take_unseen(settings: Settings) -> str:
-    """What clean_s3 said since the last call, for the interface: there, it runs in the middle of something else."""
-    return " ".join(dict.fromkeys(_unseen.pop(str(workspaces.project(settings).warehouse), [])))
+def take_unseen(settings: Settings) -> Cleaned | None:
+    """What clean_s3 did since the last call, for the interface: there, it runs in the middle of something else. None if it didn't run."""
+    return _unseen.pop(str(workspaces.project(settings).warehouse), None)

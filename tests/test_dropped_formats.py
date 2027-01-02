@@ -163,8 +163,18 @@ def test_a_link_is_not_followed(s, tmp_path):
     old_copy(s, "avro")
     write(tmp_path / "other", {"part-00000.avro": 40})
     (s.out_dir / "avro" / "t" / "link").symlink_to(tmp_path / "other")
-    dropped.clean(s)
-    assert left(tmp_path / "other") == ["part-00000.avro"]
+    assert dropped.clean(s).kept and left(tmp_path / "other") == ["part-00000.avro"]
+
+
+@pytest.mark.parametrize("linked", ["data", "_versions"])
+def test_a_lance_copy_with_a_linked_part_is_left_alone(s, tmp_path, linked):
+    c = old_copy(s, "lance")
+    part, other = s.out_dir / "lance" / "t.lance" / linked, tmp_path / "other"
+    part.rename(other)
+    part.symlink_to(other)
+    before = left(s.out_dir), left(other)
+    done = dropped.clean(s)
+    assert done.deleted == 0 and done.kept == [c.location] and (left(s.out_dir), left(other)) == before
 
 
 @pytest.mark.parametrize("linked", ["orc/t", "orc"])
@@ -306,7 +316,7 @@ def test_s3_is_cleaned_only_when_asked(s, folder):
     assert (done.deleted, done.bytes, done.kept) == (5, 278, [])
     assert list(s3.files(folder)) == ["orc/mine/part-00000.orc"] and dropped.waiting_in_s3(s) == 0
     assert dropped.clean_s3(s).message() == ""
-    assert "Deleted 5 old copies" in dropped.take_unseen(s) and dropped.take_unseen(s) == ""    # for the interface, once
+    assert "Deleted 5 old copies" in dropped.take_unseen(s).message() and dropped.take_unseen(s) is None   # for the interface, once
 
 
 @needs_s3
@@ -363,6 +373,23 @@ def test_the_overview_says_what_was_deleted_in_s3_meanwhile(s, folder):
     assert not any("Deleted" in i.value for i in at.info)
     dropped.clean_s3(s)                                               # as a conversion or a query does
     assert any("Deleted 1 old copy" in i.value for i in at.run().info)
+
+
+@needs_pg
+@needs_rights
+def test_what_was_deleted_is_still_said_while_another_copy_has_a_problem(s, monkeypatch):
+    old_copy(s, "lance")
+    data = s.out_dir / "lance" / "t.lance" / "data"
+    data.chmod(0)
+    try:
+        at = open_page(s, "")
+        monkeypatch.setitem(dropped._unseen, str(s.warehouse), dropped.Cleaned(deleted=2, bytes=50))     # a conversion to S3
+        for _ in range(3):
+            at.run()
+            assert "Deleted 2 old copies" in at.info[0].value and at.info[0].value.count("couldn't be deleted") == 1
+    finally:
+        data.chmod(0o700)
+    assert "couldn't be deleted" not in at.run().info[0].value and "Deleted 1 old copy" in at.info[0].value
 
 
 @needs_pg

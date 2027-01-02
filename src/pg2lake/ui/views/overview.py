@@ -21,7 +21,7 @@ def render(state: State, actions: list[tuple]) -> None:
     if lake_error:
         st.error(f"The copies can't be opened: {lake_error}")
 
-    if said := st.session_state.get("old_copies_said"):
+    if said := st.session_state.get("old_copies", {}).get("said"):
         st.info(said)
 
     pipeline = home.replicated(settings)
