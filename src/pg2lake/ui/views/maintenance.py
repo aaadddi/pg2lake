@@ -21,19 +21,23 @@ from ..parts.utils import figures, ms, table_with_more
 def show_mergeable(settings: Settings, tbl, facts: health.TableFacts, actions: list[repair.Action], small: int) -> None:
     """The small files that the plan combines with others, one per row, oldest first. Nothing if there are none."""
     try:
-        files = mergeable.of_table(tbl, facts, actions, small)
+        found = mergeable.of_table(tbl, facts, actions, small)
     except Exception as error:
         show_s3_error(error, settings, "mergeable_s3_login")
         return
-    if not files:
+    unknown = (f"{found.unknown:,} small files were written with an older partitioning. They are rewritten too, but what they "
+               "are merged with is only known then.") if found.unknown else ""
+    if not found.files:
+        if unknown:
+            st.caption(unknown)
         return
-    with st.expander(f"Files that can be merged ({len(files):,})"):
+    with st.expander(f"Files that can be merged ({len(found.files):,})"):
         st.caption("The small files that the plan below combines with others. This can be more than the number in the check "
                    "above, which counts only the files that are too many. Applying the plan rewrites the whole table, not "
-                   "only these files.")
+                   "only these files." + (f" {unknown}" if unknown else ""))
         frame = pd.DataFrame([{"file": f.path.rpartition("/")[2], "partition": f.partition,
                                "added": local_time(f.added) if f.added else "", "size": human(f.size), "rows": f"{f.records:,}",
-                               "merged with": f.merged_with, "path": iceberg_files.plain(f.path)} for f in files])
+                               "merged with": f.merged_with, "path": iceberg_files.plain(f.path)} for f in found.files])
         columns = [c for c in frame.columns if c != "path" and frame[c].any()]       # no dates, or no partitions: no column
         table_with_more(frame[[*columns, "path"]], columns, "mergeable")
 

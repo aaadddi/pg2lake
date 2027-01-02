@@ -51,6 +51,8 @@ partition, size, rows, and what it is merged with, oldest partition first. Witho
 
 - The list follows the plan. Small files in the same partition count, and files of different partitions only if the plan makes
   the partitions coarser. A small file that stays alone in its partition isn't listed.
+- Files that were written with an older partitioning may not say which new partition their rows go to. They aren't listed;
+  the page says how many there are.
 - Its number can be higher than in the "Small files" check, which counts only the files that are too many: 36 files that
   become one are 35 too many.
 - `--apply` rewrites the whole table, not only these files.
