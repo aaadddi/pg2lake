@@ -53,5 +53,10 @@ docker compose -f tests/services/docker-compose.yml down
 On GitHub, the page of a run shows a summary of each job: failures, the slowest tests and the time per file. Its log shows
 every test as it finishes, and the results can be downloaded there as JUnit files for 30 days.
 
+`tests/parts.py` divides the tests over GitHub's jobs. `uv run pytest --part "MySQL, verify"` runs one of them. A new test needs
+no entry: it runs with "everything else". Pull requests do fewer rounds of the long random tests (`PG2LAKE_TEST_SHORT=1`), and
+every night all of them run. A pull request that only changes documentation skips the jobs with databases. `main` requires one
+check, "All tests", which passes only if all others did.
+
 [PROJECT.md](PROJECT.md#14-tests) lists what the skipped tests need. To test replication under load, use the
 [sandbox](cdc-sandbox.md).

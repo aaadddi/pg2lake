@@ -20,6 +20,7 @@ import pytest
 pymysql = pytest.importorskip("pymysql")
 pytest.importorskip("pymysqlreplication")
 
+from parts import rounds  # noqa: E402
 from test_mysql_first_copy import (  # noqa: E402
     DB,
     TABLES,
@@ -339,7 +340,7 @@ def test_killed_again_and_again(ready):
             "c = Collector(s, state.load(s.warehouse)); print('ready', flush=True); c.run()" % DB)
     r, places = random.Random(5), []
     with Writers():
-        for _ in range(6):
+        for _ in range(rounds(6, 4)):
             process = subprocess.Popen([sys.executable, "-c", code, URL, str(ready.home)], stdout=subprocess.PIPE)
             process.stdout.readline()
             time.sleep(r.uniform(0.05, 1.3))

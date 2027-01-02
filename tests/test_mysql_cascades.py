@@ -18,6 +18,7 @@ pymysql = pytest.importorskip("pymysql")
 pytest.importorskip("pymysqlreplication")
 
 import test_mysql_values as values  # noqa: E402
+from parts import rounds  # noqa: E402
 from s3_server import URL as S3_URL  # noqa: E402
 from s3_server import s3_folder  # noqa: E402
 from test_mysql_cdc import nothing_left_running, running  # noqa: E402, F401  (the first is a fixture)
@@ -645,7 +646,7 @@ def test_random_rounds(db, tables):
     write_at_random(0, threading.Event(), [], 150)
     db.cdc.init(tables, every_s=0.1, copy_again_s=0)
     thread, errors = running(db.cdc), []
-    for seed in range(1, 26):
+    for seed in range(1, rounds(25, 10) + 1):
         write_at_random(seed, threading.Event(), errors, 1 + seed % 4)
         end = binlog.position(*replication.log_end(db.connection))
         until(lambda: not thread.is_alive() or state.load(db.settings.warehouse).position >= end and not marks(db), 40)

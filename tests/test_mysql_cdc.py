@@ -22,6 +22,7 @@ pymysql = pytest.importorskip("pymysql")
 pytest.importorskip("pymysqlreplication")
 
 import test_mysql_values as values  # noqa: E402
+from parts import rounds  # noqa: E402
 from s3_server import URL as S3_URL  # noqa: E402
 from s3_server import s3_folder  # noqa: E402
 from test_mysql_collector import until  # noqa: E402
@@ -460,7 +461,7 @@ def test_killed_again_and_again(db):
         db.cdc.init(TABLES, every_s=0.1)
         position = lambda: state.load(db.settings.warehouse).position  # noqa: E731
         before, moved = position(), 0
-        for number in range(6):
+        for number in range(rounds(6, 4)):
             process = subprocess.Popen([sys.executable, "-c", code], env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
                 until(lambda: collector.active(db.settings.warehouse), 30)
@@ -472,7 +473,7 @@ def test_killed_again_and_again(db):
                 said = process.communicate()[0].decode()
             now = position()
             moved, before = moved + (now > before), now
-    assert moved >= 3, said
+    assert moved >= (number + 1) // 2, said
     db.cdc.run_once()
     same(db)
 
