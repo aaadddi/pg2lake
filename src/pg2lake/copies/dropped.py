@@ -140,8 +140,9 @@ def clean(settings: Settings) -> Cleaned:
         _count(done, c, files, mine)
         _forget(settings, c, done)
     # Last, and only without records: a missing format folder means that the disk is away.
-    waiting = {Path(c.location).parent for c in _all(settings, in_s3=False)} if copies else set()
-    for folder in {Path(c.location).parent for c in copies} - waiting:
+    look = Cleaned()
+    waiting = {Path(c.location).parent for c in _all(settings, in_s3=False, done=look)} if copies else set()
+    for folder in set() if look.problems else {Path(c.location).parent for c in copies} - waiting:
         with contextlib.suppress(OSError):                # an empty folder that stays isn't worth a message
             if folder.name in formats.DROPPED and not folder.is_symlink() and folder.is_dir():
                 _remove_if_empty(folder)

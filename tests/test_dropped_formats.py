@@ -231,6 +231,25 @@ def test_a_catalog_that_cannot_be_written_stops_nothing(s, monkeypatch):
     assert dropped.clean(s).message() == "" and not records(s)
 
 
+def test_the_format_folder_stays_if_the_records_are_not_known_to_be_gone(s, monkeypatch):
+    old_copy(s, "orc")
+    real, calls = catalog.dropped, []
+
+    def locked(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    def first_only(*args):
+        calls.append(1)
+        return real(*args) if len(calls) == 1 else locked()
+    with monkeypatch.context() as m:
+        m.setattr(catalog, "forget", locked)
+        m.setattr(catalog, "dropped", first_only)
+        dropped.clean(s)
+    assert len(calls) == 2 and (s.out_dir / "orc").is_dir() and records(s) == {"orc"}
+    dropped.clean(s)
+    assert not records(s) and not (s.out_dir / "orc").exists()
+
+
 def test_a_catalog_that_cannot_be_read_stops_nothing(s):
     s.warehouse.mkdir(parents=True)
     (s.warehouse / "pg2lake.db").write_bytes(b"not a database" * 100)
