@@ -12,6 +12,7 @@ from small_disk import SmallDisk
 from test_cdc_postgres import FILL, S3, SIMPLE, pytestmark, src  # noqa: F401
 
 from pg2lake.cdc import change_log, history, iceberg, state
+from pg2lake.cdc.destination import staging_folder
 from pg2lake.cdc.main import DiskFull, NeedsNewCopy
 from pg2lake.storage import disk_space
 
@@ -160,6 +161,9 @@ def test_a_table_without_room_does_not_stop_the_others(src, monkeypatch):  # noq
     unapplied = change_log.folder(settings, "t") / f"{10**6}-{2**60}.parquet"          # of a run that was killed before its commit
     unapplied.parent.mkdir(parents=True, exist_ok=True)
     unapplied.write_bytes(b"x")
+    staged = staging_folder(settings, settings.warehouse, "t") / "data_0.parquet"       # of a table that was being copied again
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_bytes(b"x")
     plan = state.load(settings.warehouse)
     plan.last_error = {"at": 0, "message": "the disk was full", "no_room": True}
     state.save(settings.warehouse, plan)
@@ -167,7 +171,7 @@ def test_a_table_without_room_does_not_stop_the_others(src, monkeypatch):  # noq
     monkeypatch.setattr(change_log, "delete_before", lambda *_: forgotten.append(True))
     with pytest.raises(DiskFull):
         src.cdc.run_once()
-    assert not left.exists() and not unapplied.exists() and tidied == ["u"] and forgotten
+    assert not left.exists() and not unapplied.exists() and not staged.exists() and tidied == ["u"] and forgotten
     monkeypatch.undo()
     src.check("t", "u")
 

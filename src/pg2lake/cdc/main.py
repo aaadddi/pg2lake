@@ -666,7 +666,9 @@ class CDC:
             if failed or disk_space.short(folder):
                 steps = [partial(iceberg.remove_leftovers, s, t) for t in p.tables] + steps
             steps += [partial(iceberg.tidy, s, t, p.retention_s) for t in p.tables]
-        for step in [partial(delete_unapplied, s, p.tables, applied), *steps]:
+        # What a killed run can leave, apart from a table's own folders. Staged files are on this computer for tables in S3 too.
+        left = [partial(iceberg.clear_staging, s, p.tables, folder, unfinished=False), partial(delete_unapplied, s, p.tables, applied)]
+        for step in left + steps:
             try:
                 step()
             except Exception as e:
