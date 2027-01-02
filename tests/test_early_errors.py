@@ -45,8 +45,8 @@ def test_an_empty_partitioned_table(settings, transform):
 
 def test_a_failed_registration_leaves_no_table(settings):
     """Such a table had no data, and every later query failed on it."""
-    parquet_copy(settings, "SELECT 'infinity'::DATE AS day")
-    with pytest.raises(ValueError, match="t holds a value Iceberg can't store"):
+    parquet_copy(settings, "SELECT 'infinity'::DATE AS day", "day", "year")
+    with pytest.raises(ValueError, match="partitioned by day"):
         tableformats.register(settings, "t", "iceberg")
     assert lakehouse.list_tables(settings) == []
     assert not list(settings.warehouse.rglob("*.metadata.json"))

@@ -8,6 +8,7 @@ import pyarrow as pa
 from ..connection.config import Settings
 from ..connection.duck import connect as connect_duckdb
 from ..connection.duck import load_extension
+from ..copies import date_limits
 from ..copies.lakehouse import get_catalog
 from ..storage import iceberg_files
 
@@ -68,5 +69,4 @@ def read(settings: Settings, table: str, version: int, limit: int = 100) -> pa.T
     with connect_duckdb() as con:
         load_extension(con, "iceberg")
         metadata = iceberg_files.let_read(con, location).replace("'", "''")
-        return con.sql(f"SELECT * FROM iceberg_scan('{metadata}', snapshot_from_id = {int(version)}) "
-                       f"LIMIT {int(limit)}").to_arrow_table()
+        return date_limits.first_rows(con, f"iceberg_scan('{metadata}', snapshot_from_id = {int(version)})", limit)

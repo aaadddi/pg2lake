@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ..connection.config import Settings
 from ..storage import iceberg_files
-from . import catalog, formats
+from . import catalog, date_limits, formats
 from .export import PART_COL
 from .layout import REPAIRED, of_conversion
 
@@ -184,7 +184,7 @@ def register(settings: Settings, table: str, table_format: str, replace: bool = 
             shutil.rmtree(log)  # re-register: start a fresh log over the current files
         partition = Schema([Field(PART_COL, "string")]) if part_by else None
         convert_to_deltalake(str(root), partition_by=partition, partition_strategy="hive" if part_by else None,
-                             name=table)
+                             name=table, configuration=date_limits.delta_options(formats.parquet_files(root)))
         seconds = time.perf_counter() - start
         location, meta_dir = str(root), log
         files = len(DeltaTable(str(root)).file_uris())
